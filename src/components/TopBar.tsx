@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Cable,
   Camera,
@@ -9,6 +9,7 @@ import {
   Layers,
   Moon,
   Redo2,
+  RefreshCw,
   Ruler,
   Server,
   Sun,
@@ -16,7 +17,9 @@ import {
 } from 'lucide-react';
 import { useRackStore } from '../store/useRackStore';
 import { CameraPreset, RackProjectFile } from '../types/rack';
+import type { UpdateCheckResult } from '../types/desktop';
 import { exportProjectJson, exportScreenshotPng, exportSpecCsv } from '../utils/export';
+import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 
 interface TopBarProps {
   onTakeScreenshot: () => string | null;
@@ -31,6 +34,22 @@ const CAMERA_BUTTONS: { id: CameraPreset; label: string }[] = [
 
 export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
+  useEffect(() => {
+    if (!window.rackforgeDesktop) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      checkUpdatesUnified().then((res) => {
+        if (active) setUpdateInfo(res);
+      });
+    }, 3000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
@@ -184,6 +203,20 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
       <div className="topbar-right">
         <button
           type="button"
+          className={`tool-btn ${updateInfo?.status === 'available' ? 'update-ready' : ''}`}
+          onClick={() => setUpdateModalOpen(true)}
+          title={
+            updateInfo?.status === 'available'
+              ? `Доступно обновление v${updateInfo.latestVersion}`
+              : 'Проверить обновления с GitHub'
+          }
+        >
+          <RefreshCw size={14} />
+          Обновить
+          {updateInfo?.status === 'available' && <span className="update-dot" />}
+        </button>
+        <button
+          type="button"
           className="tool-btn"
           onClick={toggleTheme}
           title={theme === 'dark' ? 'Переключить на светлую тему' : 'Переключить на темную тему'}
@@ -218,6 +251,13 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
           BOM / CSV
         </button>
       </div>
+
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        initialResult={updateInfo}
+        onResultChange={setUpdateInfo}
+      />
     </header>
   );
 };

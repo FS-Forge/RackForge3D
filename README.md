@@ -19,7 +19,14 @@
    ```bash
    npm run dev
    ```
-3. Сборка production-версии:
+3. Сборка production-версии (веб):
    ```bash
    npm run build
    ```
+4. Сборка десктопного Windows EXE (`Portable` и `Setup` в папку `release/`):
+   ```bash
+   npm run build:exe
+   ```
+
+## Автообновление в EXE
+Кнопка **«Обновить»** в верхней панели проверяет последний релиз в [GitHub Releases](https://github.com/FS-Forge/RackForge3D/releases), скачивает `.exe` с отображением прогресса и автоматически запускает установку (для Portable-версии выполняет самозамену и перезапуск).

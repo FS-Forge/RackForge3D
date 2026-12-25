@@ -1,0 +1,316 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  X,
+  AlertTriangle,
+} from 'lucide-react';
+import type { UpdateCheckResult, UpdateProgress } from '../types/desktop';
+
+const FALLBACK_VERSION = '0.4.0';
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/FS-Forge/RackForge3D/releases/latest';
+const GITHUB_RELEASES_PAGE = 'https://github.com/FS-Forge/RackForge3D/releases';
+
+function parseSemver(raw: string): [number, number, number] {
+  const clean = raw.trim().replace(/^v/i, '').split('-')[0];
+  const parts = clean.split('.').map((n) => parseInt(n, 10) || 0);
+  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+}
+
+function compareSemver(a: string, b: string): number {
+  const va = parseSemver(a);
+  const vb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (va[i] > vb[i]) return 1;
+    if (va[i] < vb[i]) return -1;
+  }
+  return 0;
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '';
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1 ? `${mb.toFixed(1)} МБ` : `${Math.round(bytes / 1024)} КБ`;
+}
+
+export async function checkUpdatesUnified(): Promise<UpdateCheckResult> {
+  if (window.rackforgeDesktop) {
+    return window.rackforgeDesktop.checkForUpdates();
+  }
+
+  // Fallback for browser mode: check GitHub Releases API directly
+  try {
+    const res = await fetch(GITHUB_RELEASES_API, {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (res.status === 404) {
+      return {
+        status: 'no-releases',
+        currentVersion: FALLBACK_VERSION,
+        releaseUrl: GITHUB_RELEASES_PAGE,
+        message: `Текущая версия v${FALLBACK_VERSION}. На GitHub пока нет опубликованных релизов.`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        status: 'error',
+        currentVersion: FALLBACK_VERSION,
+        releaseUrl: GITHUB_RELEASES_PAGE,
+        message: `Ошибка проверки обновлений (HTTP ${res.status}).`,
+      };
+    }
+    const data = await res.json();
+    const latestVersion = String(data.tag_name || '').replace(/^v/i, '') || FALLBACK_VERSION;
+    const exeAsset = Array.isArray(data.assets)
+      ? data.assets.find(
+          (a: { name?: string }) =>
+            typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.exe')
+        )
+      : null;
+
+    if (compareSemver(latestVersion, FALLBACK_VERSION) > 0) {
+      return {
+        status: 'available',
+        currentVersion: FALLBACK_VERSION,
+        latestVersion,
+        releaseName: data.name || `RackForge 3D v${latestVersion}`,
+        releaseNotes: String(data.body || '').trim(),
+        releaseUrl: data.html_url || GITHUB_RELEASES_PAGE,
+        assetName: exeAsset?.name || null,
+        assetUrl: exeAsset?.browser_download_url || null,
+        assetSize: exeAsset?.size || 0,
+        message: `Доступна новая версия v${latestVersion} (текущая v${FALLBACK_VERSION}).`,
+      };
+    }
+
+    return {
+      status: 'up-to-date',
+      currentVersion: FALLBACK_VERSION,
+      latestVersion,
+      releaseUrl: data.html_url || GITHUB_RELEASES_PAGE,
+      message: `Установлена актуальная версия v${FALLBACK_VERSION}.`,
+    };
+  } catch (err) {
+    return {
+      status: 'error',
+      currentVersion: FALLBACK_VERSION,
+      releaseUrl: GITHUB_RELEASES_PAGE,
+      message: `Не удалось подключиться к GitHub: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+interface UpdateModalProps {
+  open: boolean;
+  onClose: () => void;
+  initialResult: UpdateCheckResult | null;
+  onResultChange: (res: UpdateCheckResult) => void;
+}
+
+export const UpdateModal: React.FC<UpdateModalProps> = ({
+  open,
+  onClose,
+  initialResult,
+  onResultChange,
+}) => {
+  const [checking, setChecking] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [result, setResult] = useState<UpdateCheckResult | null>(initialResult);
+  const [progress, setProgress] = useState<UpdateProgress | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
+
+  const isDesktop = Boolean(window.rackforgeDesktop?.isDesktop);
+
+  useEffect(() => {
+    if (!window.rackforgeDesktop) return;
+    return window.rackforgeDesktop.onUpdateProgress((p) => {
+      setProgress(p);
+    });
+  }, []);
+
+  const runCheck = async () => {
+    setChecking(true);
+    setInstallError(null);
+    const res = await checkUpdatesUnified();
+    setResult(res);
+    onResultChange(res);
+    setChecking(false);
+  };
+
+  useEffect(() => {
+    if (open) {
+      runCheck();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  if (!open) return null;
+
+  const handleInstall = async () => {
+    if (!result?.assetUrl || !result?.assetName) return;
+    if (!window.rackforgeDesktop) {
+      window.open(result.assetUrl, '_blank', 'noopener');
+      return;
+    }
+    setDownloading(true);
+    setInstallError(null);
+    setProgress({ percent: 0, downloadedBytes: 0, totalBytes: result.assetSize || 0 });
+    const res = await window.rackforgeDesktop.downloadAndInstall(
+      result.assetUrl,
+      result.assetName
+    );
+    if (!res.ok) {
+      setDownloading(false);
+      setInstallError(res.message);
+    }
+  };
+
+  const handleOpenReleases = () => {
+    const url = result?.releaseUrl || GITHUB_RELEASES_PAGE;
+    if (window.rackforgeDesktop) {
+      window.rackforgeDesktop.openReleasesPage(url);
+    } else {
+      window.open(url, '_blank', 'noopener');
+    }
+  };
+
+  return (
+    <div
+      className="update-modal-backdrop"
+      onClick={() => {
+        if (!downloading) onClose();
+      }}
+    >
+      <div className="update-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="update-modal-header">
+          <div className="update-modal-title">
+            <RefreshCw size={16} className={checking ? 'spin-icon' : ''} />
+            <span>Обновление RackForge 3D</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={downloading}
+            onClick={onClose}
+            title="Закрыть"
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="update-modal-body">
+          <div className="update-meta-row">
+            <span>Текущая версия:</span>
+            <strong>v{result?.currentVersion || FALLBACK_VERSION}</strong>
+            <span className="update-env-tag">{isDesktop ? 'Desktop EXE' : 'Web'}</span>
+          </div>
+
+          {checking ? (
+            <div className="update-status-box info">
+              <RefreshCw size={15} className="spin-icon" />
+              <span>Проверяю наличие новых версий на GitHub (FS-Forge/RackForge3D)...</span>
+            </div>
+          ) : result ? (
+            <>
+              <div
+                className={`update-status-box ${
+                  result.status === 'available'
+                    ? 'available'
+                    : result.status === 'error'
+                      ? 'error'
+                      : 'ok'
+                }`}
+              >
+                {result.status === 'error' ? (
+                  <AlertTriangle size={16} />
+                ) : (
+                  <CheckCircle2 size={16} />
+                )}
+                <span>{result.message}</span>
+              </div>
+
+              {result.status === 'available' && (
+                <div className="update-release-card">
+                  <div className="update-release-head">
+                    <strong>{result.releaseName || `Версия v${result.latestVersion}`}</strong>
+                    {result.assetSize ? (
+                      <span className="mono-badge">{formatBytes(result.assetSize)}</span>
+                    ) : null}
+                  </div>
+                  {result.releaseNotes && (
+                    <pre className="update-release-notes">{result.releaseNotes}</pre>
+                  )}
+                </div>
+              )}
+            </>
+          ) : null}
+
+          {downloading && progress && (
+            <div className="update-progress-wrap">
+              <div className="update-progress-bar">
+                <div
+                  className="update-progress-fill"
+                  style={{ width: `${Math.max(4, progress.percent)}%` }}
+                />
+              </div>
+              <div className="update-progress-label">
+                <span>Загрузка обновления...</span>
+                <strong>
+                  {progress.percent}%
+                  {progress.totalBytes > 0
+                    ? ` (${formatBytes(progress.downloadedBytes)} / ${formatBytes(progress.totalBytes)})`
+                    : ''}
+                </strong>
+              </div>
+            </div>
+          )}
+
+          {installError && (
+            <div className="update-status-box error">
+              <AlertTriangle size={15} />
+              <span>{installError}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="update-modal-footer">
+          <button
+            type="button"
+            className="tool-btn"
+            onClick={handleOpenReleases}
+            disabled={downloading}
+          >
+            <ExternalLink size={14} />
+            GitHub Releases
+          </button>
+
+          <div className="update-modal-actions">
+            <button
+              type="button"
+              className="tool-btn"
+              onClick={runCheck}
+              disabled={checking || downloading}
+            >
+              <RefreshCw size={14} className={checking ? 'spin-icon' : ''} />
+              Проверить снова
+            </button>
+
+            {result?.status === 'available' && result.assetUrl && (
+              <button
+                type="button"
+                className="tool-btn primary"
+                onClick={handleInstall}
+                disabled={downloading}
+              >
+                <Download size={14} />
+                {isDesktop ? 'Скачать и установить' : 'Скачать EXE'}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

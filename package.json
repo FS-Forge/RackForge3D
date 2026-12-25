@@ -1,12 +1,17 @@
 {
   "name": "rackforge-3d",
-  "version": "0.1.0",
+  "version": "0.4.0",
+  "description": "RackForge 3D — 2D/3D проектирование серверных шкафов, трассировка кабелей и чертежи ГОСТ",
+  "author": "FS-Forge",
   "private": true,
-  "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:icon": "node build/generate-icon.mjs",
+    "electron:start": "npm run build && electron .",
+    "build:exe": "npm run build:icon && npm run build && electron-builder --win"
   },
   "dependencies": {
     "@react-three/drei": "^9.117.3",
@@ -22,7 +27,51 @@
     "@types/react-dom": "^18.3.1",
     "@types/three": "^0.169.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.6.3",
     "vite": "^6.0.5"
+  },
+  "build": {
+    "appId": "com.fsforge.rackforge3d",
+    "productName": "RackForge 3D",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.ico"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "RackForge3D-${version}-Portable.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "RackForge 3D",
+      "artifactName": "RackForge3D-${version}-Setup.exe"
+    }
   }
 }
