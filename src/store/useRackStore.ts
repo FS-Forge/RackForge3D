@@ -1,0 +1,1351 @@
+import { create } from 'zustand';
+import {
+  checkPortCompatibility,
+  DEVICE_CATALOG_MAP,
+  getDefaultServerConfig,
+  resolveDeviceTemplate,
+} from '../data/catalog';
+import {
+  AppMode,
+  CableConnection,
+  CableType,
+  CameraPreset,
+  CustomServerConfig,
+  GostSettings,
+  PlacedDevice,
+  RackConfig,
+  RackProjectFile,
+} from '../types/rack';
+
+export interface PendingPort {
+  deviceId: string;
+  portId: string;
+}
+
+interface HistorySnapshot {
+  rack: RackConfig;
+  devices: PlacedDevice[];
+  cables: CableConnection[];
+}
+
+const MAX_HISTORY = 50;
+
+function cloneSnapshot(
+  rack: RackConfig,
+  devices: PlacedDevice[],
+  cables: CableConnection[]
+): HistorySnapshot {
+  return {
+    rack: { ...rack },
+    devices: devices.map((d) => ({
+      ...d,
+      ...(d.serverConfig
+        ? { serverConfig: { ...d.serverConfig, drivesGb: [...d.serverConfig.drivesGb] } }
+        : {}),
+    })),
+    cables: cables.map((c) => ({ ...c })),
+  };
+}
+
+function pushHistory(state: {
+  rack: RackConfig;
+  devices: PlacedDevice[];
+  cables: CableConnection[];
+  historyPast: HistorySnapshot[];
+}): { historyPast: HistorySnapshot[]; historyFuture: HistorySnapshot[] } {
+  const nextPast = [
+    ...state.historyPast,
+    cloneSnapshot(state.rack, state.devices, state.cables),
+  ];
+  if (nextPast.length > MAX_HISTORY) {
+    nextPast.shift();
+  }
+  return { historyPast: nextPast, historyFuture: [] };
+}
+
+interface RackStoreState {
+  rack: RackConfig;
+  devices: PlacedDevice[];
+  cables: CableConnection[];
+
+  historyPast: HistorySnapshot[];
+  historyFuture: HistorySnapshot[];
+
+  mode: AppMode;
+  activeLeftTab: 'catalog' | 'rack' | 'cables';
+  selectedDeviceId: string | null;
+  selectedCableId: string | null;
+  placingTemplateId: string | null;
+  movingDeviceId: string | null;
+  pendingPort: PendingPort | null;
+  hoveredUnit: number | null;
+  cameraPreset: CameraPreset;
+  cameraTrigger: number;
+
+  activeCableType: CableType;
+  activeCableColor: string;
+  activeCableSag: number;
+
+  theme: 'dark' | 'light';
+  gost: GostSettings;
+  statusToast: string | null;
+
+  // Actions
+  undo: () => void;
+  redo: () => void;
+  toggleTheme: () => void;
+  updateGost: (patch: Partial<GostSettings>) => void;
+  setMode: (mode: AppMode) => void;
+  setActiveLeftTab: (tab: 'catalog' | 'rack' | 'cables') => void;
+  updateRack: (patch: Partial<RackConfig>) => void;
+  triggerCamera: (preset: CameraPreset) => void;
+
+  startPlacingDevice: (templateId: string | null) => void;
+  startMovingDevice: (instanceId: string | null) => void;
+  setHoveredUnit: (unit: number | null) => void;
+  placeDeviceAtUnit: (
+    templateId: string,
+    startUnit: number,
+    mountSideOverride?: 'front' | 'rear'
+  ) => boolean;
+  placeDeviceOnShelf: (
+    templateId: string,
+    shelfId: string,
+    offsetX: number,
+    offsetZ?: number
+  ) => boolean;
+  quickAddDevice: (templateId: string) => boolean;
+  moveDevice: (
+    instanceId: string,
+    newStartUnit: number,
+    newMountSide?: 'front' | 'rear'
+  ) => boolean;
+  moveDeviceOnShelf: (
+    instanceId: string,
+    newOffsetX: number,
+    newOffsetZ?: number,
+    newShelfId?: string
+  ) => boolean;
+  updateServerConfig: (instanceId: string, patch: Partial<CustomServerConfig>) => boolean;
+  setServerDrive: (instanceId: string, bayIndex: number, gb: number) => void;
+  setAllServerDrives: (instanceId: string, gb: number) => void;
+  flipDeviceMountSide: (instanceId: string) => boolean;
+  renameDevice: (instanceId: string, label: string) => void;
+  removeDevice: (instanceId: string) => void;
+  selectDevice: (instanceId: string | null) => void;
+
+  setCableSettings: (patch: { type?: CableType; color?: string; sag?: number }) => void;
+  clickPort: (deviceId: string, portId: string) => void;
+  cancelPendingPort: () => void;
+  selectCable: (cableId: string | null) => void;
+  updateCable: (
+    cableId: string,
+    patch: Partial<Pick<CableConnection, 'label' | 'color' | 'sag' | 'route'>>
+  ) => void;
+  removeCable: (cableId: string) => void;
+
+  clearRack: () => void;
+  loadDemoRack: () => void;
+  importProject: (data: RackProjectFile) => void;
+  exportProject: () => RackProjectFile;
+  setToast: (msg: string | null) => void;
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function canPlaceDevice(
+  devices: PlacedDevice[],
+  rackUnits: number,
+  startUnit: number,
+  uHeight: number,
+  mountSide: 'front' | 'rear',
+  depthMm: number,
+  rackDepthMm: number,
+  excludeInstanceId?: string
+): boolean {
+  if (startUnit < 1 || startUnit + uHeight - 1 > rackUnits) return false;
+  const newEnd = startUnit + uHeight - 1;
+
+  for (const dev of devices) {
+    if (dev.shelfId) continue; // Shelf items occupy their parent shelf, not separate rack rails
+    if (dev.instanceId === excludeInstanceId) continue;
+    const tpl = resolveDeviceTemplate(dev);
+    if (!tpl) continue;
+    const devEnd = dev.startUnit + tpl.uHeight - 1;
+    const overlapsUnit = !(newEnd < dev.startUnit || startUnit > devEnd);
+    if (!overlapsUnit) continue;
+
+    // Allow front + rear device on the same U ONLY if their combined depths fit inside the rack
+    if (dev.mountSide !== mountSide) {
+      const usableDepth = rackDepthMm - 150;
+      if (tpl.depthMm + depthMm <= usableDepth) {
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+export const SHELF_HALF_USABLE_W = 0.212; // 424 mm clear interior width between shelf side flanges
+export const SHELF_MIN_Z = 0.006; // 6 mm inset from front shelf lip
+export const SHELF_REAR_MARGIN = 0.012; // 12 mm clearance before rear flange
+
+/**
+ * Full 2D area collision check (X left-right AND Z front-back) across a cantilever shelf.
+ */
+export function canPlaceOnShelf(
+  devices: PlacedDevice[],
+  shelfId: string,
+  offsetX: number,
+  offsetZ: number,
+  widthMm: number,
+  depthMm: number,
+  shelfDepthMm = 350,
+  excludeInstanceId?: string
+): boolean {
+  const halfW = widthMm / 2000;
+  const depthM = depthMm / 1000;
+  const maxZ = shelfDepthMm / 1000 - SHELF_REAR_MARGIN;
+
+  if (offsetX - halfW < -SHELF_HALF_USABLE_W - 0.001 || offsetX + halfW > SHELF_HALF_USABLE_W + 0.001) {
+    return false;
+  }
+  if (offsetZ < SHELF_MIN_Z - 0.001 || offsetZ + depthM > maxZ + 0.001) {
+    return false;
+  }
+
+  const margin = 0.008;
+  for (const dev of devices) {
+    if (dev.shelfId !== shelfId || dev.instanceId === excludeInstanceId) continue;
+    const tpl = resolveDeviceTemplate(dev);
+    const otherHalfW = (tpl?.widthMm ?? 120) / 2000;
+    const otherDepthM = (tpl?.depthMm ?? 100) / 1000;
+    const otherX = dev.shelfOffsetX ?? 0;
+    const otherZ = dev.shelfOffsetZ ?? 0.01;
+
+    const overlapX = Math.abs(offsetX - otherX) < halfW + otherHalfW + margin;
+    const overlapZ =
+      !(offsetZ + depthM + margin <= otherZ || otherZ + otherDepthM + margin <= offsetZ);
+    if (overlapX && overlapZ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Scans the entire 2D shelf surface (front-to-back rows, left-to-right columns)
+ * to find the cleanest free (X, Z) spot for a desktop device.
+ */
+export function findFreeShelfPosition(
+  devices: PlacedDevice[],
+  shelfId: string,
+  widthMm: number,
+  depthMm: number,
+  shelfDepthMm = 350
+): { x: number; z: number } | null {
+  const halfW = widthMm / 2000;
+  const depthM = depthMm / 1000;
+  const minX = -SHELF_HALF_USABLE_W + halfW + 0.004;
+  const maxX = SHELF_HALF_USABLE_W - halfW - 0.004;
+  const minZ = SHELF_MIN_Z + 0.004;
+  const maxZ = shelfDepthMm / 1000 - SHELF_REAR_MARGIN - depthM;
+  if (minX > maxX || minZ > maxZ) return null;
+
+  for (let z = minZ; z <= maxZ + 0.001; z += 0.025) {
+    const cz = Math.min(maxZ, z);
+    for (let x = minX; x <= maxX + 0.001; x += 0.015) {
+      const cx = Math.min(maxX, x);
+      if (canPlaceOnShelf(devices, shelfId, cx, cz, widthMm, depthMm, shelfDepthMm)) {
+        return { x: Number(cx.toFixed(3)), z: Number(cz.toFixed(3)) };
+      }
+    }
+  }
+  return null;
+}
+
+function findFreeUnit(
+  devices: PlacedDevice[],
+  rackUnits: number,
+  uHeight: number,
+  mountSide: 'front' | 'rear',
+  depthMm: number,
+  rackDepthMm: number,
+  preferTop: boolean
+): number | null {
+  const candidates: number[] = [];
+  if (preferTop) {
+    for (let u = rackUnits - uHeight + 1; u >= 1; u--) candidates.push(u);
+  } else {
+    for (let u = 1; u <= rackUnits - uHeight + 1; u++) candidates.push(u);
+  }
+  for (const u of candidates) {
+    if (canPlaceDevice(devices, rackUnits, u, uHeight, mountSide, depthMm, rackDepthMm)) {
+      return u;
+    }
+  }
+  return null;
+}
+
+const DEMO_RACK: RackConfig = {
+  name: 'Шкаф ТШ-1 (Серверная)',
+  units: 24,
+  widthMm: 600,
+  depthMm: 800,
+  color: '#cfd4d8',
+  structure: 'cabinet',
+  cableRoutingMode: 'tia-942',
+  showVerticalManagers: true,
+  frontDoorType: 'none',
+  rearDoorType: 'none',
+  showSidePanels: false,
+  showUnitLabels: true,
+  showCables: true,
+};
+
+const DEMO_DEVICES: PlacedDevice[] = [
+  { instanceId: 'dev-odf', templateId: 'odf-1u', label: 'ODF-01 (Ввод оптики)', startUnit: 23, mountSide: 'front' },
+  { instanceId: 'dev-pp1', templateId: 'patch-24', label: 'PP-01 (Порты 1-24)', startUnit: 22, mountSide: 'front' },
+  { instanceId: 'dev-org1', templateId: 'organizer-1u', label: 'Органайзер 1U', startUnit: 21, mountSide: 'front' },
+  { instanceId: 'dev-sw1', templateId: 'switch-24-poe', label: 'SW-POE-01 (Доступ)', startUnit: 20, mountSide: 'front' },
+  { instanceId: 'dev-rtr', templateId: 'router-1u', label: 'RTR-01 (Шлюз VPN)', startUnit: 18, mountSide: 'front' },
+  { instanceId: 'dev-srv1', templateId: 'server-1u', label: 'SRV-APP-01', startUnit: 13, mountSide: 'front' },
+  { instanceId: 'dev-shelf', templateId: 'shelf-1u', label: 'Полка (MikroTik / БП)', startUnit: 10, mountSide: 'front' },
+  {
+    instanceId: 'dev-hex',
+    templateId: 'mt-hex-s',
+    label: 'MT hEX S (Резерв)',
+    startUnit: 10,
+    mountSide: 'front',
+    shelfId: 'dev-shelf',
+    shelfOffsetX: -0.125,
+    shelfOffsetZ: 0.012,
+  },
+  {
+    instanceId: 'dev-psu12',
+    templateId: 'psu-12v-shelf',
+    label: 'БП 12В / 5А',
+    startUnit: 10,
+    mountSide: 'front',
+    shelfId: 'dev-shelf',
+    shelfOffsetX: 0.11,
+    shelfOffsetZ: 0.025,
+  },
+  { instanceId: 'dev-pdu', templateId: 'pdu-1u', label: 'PDU-01 (Тыл)', startUnit: 18, mountSide: 'rear' },
+  { instanceId: 'dev-ups', templateId: 'ups-2u', label: 'UPS-3000VA', startUnit: 1, mountSide: 'front' },
+];
+
+const DEMO_CABLES: CableConnection[] = [
+  {
+    id: 'cab-1',
+    fromDeviceId: 'dev-pp1',
+    fromPortId: 'pp-1',
+    toDeviceId: 'dev-sw1',
+    toPortId: 'poe-1',
+    type: 'utp',
+    color: '#22c55e',
+    label: 'Линия PoE 1',
+    sag: 0.1,
+  },
+  {
+    id: 'cab-2',
+    fromDeviceId: 'dev-pp1',
+    fromPortId: 'pp-2',
+    toDeviceId: 'dev-sw1',
+    toPortId: 'poe-2',
+    type: 'utp',
+    color: '#22c55e',
+    label: 'Линия PoE 2',
+    sag: 0.1,
+  },
+  {
+    id: 'cab-3',
+    fromDeviceId: 'dev-pp1',
+    fromPortId: 'pp-3',
+    toDeviceId: 'dev-sw1',
+    toPortId: 'poe-3',
+    type: 'utp',
+    color: '#eab308',
+    label: 'Камера 1',
+    sag: 0.1,
+  },
+  {
+    id: 'cab-4',
+    fromDeviceId: 'dev-odf',
+    fromPortId: 'lc-1',
+    toDeviceId: 'dev-rtr',
+    toPortId: 'sfp+-1',
+    type: 'fiber',
+    color: '#facc15',
+    label: 'Провайдер OS2',
+    sag: 0.12,
+  },
+  {
+    id: 'cab-5',
+    fromDeviceId: 'dev-rtr',
+    fromPortId: 'sfp+-2',
+    toDeviceId: 'dev-sw1',
+    toPortId: 'sfp+-1',
+    type: 'fiber',
+    color: '#06b6d4',
+    label: 'Uplink 10G',
+    sag: 0.1,
+  },
+  {
+    id: 'cab-6',
+    fromDeviceId: 'dev-sw1',
+    fromPortId: 'poe-24',
+    toDeviceId: 'dev-srv1',
+    toPortId: 'lan-1',
+    type: 'utp',
+    color: '#38bdf8',
+    label: 'SRV-APP-01 LAN 1',
+    sag: 0.1,
+  },
+  {
+    id: 'cab-7',
+    fromDeviceId: 'dev-sw1',
+    fromPortId: 'poe-23',
+    toDeviceId: 'dev-srv1',
+    toPortId: 'lan-2',
+    type: 'utp',
+    color: '#38bdf8',
+    label: 'SRV-APP-01 LAN 2',
+    sag: 0.1,
+  },
+  {
+    id: 'cab-8',
+    fromDeviceId: 'dev-sw1',
+    fromPortId: 'poe-22',
+    toDeviceId: 'dev-srv1',
+    toPortId: 'ipmi',
+    type: 'utp',
+    color: '#a855f7',
+    label: 'Server IPMI Управление',
+    sag: 0.1,
+  },
+  {
+    id: 'cab-pwr-1',
+    fromDeviceId: 'dev-ups',
+    fromPortId: 'out-1',
+    toDeviceId: 'dev-pdu',
+    toPortId: 'pdu-in',
+    type: 'power',
+    color: '#f59e0b',
+    label: 'Ввод ИБП -> PDU',
+    sag: 0.1,
+  },
+  {
+    id: 'cab-pwr-2',
+    fromDeviceId: 'dev-pdu',
+    fromPortId: 'c13-1',
+    toDeviceId: 'dev-sw1',
+    toPortId: 'pwr-in',
+    type: 'power',
+    color: '#1e293b',
+    label: 'Питание SW-POE-01',
+    sag: 0.08,
+  },
+  {
+    id: 'cab-pwr-3',
+    fromDeviceId: 'dev-pdu',
+    fromPortId: 'c13-2',
+    toDeviceId: 'dev-rtr',
+    toPortId: 'pwr-in',
+    type: 'power',
+    color: '#1e293b',
+    label: 'Питание RTR-01',
+    sag: 0.08,
+  },
+  {
+    id: 'cab-pwr-4',
+    fromDeviceId: 'dev-pdu',
+    fromPortId: 'c13-3',
+    toDeviceId: 'dev-srv1',
+    toPortId: 'pwr-1',
+    type: 'power',
+    color: '#dc2626',
+    label: 'Питание SRV-APP-01 (PSU 1)',
+    sag: 0.08,
+  },
+  {
+    id: 'cab-pwr-5',
+    fromDeviceId: 'dev-ups',
+    fromPortId: 'out-2',
+    toDeviceId: 'dev-srv1',
+    toPortId: 'pwr-2',
+    type: 'power',
+    color: '#dc2626',
+    label: 'Резерв SRV-APP-01 (PSU 2)',
+    sag: 0.08,
+  },
+];
+
+const DEFAULT_GOST: GostSettings = {
+  format: 'A3-landscape',
+  customScale: null,
+  docCode: 'ТШ-1-СС.01',
+  objectName: 'Серверная стойка ТШ-1',
+  drawingTitle: 'Схема компоновки телекоммуникационного шкафа',
+  organization: 'RackForge 3D',
+  stage: 'Р',
+  sheetNumber: '1',
+  sheetCount: '1',
+  designer: '',
+  checker: '',
+  normControl: '',
+  approver: '',
+  dateStr: new Date().toLocaleDateString('ru-RU', { month: '2-digit', year: '2-digit' }),
+  showFrontView: true,
+  showSideView: true,
+  showRearView: false,
+  showDimensions: true,
+  showCallouts: true,
+  showSpecTable: true,
+  showCables: false,
+  colorCables: false,
+};
+
+export const useRackStore = create<RackStoreState>((set, get) => ({
+  rack: { ...DEMO_RACK },
+  devices: DEMO_DEVICES.map((d) => ({ ...d })),
+  cables: DEMO_CABLES.map((c) => ({ ...c })),
+
+  historyPast: [],
+  historyFuture: [],
+
+  mode: 'build',
+  activeLeftTab: 'catalog',
+  selectedDeviceId: null,
+  selectedCableId: null,
+  placingTemplateId: null,
+  movingDeviceId: null,
+  pendingPort: null,
+  hoveredUnit: null,
+  cameraPreset: 'iso',
+  cameraTrigger: 0,
+
+  activeCableType: 'utp',
+  activeCableColor: '#38bdf8',
+  activeCableSag: 0.1,
+
+  theme:
+    (typeof window !== 'undefined' &&
+      (window.localStorage.getItem('rackforge-theme') as 'dark' | 'light')) ||
+    'dark',
+  gost: { ...DEFAULT_GOST },
+  statusToast: null,
+
+  undo: () =>
+    set((state) => {
+      if (state.historyPast.length === 0) return state;
+      const previous = state.historyPast[state.historyPast.length - 1];
+      const nextPast = state.historyPast.slice(0, -1);
+      const current = cloneSnapshot(state.rack, state.devices, state.cables);
+      const nextFuture = [current, ...state.historyFuture].slice(0, MAX_HISTORY);
+
+      const validIds = new Set(previous.devices.map((d) => d.instanceId));
+      const validCables = new Set(previous.cables.map((c) => c.id));
+      return {
+        rack: previous.rack,
+        devices: previous.devices,
+        cables: previous.cables,
+        historyPast: nextPast,
+        historyFuture: nextFuture,
+        selectedDeviceId:
+          state.selectedDeviceId && validIds.has(state.selectedDeviceId)
+            ? state.selectedDeviceId
+            : null,
+        selectedCableId:
+          state.selectedCableId && validCables.has(state.selectedCableId)
+            ? state.selectedCableId
+            : null,
+        pendingPort: null,
+        placingTemplateId: null,
+        statusToast: 'Отменено (Ctrl+Z)',
+      };
+    }),
+
+  redo: () =>
+    set((state) => {
+      if (state.historyFuture.length === 0) return state;
+      const next = state.historyFuture[0];
+      const nextFuture = state.historyFuture.slice(1);
+      const current = cloneSnapshot(state.rack, state.devices, state.cables);
+      const nextPast = [...state.historyPast, current].slice(-MAX_HISTORY);
+
+      const validIds = new Set(next.devices.map((d) => d.instanceId));
+      const validCables = new Set(next.cables.map((c) => c.id));
+      return {
+        rack: next.rack,
+        devices: next.devices,
+        cables: next.cables,
+        historyPast: nextPast,
+        historyFuture: nextFuture,
+        selectedDeviceId:
+          state.selectedDeviceId && validIds.has(state.selectedDeviceId)
+            ? state.selectedDeviceId
+            : null,
+        selectedCableId:
+          state.selectedCableId && validCables.has(state.selectedCableId)
+            ? state.selectedCableId
+            : null,
+        pendingPort: null,
+        placingTemplateId: null,
+        statusToast: 'Возвращено (Ctrl+Y)',
+      };
+    }),
+
+  toggleTheme: () =>
+    set((state) => {
+      const next = state.theme === 'dark' ? 'light' : 'dark';
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('rackforge-theme', next);
+      }
+      return { theme: next };
+    }),
+
+  updateGost: (patch) =>
+    set((state) => ({
+      gost: { ...state.gost, ...patch },
+    })),
+
+  setMode: (mode) =>
+    set({
+      mode,
+      placingTemplateId: null,
+      movingDeviceId: null,
+      pendingPort: null,
+      hoveredUnit: null,
+      activeLeftTab: mode === 'cable' ? 'cables' : get().activeLeftTab,
+    }),
+
+  setActiveLeftTab: (tab) => set({ activeLeftTab: tab }),
+
+  updateRack: (patch) =>
+    set((state) => {
+      const nextUnits =
+        patch.units !== undefined ? Math.max(6, Math.min(47, Math.round(patch.units))) : state.rack.units;
+      const nextRack: RackConfig = { ...state.rack, ...patch, units: nextUnits };
+
+      // If rack height shrank below some installed devices, keep devices clamped only if valid or remove overflow
+      const validDevices = state.devices.filter((dev) => {
+        const tpl = resolveDeviceTemplate(dev);
+        return tpl && dev.startUnit + tpl.uHeight - 1 <= nextUnits;
+      });
+      const validIds = new Set(validDevices.map((d) => d.instanceId));
+      const validCables = state.cables.filter(
+        (c) => validIds.has(c.fromDeviceId) && validIds.has(c.toDeviceId)
+      );
+
+      const removedCount = state.devices.length - validDevices.length;
+      return {
+        ...pushHistory(state),
+        rack: nextRack,
+        devices: validDevices,
+        cables: validCables,
+        selectedDeviceId:
+          state.selectedDeviceId && validIds.has(state.selectedDeviceId) ? state.selectedDeviceId : null,
+        statusToast:
+          removedCount > 0
+            ? `Высота уменьшена до ${nextUnits}U — снято устройств вне диапазона: ${removedCount}`
+            : state.statusToast,
+      };
+    }),
+
+  triggerCamera: (preset) =>
+    set((state) => ({ cameraPreset: preset, cameraTrigger: state.cameraTrigger + 1 })),
+
+  startPlacingDevice: (templateId) =>
+    set((state) => ({
+      placingTemplateId: templateId,
+      movingDeviceId: null,
+      mode: state.mode === '2d' ? '2d' : 'build',
+      pendingPort: null,
+      selectedCableId: null,
+    })),
+
+  startMovingDevice: (instanceId) =>
+    set((state) => {
+      if (!instanceId) {
+        return { movingDeviceId: null, hoveredUnit: null };
+      }
+      const dev = state.devices.find((d) => d.instanceId === instanceId);
+      if (!dev) return state;
+      return {
+        movingDeviceId: instanceId,
+        selectedDeviceId: instanceId,
+        placingTemplateId: null,
+        pendingPort: null,
+        selectedCableId: null,
+        mode: state.mode === '2d' ? '2d' : 'build',
+        statusToast: dev.shelfId
+          ? `Перемещение «${dev.label}»: кликните в любое свободное место на полке`
+          : `Перемещение «${dev.label}»: кликните по нужному юниту на стойке`,
+      };
+    }),
+
+  setHoveredUnit: (unit) => set({ hoveredUnit: unit }),
+
+  placeDeviceAtUnit: (templateId, startUnit, mountSideOverride) => {
+    const state = get();
+    const tpl = DEVICE_CATALOG_MAP[templateId];
+    if (!tpl) return false;
+    const mountSide = mountSideOverride ?? tpl.defaultMountSide ?? 'front';
+
+    if (
+      !canPlaceDevice(
+        state.devices,
+        state.rack.units,
+        startUnit,
+        tpl.uHeight,
+        mountSide,
+        tpl.depthMm,
+        state.rack.depthMm
+      )
+    ) {
+      set({ statusToast: `Юнит ${startUnit}U занят или не хватает места` });
+      return false;
+    }
+
+    const sameCount = state.devices.filter((d) => d.templateId === templateId).length + 1;
+    const newDevice: PlacedDevice = {
+      instanceId: makeId('dev'),
+      templateId,
+      label: `${tpl.shortName} #${sameCount}`,
+      startUnit,
+      mountSide,
+      ...(tpl.visualStyle === 'custom-server' ? { serverConfig: getDefaultServerConfig() } : {}),
+    };
+
+    set({
+      ...pushHistory(state),
+      devices: [...state.devices, newDevice],
+      selectedDeviceId: newDevice.instanceId,
+      selectedCableId: null,
+      placingTemplateId: null,
+      hoveredUnit: null,
+      statusToast: `Установлено: ${newDevice.label} (${startUnit}U)`,
+    });
+    return true;
+  },
+
+  placeDeviceOnShelf: (templateId, shelfId, offsetX, offsetZ = 0.012) => {
+    const state = get();
+    const tpl = DEVICE_CATALOG_MAP[templateId];
+    const shelf = state.devices.find((d) => d.instanceId === shelfId);
+    const shelfTpl = shelf ? resolveDeviceTemplate(shelf) : null;
+    if (!tpl || tpl.formFactor !== 'shelf' || !shelf) return false;
+
+    const widthMm = tpl.widthMm ?? 120;
+    const shelfDepthMm = shelfTpl?.depthMm ?? 350;
+    const clampedZ = Math.max(
+      SHELF_MIN_Z,
+      Math.min(shelfDepthMm / 1000 - SHELF_REAR_MARGIN - tpl.depthMm / 1000, offsetZ)
+    );
+    const clampedX = Math.max(
+      -SHELF_HALF_USABLE_W + widthMm / 2000,
+      Math.min(SHELF_HALF_USABLE_W - widthMm / 2000, offsetX)
+    );
+
+    if (
+      !canPlaceOnShelf(
+        state.devices,
+        shelfId,
+        clampedX,
+        clampedZ,
+        widthMm,
+        tpl.depthMm,
+        shelfDepthMm
+      )
+    ) {
+      set({ statusToast: 'На этой части полки недостаточно места' });
+      return false;
+    }
+
+    const sameCount = state.devices.filter((d) => d.templateId === templateId).length + 1;
+    const newDevice: PlacedDevice = {
+      instanceId: makeId('dev'),
+      templateId,
+      label: `${tpl.shortName} #${sameCount}`,
+      startUnit: shelf.startUnit,
+      mountSide: shelf.mountSide,
+      shelfId,
+      shelfOffsetX: Number(clampedX.toFixed(3)),
+      shelfOffsetZ: Number(clampedZ.toFixed(3)),
+    };
+
+    set({
+      ...pushHistory(state),
+      devices: [...state.devices, newDevice],
+      selectedDeviceId: newDevice.instanceId,
+      selectedCableId: null,
+      placingTemplateId: null,
+      movingDeviceId: null,
+      hoveredUnit: null,
+      statusToast: `Установлено на полку (${shelf.startUnit}U): ${newDevice.label}`,
+    });
+    return true;
+  },
+
+  quickAddDevice: (templateId) => {
+    const state = get();
+    const tpl = DEVICE_CATALOG_MAP[templateId];
+    if (!tpl) return false;
+
+    // Non-rackmount desktop device -> place onto any free 2D spot on an existing shelf (or auto-install a 1U shelf)
+    if (tpl.formFactor === 'shelf') {
+      const widthMm = tpl.widthMm ?? 120;
+      const shelves = state.devices.filter(
+        (d) => DEVICE_CATALOG_MAP[d.templateId]?.visualStyle === 'shelf'
+      );
+
+      for (const shelf of shelves) {
+        const shelfDepthMm = resolveDeviceTemplate(shelf)?.depthMm ?? 350;
+        const spot = findFreeShelfPosition(
+          state.devices,
+          shelf.instanceId,
+          widthMm,
+          tpl.depthMm,
+          shelfDepthMm
+        );
+        if (spot) {
+          return get().placeDeviceOnShelf(templateId, shelf.instanceId, spot.x, spot.z);
+        }
+      }
+
+      // No shelf with free space found -> auto-install a 1U cantilever shelf first
+      const shelfTpl = DEVICE_CATALOG_MAP['shelf-1u'];
+      const freeUnit = findFreeUnit(
+        state.devices,
+        state.rack.units,
+        shelfTpl.uHeight,
+        'front',
+        shelfTpl.depthMm,
+        state.rack.depthMm,
+        false
+      );
+      if (freeUnit === null) {
+        set({ statusToast: 'Нет свободного места для консольной полки 1U' });
+        return false;
+      }
+
+      const shelfCount = shelves.length + 1;
+      const newShelf: PlacedDevice = {
+        instanceId: makeId('dev'),
+        templateId: 'shelf-1u',
+        label: `Полка 1U #${shelfCount}`,
+        startUnit: freeUnit,
+        mountSide: 'front',
+      };
+      const sameCount = state.devices.filter((d) => d.templateId === templateId).length + 1;
+      const startX = -SHELF_HALF_USABLE_W + widthMm / 2000 + 0.012;
+      const newDesktop: PlacedDevice = {
+        instanceId: makeId('dev'),
+        templateId,
+        label: `${tpl.shortName} #${sameCount}`,
+        startUnit: freeUnit,
+        mountSide: 'front',
+        shelfId: newShelf.instanceId,
+        shelfOffsetX: Number(startX.toFixed(3)),
+        shelfOffsetZ: 0.012,
+      };
+
+      set({
+        ...pushHistory(state),
+        devices: [...state.devices, newShelf, newDesktop],
+        selectedDeviceId: newDesktop.instanceId,
+        selectedCableId: null,
+        placingTemplateId: null,
+        movingDeviceId: null,
+        statusToast: `Добавлена полка (${freeUnit}U) и установлено: ${newDesktop.label}`,
+      });
+      return true;
+    }
+
+    const mountSide = tpl.defaultMountSide ?? 'front';
+    // Heavy gear (UPS, servers) defaults from bottom up; network gear from top down
+    const preferTop =
+      tpl.category === 'network' || tpl.category === 'mikrotik' || tpl.category === 'accessory';
+    const freeUnit = findFreeUnit(
+      state.devices,
+      state.rack.units,
+      tpl.uHeight,
+      mountSide,
+      tpl.depthMm,
+      state.rack.depthMm,
+      preferTop
+    );
+    if (freeUnit === null) {
+      set({ statusToast: `Нет свободных ${tpl.uHeight}U в стойке` });
+      return false;
+    }
+    return get().placeDeviceAtUnit(templateId, freeUnit);
+  },
+
+  moveDevice: (instanceId, newStartUnit, newMountSide) => {
+    const state = get();
+    const target = state.devices.find((d) => d.instanceId === instanceId);
+    if (!target || target.shelfId) return false;
+    const tpl = resolveDeviceTemplate(target);
+    if (!tpl) return false;
+    const targetMountSide = newMountSide ?? target.mountSide;
+
+    if (
+      !canPlaceDevice(
+        state.devices,
+        state.rack.units,
+        newStartUnit,
+        tpl.uHeight,
+        targetMountSide,
+        tpl.depthMm,
+        state.rack.depthMm,
+        instanceId
+      )
+    ) {
+      set({ statusToast: `Невозможно перенести в ${newStartUnit}U — слот занят` });
+      return false;
+    }
+
+    set({
+      ...pushHistory(state),
+      movingDeviceId: null,
+      hoveredUnit: null,
+      devices: state.devices.map((d) => {
+        if (d.instanceId === instanceId) {
+          return { ...d, startUnit: newStartUnit, mountSide: targetMountSide };
+        }
+        // Keep shelf children synced to parent shelf unit & mountSide
+        if (d.shelfId === instanceId) {
+          return { ...d, startUnit: newStartUnit, mountSide: targetMountSide };
+        }
+        return d;
+      }),
+    });
+    return true;
+  },
+
+  moveDeviceOnShelf: (instanceId, newOffsetX, newOffsetZ, newShelfId) => {
+    const state = get();
+    const target = state.devices.find((d) => d.instanceId === instanceId);
+    if (!target || !target.shelfId) return false;
+    const tpl = resolveDeviceTemplate(target);
+    if (!tpl) return false;
+
+    const shelfId = newShelfId ?? target.shelfId;
+    const shelf = state.devices.find((d) => d.instanceId === shelfId);
+    if (!shelf) return false;
+    const shelfDepthMm = resolveDeviceTemplate(shelf)?.depthMm ?? 350;
+
+    const widthMm = tpl.widthMm ?? 120;
+    const halfW = widthMm / 2000;
+    const clampedX = Math.max(
+      -SHELF_HALF_USABLE_W + halfW,
+      Math.min(SHELF_HALF_USABLE_W - halfW, newOffsetX)
+    );
+    const rawZ = newOffsetZ !== undefined ? newOffsetZ : target.shelfOffsetZ ?? 0.012;
+    const clampedZ = Math.max(
+      SHELF_MIN_Z,
+      Math.min(shelfDepthMm / 1000 - SHELF_REAR_MARGIN - tpl.depthMm / 1000, rawZ)
+    );
+
+    if (
+      !canPlaceOnShelf(
+        state.devices,
+        shelfId,
+        clampedX,
+        clampedZ,
+        widthMm,
+        tpl.depthMm,
+        shelfDepthMm,
+        instanceId
+      )
+    ) {
+      set({ statusToast: 'Мешает соседнее устройство на полке' });
+      return false;
+    }
+
+    set({
+      ...pushHistory(state),
+      movingDeviceId: null,
+      devices: state.devices.map((d) =>
+        d.instanceId === instanceId
+          ? {
+              ...d,
+              shelfId,
+              startUnit: shelf.startUnit,
+              mountSide: shelf.mountSide,
+              shelfOffsetX: Number(clampedX.toFixed(3)),
+              shelfOffsetZ: Number(clampedZ.toFixed(3)),
+            }
+          : d
+      ),
+    });
+    return true;
+  },
+
+  updateServerConfig: (instanceId, patch) => {
+    const state = get();
+    const target = state.devices.find((d) => d.instanceId === instanceId);
+    if (!target) return false;
+    const prevCfg = target.serverConfig ?? getDefaultServerConfig();
+
+    const nextU = (
+      patch.uHeight !== undefined ? Math.max(1, Math.min(6, Math.round(patch.uHeight))) : prevCfg.uHeight
+    ) as CustomServerConfig['uHeight'];
+    const maxBays = nextU * 4;
+    const nextBayCount =
+      patch.bayCount !== undefined
+        ? Math.max(0, Math.min(maxBays, Math.round(patch.bayCount)))
+        : patch.uHeight !== undefined && patch.uHeight !== prevCfg.uHeight
+          ? maxBays
+          : Math.min(maxBays, prevCfg.bayCount);
+
+    const nextDrives = Array.from({ length: nextBayCount }, (_, idx) => {
+      if (patch.drivesGb && patch.drivesGb[idx] !== undefined) return patch.drivesGb[idx];
+      return prevCfg.drivesGb[idx] ?? 0;
+    });
+
+    const nextCfg: CustomServerConfig = {
+      uHeight: nextU,
+      depthMm: patch.depthMm !== undefined ? Math.max(400, Math.min(900, Math.round(patch.depthMm))) : prevCfg.depthMm,
+      rj45Count: patch.rj45Count !== undefined ? Math.max(1, Math.min(10, Math.round(patch.rj45Count))) : prevCfg.rj45Count,
+      psuCount: patch.psuCount === 1 ? 1 : patch.psuCount === 2 ? 2 : prevCfg.psuCount,
+      bayCount: nextBayCount,
+      drivesGb: nextDrives,
+    };
+
+    // Check rack unit collisions if uHeight changed (try current unit, then shift down if near top)
+    let nextStartUnit = target.startUnit;
+    if (nextU !== prevCfg.uHeight) {
+      if (
+        !canPlaceDevice(
+          state.devices,
+          state.rack.units,
+          nextStartUnit,
+          nextU,
+          target.mountSide,
+          nextCfg.depthMm,
+          state.rack.depthMm,
+          instanceId
+        )
+      ) {
+        const shiftedDown = Math.max(1, state.rack.units - nextU + 1);
+        if (
+          canPlaceDevice(
+            state.devices,
+            state.rack.units,
+            shiftedDown,
+            nextU,
+            target.mountSide,
+            nextCfg.depthMm,
+            state.rack.depthMm,
+            instanceId
+          )
+        ) {
+          nextStartUnit = shiftedDown;
+        } else {
+          set({ statusToast: `Недостаточно свободных юнитов для высоты ${nextU}U` });
+          return false;
+        }
+      }
+    }
+
+    const updatedDevice: PlacedDevice = {
+      ...target,
+      startUnit: nextStartUnit,
+      serverConfig: nextCfg,
+    };
+    const resolvedTpl = resolveDeviceTemplate(updatedDevice);
+    const validPortIds = new Set(resolvedTpl?.ports.map((p) => p.id) ?? []);
+
+    // Drop any cables attached to ports removed when decreasing RJ45 or PSU count
+    const nextCables = state.cables.filter((c) => {
+      if (c.fromDeviceId === instanceId && !validPortIds.has(c.fromPortId)) return false;
+      if (c.toDeviceId === instanceId && !validPortIds.has(c.toPortId)) return false;
+      return true;
+    });
+
+    set({
+      ...pushHistory(state),
+      devices: state.devices.map((d) => (d.instanceId === instanceId ? updatedDevice : d)),
+      cables: nextCables,
+    });
+    return true;
+  },
+
+  setServerDrive: (instanceId, bayIndex, gb) => {
+    const state = get();
+    const target = state.devices.find((d) => d.instanceId === instanceId);
+    if (!target) return;
+    const cfg = target.serverConfig ?? getDefaultServerConfig();
+    if (bayIndex < 0 || bayIndex >= cfg.bayCount) return;
+    const drivesGb = [...cfg.drivesGb];
+    while (drivesGb.length < cfg.bayCount) drivesGb.push(0);
+    drivesGb[bayIndex] = gb;
+    get().updateServerConfig(instanceId, { drivesGb });
+  },
+
+  setAllServerDrives: (instanceId, gb) => {
+    const state = get();
+    const target = state.devices.find((d) => d.instanceId === instanceId);
+    if (!target) return;
+    const cfg = target.serverConfig ?? getDefaultServerConfig();
+    const drivesGb = Array.from({ length: cfg.bayCount }, () => gb);
+    get().updateServerConfig(instanceId, { drivesGb });
+  },
+
+  flipDeviceMountSide: (instanceId) => {
+    const state = get();
+    const target = state.devices.find((d) => d.instanceId === instanceId);
+    if (!target || target.shelfId) return false;
+    const tpl = resolveDeviceTemplate(target);
+    if (!tpl) return false;
+    const nextSide = target.mountSide === 'front' ? 'rear' : 'front';
+
+    if (
+      !canPlaceDevice(
+        state.devices,
+        state.rack.units,
+        target.startUnit,
+        tpl.uHeight,
+        nextSide,
+        tpl.depthMm,
+        state.rack.depthMm,
+        instanceId
+      )
+    ) {
+      set({ statusToast: 'На противоположной стороне этот юнит занят' });
+      return false;
+    }
+
+    set({
+      ...pushHistory(state),
+      devices: state.devices.map((d) => {
+        if (d.instanceId === instanceId) return { ...d, mountSide: nextSide };
+        if (d.shelfId === instanceId) return { ...d, mountSide: nextSide };
+        return d;
+      }),
+      statusToast:
+        nextSide === 'rear' ? 'Перенесено на задние направляющие' : 'Перенесено на передние направляющие',
+    });
+    return true;
+  },
+
+  renameDevice: (instanceId, label) =>
+    set((state) => ({
+      ...pushHistory(state),
+      devices: state.devices.map((d) => (d.instanceId === instanceId ? { ...d, label } : d)),
+    })),
+
+  removeDevice: (instanceId) =>
+    set((state) => {
+      // Removing a shelf also removes any desktop devices resting on it
+      const removedIds = new Set<string>([instanceId]);
+      for (const d of state.devices) {
+        if (d.shelfId === instanceId) removedIds.add(d.instanceId);
+      }
+      return {
+        ...pushHistory(state),
+        devices: state.devices.filter((d) => !removedIds.has(d.instanceId)),
+        cables: state.cables.filter(
+          (c) => !removedIds.has(c.fromDeviceId) && !removedIds.has(c.toDeviceId)
+        ),
+        selectedDeviceId:
+          state.selectedDeviceId && removedIds.has(state.selectedDeviceId)
+            ? null
+            : state.selectedDeviceId,
+        pendingPort:
+          state.pendingPort && removedIds.has(state.pendingPort.deviceId)
+            ? null
+            : state.pendingPort,
+      };
+    }),
+
+  selectDevice: (instanceId) =>
+    set({
+      selectedDeviceId: instanceId,
+      selectedCableId: null,
+    }),
+
+  setCableSettings: (patch) =>
+    set((state) => ({
+      activeCableType: patch.type ?? state.activeCableType,
+      activeCableColor: patch.color ?? state.activeCableColor,
+      activeCableSag: patch.sag ?? state.activeCableSag,
+    })),
+
+  clickPort: (deviceId, portId) => {
+    const state = get();
+    const dev = state.devices.find((d) => d.instanceId === deviceId);
+    const tpl = dev ? resolveDeviceTemplate(dev) : null;
+    const port = tpl?.ports.find((p) => p.id === portId);
+    if (!dev || !tpl || !port) return;
+
+    // Auto-switch into cable mode if user clicked a port directly
+    if (!state.pendingPort) {
+      let autoType: CableType = state.activeCableType;
+      let autoColor = state.activeCableColor;
+      if (port.kind === 'power-c13' || port.kind === 'power-c14') {
+        autoType = 'power';
+        if (state.activeCableType !== 'power') autoColor = '#1e293b';
+      } else if (port.kind === 'sfp' || port.kind === 'fiber-lc') {
+        autoType = 'fiber';
+        if (state.activeCableType !== 'fiber') autoColor = '#facc15';
+      } else if (state.activeCableType === 'power') {
+        autoType = 'utp';
+        autoColor = '#38bdf8';
+      }
+
+      set({
+        mode: state.mode === '2d' ? '2d' : 'cable',
+        pendingPort: { deviceId, portId },
+        activeCableType: autoType,
+        activeCableColor: autoColor,
+        statusToast: `Выбран порт ${dev.label} / ${port.label} — кликните по второму порту`,
+      });
+      return;
+    }
+
+    // Clicked the same port -> cancel
+    if (state.pendingPort.deviceId === deviceId && state.pendingPort.portId === portId) {
+      set({ pendingPort: null, statusToast: 'Прокладка кабеля отменена' });
+      return;
+    }
+
+    const fromDev = state.devices.find((d) => d.instanceId === state.pendingPort!.deviceId);
+    const fromTpl = fromDev ? resolveDeviceTemplate(fromDev) : null;
+    const fromPort = fromTpl?.ports.find((p) => p.id === state.pendingPort!.portId);
+    if (!fromDev || !fromPort) {
+      set({ pendingPort: null });
+      return;
+    }
+
+    // Strict physical port compatibility check (RJ45 vs SFP/LC vs Power C13/C14 vs Console)
+    const compat = checkPortCompatibility(fromPort.kind, port.kind);
+    if (!compat.ok) {
+      set({ statusToast: compat.reason ?? 'Несовместимые типы портов' });
+      return;
+    }
+
+    // Ensure cable physical type matches the connected ports
+    const resolvedCableType: CableType =
+      fromPort.kind === 'power-c13' || fromPort.kind === 'power-c14'
+        ? 'power'
+        : fromPort.kind === 'sfp' || fromPort.kind === 'fiber-lc'
+          ? 'fiber'
+          : 'utp';
+
+    const newCable: CableConnection = {
+      id: makeId('cab'),
+      fromDeviceId: fromDev.instanceId,
+      fromPortId: fromPort.id,
+      toDeviceId: dev.instanceId,
+      toPortId: port.id,
+      type: resolvedCableType,
+      color: state.activeCableColor,
+      label: `${fromDev.label} (${fromPort.label}) -> ${dev.label} (${port.label})`,
+      sag: state.activeCableSag,
+    };
+
+    set({
+      ...pushHistory(state),
+      cables: [...state.cables, newCable],
+      pendingPort: null,
+      selectedCableId: newCable.id,
+      selectedDeviceId: null,
+      statusToast: `Кабель проложен: ${fromPort.label} -> ${port.label}`,
+    });
+  },
+
+  cancelPendingPort: () => set({ pendingPort: null }),
+
+  selectCable: (cableId) =>
+    set({
+      selectedCableId: cableId,
+      selectedDeviceId: null,
+    }),
+
+  updateCable: (cableId, patch) =>
+    set((state) => ({
+      ...pushHistory(state),
+      cables: state.cables.map((c) => (c.id === cableId ? { ...c, ...patch } : c)),
+    })),
+
+  removeCable: (cableId) =>
+    set((state) => ({
+      ...pushHistory(state),
+      cables: state.cables.filter((c) => c.id !== cableId),
+      selectedCableId: state.selectedCableId === cableId ? null : state.selectedCableId,
+    })),
+
+  clearRack: () =>
+    set((state) => ({
+      ...pushHistory(state),
+      devices: [],
+      cables: [],
+      selectedDeviceId: null,
+      selectedCableId: null,
+      pendingPort: null,
+      placingTemplateId: null,
+      statusToast: 'Стойка очищена',
+    })),
+
+  loadDemoRack: () =>
+    set((state) => ({
+      ...pushHistory(state),
+      rack: { ...DEMO_RACK },
+      devices: DEMO_DEVICES.map((d) => ({ ...d })),
+      cables: DEMO_CABLES.map((c) => ({ ...c })),
+      selectedDeviceId: null,
+      selectedCableId: null,
+      pendingPort: null,
+      placingTemplateId: null,
+      statusToast: 'Загружен демо-проект (24U)',
+    })),
+
+  importProject: (data) =>
+    set(() => {
+      const legacy = data.rack as Partial<RackConfig> & {
+        showFrontDoor?: boolean;
+        showRearDoor?: boolean;
+      };
+      const migratedFront =
+        legacy?.frontDoorType ?? (legacy?.showFrontDoor ? 'glass' : 'none');
+      const migratedRear =
+        legacy?.rearDoorType ?? (legacy?.showRearDoor ? 'mesh' : 'none');
+      return {
+        rack: {
+          ...DEMO_RACK,
+          ...data.rack,
+          frontDoorType: migratedFront,
+          rearDoorType: migratedRear,
+        },
+        gost: data.gost ? { ...DEFAULT_GOST, ...data.gost } : DEFAULT_GOST,
+        devices: Array.isArray(data.devices) ? data.devices : [],
+        cables: Array.isArray(data.cables) ? data.cables : [],
+        selectedDeviceId: null,
+        selectedCableId: null,
+        pendingPort: null,
+        placingTemplateId: null,
+        statusToast: `Проект загружен: ${data.rack?.name ?? 'Без названия'}`,
+      };
+    }),
+
+  exportProject: () => {
+    const state = get();
+    return {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      rack: state.rack,
+      devices: state.devices,
+      cables: state.cables,
+      gost: state.gost,
+    };
+  },
+
+  setToast: (msg) => set({ statusToast: msg }),
+}));

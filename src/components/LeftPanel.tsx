@@ -1,0 +1,608 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Box,
+  Cable,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  RotateCcw,
+  Search,
+  Sliders,
+  Trash2,
+} from 'lucide-react';
+import {
+  CABLE_COLOR_PRESETS,
+  CATEGORY_LABELS,
+  DEVICE_CATALOG,
+  resolveDeviceTemplate,
+} from '../data/catalog';
+import { useRackStore } from '../store/useRackStore';
+import { CableType, DeviceCategory, FrontDoorType, RearDoorType } from '../types/rack';
+import { getUsableDepthMm } from '../utils/geometry';
+import { DeviceThumbnail } from './DeviceThumbnail';
+
+const UNIT_PRESETS = [9, 12, 18, 24, 32, 42, 47];
+const DEPTH_PRESETS = [450, 600, 800, 1000, 1200];
+const RACK_COLOR_PRESETS = [
+  { hex: '#cfd4d8', name: 'Светло-серый (RAL 7035, по умолчанию)' },
+  { hex: '#262b33', name: 'Темно-серый графит (RAL 7021)' },
+  { hex: '#181b20', name: 'Черный матовый (RAL 9005)' },
+  { hex: '#46505e', name: 'Серый стальной (RAL 7012)' },
+  { hex: '#94a3b8', name: 'Серый телеком (RAL 7040)' },
+  { hex: '#1e3a5f', name: 'Синий промышленный (RAL 5005)' },
+];
+const FRONT_DOOR_OPTIONS: { id: FrontDoorType; label: string }[] = [
+  { id: 'none', label: 'Нет' },
+  { id: 'glass', label: 'Стекло' },
+  { id: 'mesh', label: 'Сетка' },
+  { id: 'solid', label: 'Сплошная' },
+];
+const REAR_DOOR_OPTIONS: { id: RearDoorType; label: string }[] = [
+  { id: 'none', label: 'Нет' },
+  { id: 'mesh', label: 'Сетка' },
+  { id: 'solid', label: 'Сплошная' },
+];
+const CATEGORIES: DeviceCategory[] = [
+  'network',
+  'mikrotik',
+  'desktop',
+  'server',
+  'power',
+  'accessory',
+];
+
+export const LeftPanel: React.FC = () => {
+  const [search, setSearch] = useState('');
+  const [openCategories, setOpenCategories] = useState<Record<DeviceCategory, boolean>>({
+    network: false,
+    mikrotik: false,
+    desktop: false,
+    server: false,
+    power: false,
+    accessory: false,
+  });
+
+  const toggleCategory = (cat: DeviceCategory) => {
+    setOpenCategories((prev) => ({ ...prev, [cat]: !prev[cat] }));
+  };
+
+  const activeTab = useRackStore((s) => s.activeLeftTab);
+  const setActiveTab = useRackStore((s) => s.setActiveLeftTab);
+
+  const rack = useRackStore((s) => s.rack);
+  const devices = useRackStore((s) => s.devices);
+  const cables = useRackStore((s) => s.cables);
+  const placingTemplateId = useRackStore((s) => s.placingTemplateId);
+  const selectedCableId = useRackStore((s) => s.selectedCableId);
+
+  const activeCableType = useRackStore((s) => s.activeCableType);
+  const activeCableColor = useRackStore((s) => s.activeCableColor);
+  const activeCableSag = useRackStore((s) => s.activeCableSag);
+
+  const updateRack = useRackStore((s) => s.updateRack);
+  const startPlacingDevice = useRackStore((s) => s.startPlacingDevice);
+  const setHoveredUnit = useRackStore((s) => s.setHoveredUnit);
+  const quickAddDevice = useRackStore((s) => s.quickAddDevice);
+  const setCableSettings = useRackStore((s) => s.setCableSettings);
+  const selectCable = useRackStore((s) => s.selectCable);
+  const removeCable = useRackStore((s) => s.removeCable);
+  const clearRack = useRackStore((s) => s.clearRack);
+  const loadDemoRack = useRackStore((s) => s.loadDemoRack);
+
+  const filteredCatalog = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return DEVICE_CATALOG;
+    return DEVICE_CATALOG.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.shortName.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q)
+    );
+  }, [search]);
+
+  const usableDepth = getUsableDepthMm(rack.depthMm);
+
+  const handleCableTypeChange = (type: CableType) => {
+    const defaultColor = CABLE_COLOR_PRESETS[type][0].hex;
+    setCableSettings({ type, color: defaultColor });
+  };
+
+  return (
+    <aside className="side-panel left-panel">
+      <div className="panel-tabs">
+        <button
+          type="button"
+          className={`panel-tab ${activeTab === 'catalog' ? 'active' : ''}`}
+          onClick={() => setActiveTab('catalog')}
+        >
+          <Box size={14} />
+          Каталог
+        </button>
+        <button
+          type="button"
+          className={`panel-tab ${activeTab === 'rack' ? 'active' : ''}`}
+          onClick={() => setActiveTab('rack')}
+        >
+          <Sliders size={14} />
+          Стойка
+        </button>
+        <button
+          type="button"
+          className={`panel-tab ${activeTab === 'cables' ? 'active' : ''}`}
+          onClick={() => setActiveTab('cables')}
+        >
+          <Cable size={14} />
+          Кабели ({cables.length})
+        </button>
+      </div>
+
+      <div className="panel-body">
+        {activeTab === 'catalog' && (
+          <div className="catalog-view">
+            <div className="search-box">
+              <Search size={14} />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск оборудования..."
+              />
+            </div>
+
+            <p className="hint-line">
+              Перетащите модель на нужный юнит в 3D или кликните по ней для выбора слота. Кнопка «+» — автоустановка.
+            </p>
+
+            {CATEGORIES.map((cat) => {
+              const items = filteredCatalog.filter((item) => item.category === cat);
+              if (items.length === 0) return null;
+              const isOpen = search.trim().length > 0 || openCategories[cat];
+              return (
+                <section key={cat} className="catalog-group">
+                  <button
+                    type="button"
+                    className={`accordion-header ${isOpen ? 'open' : ''}`}
+                    onClick={() => toggleCategory(cat)}
+                  >
+                    <span className="accordion-title">
+                      {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      {CATEGORY_LABELS[cat]}
+                    </span>
+                    <span className="mono-badge">{items.length}</span>
+                  </button>
+
+                  {isOpen && (
+                    <div className="catalog-list">
+                      {items.map((item) => {
+                        const isPlacing = placingTemplateId === item.id;
+                        const tooDeep = item.depthMm > usableDepth;
+                        return (
+                          <div
+                            key={item.id}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData('text/plain', item.id);
+                              e.dataTransfer.effectAllowed = 'copy';
+                              startPlacingDevice(item.id);
+                            }}
+                            onDragEnd={() => {
+                              setHoveredUnit(null);
+                            }}
+                            className={`catalog-item ${isPlacing ? 'placing' : ''}`}
+                            onClick={() => startPlacingDevice(isPlacing ? null : item.id)}
+                            title={item.description}
+                          >
+                            <DeviceThumbnail template={item} />
+                            <div className="catalog-info">
+                              <div className="catalog-name">{item.name}</div>
+                              <div className="catalog-meta">
+                                <span>
+                                  {item.formFactor === 'shelf' ? 'Полка' : `${item.uHeight}U`}
+                                </span>
+                                <span className={tooDeep ? 'text-danger' : ''}>
+                                  {item.formFactor === 'shelf' && item.widthMm
+                                    ? `${item.widthMm}×${item.depthMm} мм`
+                                    : `${item.depthMm} мм`}
+                                </span>
+                                {item.powerW > 0 && <span>{item.powerW} Вт</span>}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Быстро установить в свободный юнит"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                quickAddDevice(item.id);
+                              }}
+                            >
+                              <Plus size={14} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )}
+
+        {activeTab === 'rack' && (
+          <div className="rack-settings">
+            <div className="field">
+              <label htmlFor="rack-name">Название шкафа / объекта</label>
+              <input
+                id="rack-name"
+                type="text"
+                className="text-input"
+                value={rack.name}
+                onChange={(e) => updateRack({ name: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <div className="field-row">
+                <label htmlFor="rack-units">Высота стойки</label>
+                <span className="mono-value">{rack.units}U</span>
+              </div>
+              <input
+                id="rack-units"
+                type="range"
+                min={6}
+                max={47}
+                step={1}
+                value={rack.units}
+                onChange={(e) => updateRack({ units: Number(e.target.value) })}
+              />
+              <div className="preset-grid">
+                {UNIT_PRESETS.map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    className={`preset-btn ${rack.units === u ? 'active' : ''}`}
+                    onClick={() => updateRack({ units: u })}
+                  >
+                    {u}U
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field">
+              <div className="field-row">
+                <label>Ширина шкафа</label>
+                <span className="mono-value">{rack.widthMm} мм</span>
+              </div>
+              <div className="segmented full">
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.widthMm === 600 ? 'active' : ''}`}
+                  onClick={() => updateRack({ widthMm: 600 })}
+                >
+                  600 мм (компакт)
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.widthMm === 800 ? 'active' : ''}`}
+                  onClick={() => updateRack({ widthMm: 800 })}
+                >
+                  800 мм (боковые каналы)
+                </button>
+              </div>
+            </div>
+
+            <div className="field">
+              <div className="field-row">
+                <label>Глубина стойки</label>
+                <span className="mono-value">{rack.depthMm} мм</span>
+              </div>
+              <div className="preset-grid">
+                {DEPTH_PRESETS.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`preset-btn ${rack.depthMm === d ? 'active' : ''}`}
+                    onClick={() => updateRack({ depthMm: d })}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+              <span className="field-note">
+                Полезная глубина монтажа: ~{Math.round(usableDepth)} мм
+              </span>
+            </div>
+
+            <div className="field">
+              <div className="field-row">
+                <label htmlFor="rack-color">Цвет стойки</label>
+                <span className="mono-value">{rack.color.toUpperCase()}</span>
+              </div>
+              <div className="rack-color-row">
+                <div className="color-swatches">
+                  {RACK_COLOR_PRESETS.map((preset) => (
+                    <button
+                      key={preset.hex}
+                      type="button"
+                      className={`swatch-btn ${rack.color.toLowerCase() === preset.hex ? 'active' : ''}`}
+                      style={{ backgroundColor: preset.hex }}
+                      title={preset.name}
+                      onClick={() => updateRack({ color: preset.hex })}
+                    />
+                  ))}
+                </div>
+                <label className="color-picker-btn" title="Выбрать произвольный цвет">
+                  <input
+                    id="rack-color"
+                    type="color"
+                    value={rack.color}
+                    onChange={(e) => updateRack({ color: e.target.value })}
+                  />
+                  Свой
+                </label>
+              </div>
+            </div>
+
+            <div className="field">
+              <label>Конструкция</label>
+              <div className="segmented full">
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.structure === 'cabinet' ? 'active' : ''}`}
+                  onClick={() => updateRack({ structure: 'cabinet' })}
+                >
+                  Шкаф
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.structure === 'open-frame' ? 'active' : ''}`}
+                  onClick={() => updateRack({ structure: 'open-frame' })}
+                >
+                  Открытая рама
+                </button>
+              </div>
+            </div>
+
+            {rack.structure === 'cabinet' && (
+              <>
+                <div className="field">
+                  <label>Передняя дверь</label>
+                  <div className="segmented full">
+                    {FRONT_DOOR_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`seg-btn ${rack.frontDoorType === opt.id ? 'active' : ''}`}
+                        onClick={() => updateRack({ frontDoorType: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Задняя дверь</label>
+                  <div className="segmented full">
+                    {REAR_DOOR_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`seg-btn ${rack.rearDoorType === opt.id ? 'active' : ''}`}
+                        onClick={() => updateRack({ rearDoorType: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="field">
+              <label>Отображение элементов</label>
+              <div className="checkbox-stack">
+                {rack.structure === 'cabinet' && (
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={rack.showSidePanels}
+                      onChange={(e) => updateRack({ showSidePanels: e.target.checked })}
+                    />
+                    Боковые стенки
+                  </label>
+                )}
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={rack.showVerticalManagers}
+                    onChange={(e) => updateRack({ showVerticalManagers: e.target.checked })}
+                  />
+                  Вертикальные боковые органайзеры
+                </label>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={rack.showUnitLabels}
+                    onChange={(e) => updateRack({ showUnitLabels: e.target.checked })}
+                  />
+                  Нумерация юнитов (1U..{rack.units}U)
+                </label>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={rack.showCables}
+                    onChange={(e) => updateRack({ showCables: e.target.checked })}
+                  />
+                  Показывать 3D-кабели
+                </label>
+              </div>
+            </div>
+
+            <div className="action-stack">
+              <button type="button" className="secondary-btn" onClick={loadDemoRack}>
+                <RotateCcw size={14} />
+                Загрузить демо-проект (24U)
+              </button>
+              <button type="button" className="danger-btn" onClick={clearRack}>
+                <Trash2 size={14} />
+                Очистить стойку
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'cables' && (
+          <div className="cables-panel">
+            <p className="hint-line">
+              Кликните по любому порту на 3D-модели или в инспекторе справа, затем по второму порту.
+            </p>
+
+            <div className="field">
+              <label>Схема укладки в стойке</label>
+              <div className="segmented full">
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.cableRoutingMode === 'tia-942' ? 'active' : ''}`}
+                  onClick={() => updateRack({ cableRoutingMode: 'tia-942' })}
+                  title="Слаботочка в левом вертикальном жгуте, питание 220В в правом"
+                >
+                  ЦОД (TIA-942)
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.cableRoutingMode === 'nearest' ? 'active' : ''}`}
+                  onClick={() => updateRack({ cableRoutingMode: 'nearest' })}
+                >
+                  Ближайший
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.cableRoutingMode === 'direct' ? 'active' : ''}`}
+                  onClick={() => updateRack({ cableRoutingMode: 'direct' })}
+                >
+                  Прямой
+                </button>
+              </div>
+              <span className="field-note">
+                TIA-942: данные и оптика идут в левом вертикальном жгуте, питание 220В — в правом; соседние патчи проходят через 1U органайзеры.
+              </span>
+            </div>
+
+            <div className="field">
+              <label>Тип кабеля</label>
+              <div className="segmented full">
+                <button
+                  type="button"
+                  className={`seg-btn ${activeCableType === 'utp' ? 'active' : ''}`}
+                  onClick={() => handleCableTypeChange('utp')}
+                >
+                  Витая пара
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${activeCableType === 'fiber' ? 'active' : ''}`}
+                  onClick={() => handleCableTypeChange('fiber')}
+                >
+                  Оптика
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${activeCableType === 'power' ? 'active' : ''}`}
+                  onClick={() => handleCableTypeChange('power')}
+                >
+                  220В
+                </button>
+              </div>
+            </div>
+
+            <div className="field">
+              <label>Цвет оболочки</label>
+              <div className="color-swatches">
+                {CABLE_COLOR_PRESETS[activeCableType].map((preset) => (
+                  <button
+                    key={preset.hex}
+                    type="button"
+                    className={`swatch-btn ${activeCableColor === preset.hex ? 'active' : ''}`}
+                    style={{ backgroundColor: preset.hex }}
+                    title={preset.name}
+                    onClick={() => setCableSettings({ color: preset.hex })}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="field">
+              <div className="field-row">
+                <label htmlFor="cable-sag">Провисание кабеля</label>
+                <span className="mono-value">{Math.round(activeCableSag * 100)}%</span>
+              </div>
+              <input
+                id="cable-sag"
+                type="range"
+                min={0.04}
+                max={0.25}
+                step={0.01}
+                value={activeCableSag}
+                onChange={(e) => setCableSettings({ sag: Number(e.target.value) })}
+              />
+            </div>
+
+            <div className="field">
+              <label>Подключения в стойке ({cables.length})</label>
+              {cables.length === 0 ? (
+                <div className="empty-box">Кабелей пока нет</div>
+              ) : (
+                <div className="cable-list">
+                  {cables.map((cab) => {
+                    const fromDev = devices.find((d) => d.instanceId === cab.fromDeviceId);
+                    const toDev = devices.find((d) => d.instanceId === cab.toDeviceId);
+                    const fromPort = fromDev
+                      ? resolveDeviceTemplate(fromDev)?.ports.find(
+                          (p) => p.id === cab.fromPortId
+                        )
+                      : null;
+                    const toPort = toDev
+                      ? resolveDeviceTemplate(toDev)?.ports.find(
+                          (p) => p.id === cab.toPortId
+                        )
+                      : null;
+
+                    return (
+                      <div
+                        key={cab.id}
+                        className={`cable-row ${selectedCableId === cab.id ? 'selected' : ''}`}
+                        onClick={() => selectCable(cab.id)}
+                      >
+                        <span className="cable-dot" style={{ backgroundColor: cab.color }} />
+                        <div className="cable-row-info">
+                          <div className="cable-row-label">{cab.label}</div>
+                          <div className="cable-row-sub">
+                            {fromPort?.label ?? cab.fromPortId} → {toPort?.label ?? cab.toPortId}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          title="Удалить кабель"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeCable(cab.id);
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};
