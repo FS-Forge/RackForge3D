@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "build:icon": "node build/generate-icon.mjs",
     "electron:start": "npm run build && electron .",
-    "build:exe": "npm run build:icon && npm run build && electron-builder --win"
+    "build:exe": "npm run build:icon && npm run build && electron-builder --win --publish never"
   },
   "dependencies": {
     "@react-three/drei": "^9.117.3",
