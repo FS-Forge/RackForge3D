@@ -8,6 +8,7 @@ import {
   LayoutGrid,
   Layers,
   Moon,
+  Palette,
   Redo2,
   RefreshCw,
   Ruler,
@@ -15,7 +16,11 @@ import {
   Sun,
   Undo2,
 } from 'lucide-react';
-import { useRackStore } from '../store/useRackStore';
+import {
+  CANVAS_BG_PRESETS,
+  resolveCanvasBgColor,
+  useRackStore,
+} from '../store/useRackStore';
 import { CameraPreset, RackProjectFile } from '../types/rack';
 import type { UpdateCheckResult } from '../types/desktop';
 import { exportProjectJson, exportScreenshotPng, exportSpecCsv } from '../utils/export';
@@ -34,8 +39,21 @@ const CAMERA_BUTTONS: { id: CameraPreset; label: string }[] = [
 
 export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bgPopoverRef = useRef<HTMLDivElement | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [bgMenuOpen, setBgMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!bgMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (bgPopoverRef.current && !bgPopoverRef.current.contains(e.target as Node)) {
+        setBgMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [bgMenuOpen]);
 
   useEffect(() => {
     if (!window.rackforgeDesktop) return;
@@ -56,6 +74,9 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const cables = useRackStore((s) => s.cables);
   const mode = useRackStore((s) => s.mode);
   const theme = useRackStore((s) => s.theme);
+  const canvasBgColor = useRackStore((s) => s.canvasBgColor);
+  const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
+  const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
   const cameraPreset = useRackStore((s) => s.cameraPreset);
   const canUndo = useRackStore((s) => s.historyPast.length > 0);
   const canRedo = useRackStore((s) => s.historyFuture.length > 0);
@@ -215,6 +236,62 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
           Обновить
           {updateInfo?.status === 'available' && <span className="update-dot" />}
         </button>
+        <div className="bg-picker-wrap" ref={bgPopoverRef}>
+          <button
+            type="button"
+            className={`tool-btn ${bgMenuOpen ? 'active' : ''}`}
+            onClick={() => setBgMenuOpen((v) => !v)}
+            title="Изменить цвет фона сцены (независимо от темы)"
+          >
+            <Palette size={14} />
+            <span
+              className="bg-swatch-mini"
+              style={{ backgroundColor: effectiveBgColor }}
+            />
+            Фон
+          </button>
+
+          {bgMenuOpen && (
+            <div className="bg-popover">
+              <div className="bg-popover-head">
+                <span>Цвет фона сцены</span>
+                <span className="mono-badge">{effectiveBgColor.toUpperCase()}</span>
+              </div>
+              <div className="bg-popover-swatches">
+                {CANVAS_BG_PRESETS.map((preset) => (
+                  <button
+                    key={preset.hex}
+                    type="button"
+                    className={`swatch ${
+                      canvasBgColor?.toLowerCase() === preset.hex.toLowerCase() ? 'active' : ''
+                    }`}
+                    style={{ backgroundColor: preset.hex }}
+                    title={preset.name}
+                    onClick={() => setCanvasBgColor(preset.hex)}
+                  />
+                ))}
+              </div>
+              <div className="bg-popover-actions">
+                <label className="color-picker-btn" title="Выбрать произвольный цвет фона">
+                  <input
+                    type="color"
+                    value={effectiveBgColor}
+                    onChange={(e) => setCanvasBgColor(e.target.value)}
+                  />
+                  Свой цвет
+                </label>
+                <button
+                  type="button"
+                  className={`cam-btn ${canvasBgColor === null ? 'active' : ''}`}
+                  onClick={() => setCanvasBgColor(null)}
+                  title="Использовать стандартный фон текущей темы"
+                >
+                  По теме
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
         <button
           type="button"
           className="tool-btn"

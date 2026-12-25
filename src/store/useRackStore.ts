@@ -87,6 +87,7 @@ interface RackStoreState {
   activeCableSag: number;
 
   theme: 'dark' | 'light';
+  canvasBgColor: string | null;
   gost: GostSettings;
   statusToast: string | null;
 
@@ -94,6 +95,7 @@ interface RackStoreState {
   undo: () => void;
   redo: () => void;
   toggleTheme: () => void;
+  setCanvasBgColor: (color: string | null) => void;
   updateGost: (patch: Partial<GostSettings>) => void;
   setMode: (mode: AppMode) => void;
   setActiveLeftTab: (tab: 'catalog' | 'rack' | 'cables') => void;
@@ -509,6 +511,34 @@ const DEFAULT_GOST: GostSettings = {
   colorCables: false,
 };
 
+export const CANVAS_BG_PRESETS: { name: string; hex: string }[] = [
+  { name: 'Тёмный графит', hex: '#14181f' },
+  { name: 'Глубокий чёрный', hex: '#090b10' },
+  { name: 'Инженерный серый', hex: '#28313e' },
+  { name: 'Светлый студийный', hex: '#e8edf3' },
+  { name: 'Чистый белый', hex: '#ffffff' },
+  { name: 'Тёплый светлый', hex: '#ede9e2' },
+];
+
+export function resolveCanvasBgColor(
+  theme: 'dark' | 'light',
+  canvasBgColor: string | null
+): string {
+  if (canvasBgColor && /^#[0-9a-fA-F]{6}$/.test(canvasBgColor)) {
+    return canvasBgColor;
+  }
+  return theme === 'light' ? '#e8edf3' : '#14181f';
+}
+
+export function isLightHexColor(hex: string): boolean {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b > 148;
+}
+
 export const useRackStore = create<RackStoreState>((set, get) => ({
   rack: { ...DEMO_RACK },
   devices: DEMO_DEVICES.map((d) => ({ ...d })),
@@ -536,6 +566,10 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     (typeof window !== 'undefined' &&
       (window.localStorage.getItem('rackforge-theme') as 'dark' | 'light')) ||
     'dark',
+  canvasBgColor:
+    (typeof window !== 'undefined' &&
+      window.localStorage.getItem('rackforge-bg-color')) ||
+    null,
   gost: { ...DEFAULT_GOST },
   statusToast: null,
 
@@ -606,6 +640,18 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
         window.localStorage.setItem('rackforge-theme', next);
       }
       return { theme: next };
+    }),
+
+  setCanvasBgColor: (color) =>
+    set(() => {
+      if (typeof window !== 'undefined') {
+        if (color) {
+          window.localStorage.setItem('rackforge-bg-color', color);
+        } else {
+          window.localStorage.removeItem('rackforge-bg-color');
+        }
+      }
+      return { canvasBgColor: color };
     }),
 
   updateGost: (patch) =>

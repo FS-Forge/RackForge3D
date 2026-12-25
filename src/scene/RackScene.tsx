@@ -4,7 +4,7 @@ import { ContactShadows, Environment, Grid, Lightformer, OrbitControls } from '@
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { DEVICE_CATALOG_MAP } from '../data/catalog';
-import { useRackStore } from '../store/useRackStore';
+import { isLightHexColor, resolveCanvasBgColor, useRackStore } from '../store/useRackStore';
 import {
   getFrontRailZ,
   getInteriorBottomY,
@@ -215,7 +215,9 @@ const CameraRig: React.FC<CameraRigProps> = ({ onRegisterScreenshot, onRegisterD
       makeDefault
       enableDamping
       dampingFactor={0.08}
-      minDistance={0.45}
+      zoomToCursor
+      zoomSpeed={1.05}
+      minDistance={0.28}
       maxDistance={6.5}
       maxPolarAngle={Math.PI / 2 - 0.02}
       onStart={() => {
@@ -237,11 +239,12 @@ export const RackScene: React.FC<RackSceneProps> = ({
 }) => {
   const devices = useRackStore((s) => s.devices);
   const theme = useRackStore((s) => s.theme);
+  const canvasBgColor = useRackStore((s) => s.canvasBgColor);
   const selectDevice = useRackStore((s) => s.selectDevice);
   const selectCable = useRackStore((s) => s.selectCable);
 
-  const isLight = theme === 'light';
-  const bgColor = isLight ? '#e8edf3' : '#14181f';
+  const bgColor = resolveCanvasBgColor(theme, canvasBgColor);
+  const isLight = isLightHexColor(bgColor);
 
   return (
     <Canvas

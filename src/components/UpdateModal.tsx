@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import type { UpdateCheckResult, UpdateProgress } from '../types/desktop';
 
-const FALLBACK_VERSION = '0.4.0';
+const FALLBACK_VERSION = '0.4.1';
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/FS-Forge/RackForge3D/releases/latest';
 const GITHUB_RELEASES_PAGE = 'https://github.com/FS-Forge/RackForge3D/releases';
 

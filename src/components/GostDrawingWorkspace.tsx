@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   FileImage,
@@ -7,7 +7,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { resolveDeviceTemplate } from '../data/catalog';
-import { useRackStore } from '../store/useRackStore';
+import { resolveCanvasBgColor, useRackStore } from '../store/useRackStore';
 import { GostSheetFormat, PlacedDevice } from '../types/rack';
 import {
   FRAME_THICKNESS,
@@ -138,6 +138,7 @@ const DimVertical: React.FC<{
 export const GostDrawingWorkspace: React.FC = () => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const paperRef = useRef<HTMLDivElement | null>(null);
   const panStateRef = useRef<{ active: boolean; x: number; y: number; sl: number; st: number }>({
     active: false,
     x: 0,
@@ -146,23 +147,59 @@ export const GostDrawingWorkspace: React.FC = () => {
     st: 0,
   });
   const [zoom, setZoom] = useState(1.1);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const zoomAnchorRef = useRef<{
+    clientX: number;
+    clientY: number;
+    relX: number;
+    relY: number;
+  } | null>(null);
 
-  // Smooth mouse-wheel zoom on the GOST drawing canvas
+  // Smooth zoom-to-cursor on mouse wheel in GOST drawing workspace
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      setZoom((z) => Number(Math.max(0.45, Math.min(3.5, z * factor)).toFixed(2)));
+      const prevZoom = zoomRef.current;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextZoom = Number(Math.max(0.45, Math.min(3.5, prevZoom * factor)).toFixed(3));
+      if (nextZoom === prevZoom) return;
+
+      const paperEl = paperRef.current;
+      if (paperEl) {
+        const rect = paperEl.getBoundingClientRect();
+        zoomAnchorRef.current = {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          relX: (e.clientX - rect.left) / prevZoom,
+          relY: (e.clientY - rect.top) / prevZoom,
+        };
+      }
+      setZoom(nextZoom);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current;
+    const scrollEl = scrollRef.current;
+    const paperEl = paperRef.current;
+    if (!anchor || !scrollEl || !paperEl) return;
+    const newRect = paperEl.getBoundingClientRect();
+    scrollEl.scrollLeft += newRect.left + anchor.relX * zoom - anchor.clientX;
+    scrollEl.scrollTop += newRect.top + anchor.relY * zoom - anchor.clientY;
+    zoomAnchorRef.current = null;
+  }, [zoom]);
+
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const theme = useRackStore((s) => s.theme);
+  const canvasBgColor = useRackStore((s) => s.canvasBgColor);
+  const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
   const gost = useRackStore((s) => s.gost);
   const updateGost = useRackStore((s) => s.updateGost);
   const setToast = useRackStore((s) => s.setToast);
@@ -873,12 +910,12 @@ export const GostDrawingWorkspace: React.FC = () => {
       </aside>
 
       {/* Main Sheet Preview Canvas */}
-      <section className="gost-canvas-stage">
+      <section className="gost-canvas-stage" style={{ backgroundColor: effectiveBgColor }}>
         <div className="gost-zoom-bar">
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.15).toFixed(2))))}
             title="Уменьшить"
           >
             <ZoomOut size={14} />
@@ -887,7 +924,7 @@ export const GostDrawingWorkspace: React.FC = () => {
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.min(3.5, Number((z + 0.15).toFixed(2))))}
             title="Увеличить"
           >
             <ZoomIn size={14} />
@@ -900,6 +937,7 @@ export const GostDrawingWorkspace: React.FC = () => {
         <div
           ref={scrollRef}
           className="gost-sheet-scroll"
+          style={{ backgroundColor: effectiveBgColor }}
           onMouseDown={(e) => {
             if (e.button !== 0 || !scrollRef.current) return;
             panStateRef.current = {
@@ -924,13 +962,15 @@ export const GostDrawingWorkspace: React.FC = () => {
             panStateRef.current.active = false;
           }}
         >
-          <div
-            className="gost-sheet-paper"
-            style={{
-              width: `${sheetW * 2.75 * zoom}px`,
-              height: `${sheetH * 2.75 * zoom}px`,
-            }}
-          >
+          <div className="gost-canvas-pad">
+            <div
+              ref={paperRef}
+              className="gost-sheet-paper"
+              style={{
+                width: `${sheetW * 2.75 * zoom}px`,
+                height: `${sheetH * 2.75 * zoom}px`,
+              }}
+            >
             <svg
               ref={svgRef}
               viewBox={`0 0 ${sheetW} ${sheetH}`}
@@ -1635,6 +1675,7 @@ export const GostDrawingWorkspace: React.FC = () => {
                 </g>
               </g>
             </svg>
+            </div>
           </div>
         </div>
       </section>

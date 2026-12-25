@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Cable, ZoomIn, ZoomOut } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Cable, Crosshair, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   checkPortCompatibility,
   DEVICE_CATALOG_MAP,
@@ -9,6 +9,8 @@ import {
 import {
   canPlaceDevice,
   findFreeShelfPosition,
+  isLightHexColor,
+  resolveCanvasBgColor,
   useRackStore,
 } from '../store/useRackStore';
 import { DeviceTemplate, PlacedDevice, PortSpec } from '../types/rack';
@@ -18,8 +20,17 @@ const UNIT_PX = 28; // Height of 1U in pixels at 100% zoom
 const PANEL_W_PX = 310; // Inner 19" panel width in pixels
 const EAR_W_PX = 18; // Mounting ear width per side
 const BODY_W_PX = PANEL_W_PX - EAR_W_PX * 2; // Chassis width between ears
+const LANE_STEP_PX = 5.0; // Horizontal spacing between vertical cable lanes
 
 type ViewFace = 'front' | 'rear';
+type ViewFocus = 'front' | 'both' | 'rear';
+
+interface ZoomAnchor {
+  clientX: number;
+  clientY: number;
+  relX: number;
+  relY: number;
+}
 
 interface DragPayload {
   kind: 'catalog' | 'move';
@@ -28,10 +39,17 @@ interface DragPayload {
 
 export const Rack2DWorkspace: React.FC = () => {
   const [zoom, setZoom] = useState(1);
+  const [viewFocus, setViewFocus] = useState<ViewFocus>('both');
   const [show2dCables, setShow2dCables] = useState(true);
   const [hoverSlot, setHoverSlot] = useState<{ face: ViewFace; unit: number } | null>(null);
   const activeDragRef = useRef<DragPayload | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const sizerRef = useRef<HTMLDivElement | null>(null);
+  const frontColRef = useRef<HTMLDivElement | null>(null);
+  const rearColRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const zoomAnchorRef = useRef<ZoomAnchor | null>(null);
   const panRef = useRef<{ active: boolean; x: number; y: number; sl: number; st: number }>({
     active: false,
     x: 0,
@@ -40,22 +58,73 @@ export const Rack2DWorkspace: React.FC = () => {
     st: 0,
   });
 
-  // Smooth mouse-wheel zoom directly on the 2D assembly workspace
+  // Smooth zoom-to-cursor on mouse wheel in 2D workspace
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.1 : 0.91;
-      setZoom((z) => Number(Math.max(0.5, Math.min(2.4, z * factor)).toFixed(2)));
+      const prevZoom = zoomRef.current;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextZoom = Number(Math.max(0.4, Math.min(3.0, prevZoom * factor)).toFixed(3));
+      if (nextZoom === prevZoom) return;
+
+      const sizerEl = sizerRef.current;
+      if (sizerEl) {
+        const rect = sizerEl.getBoundingClientRect();
+        zoomAnchorRef.current = {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          relX: (e.clientX - rect.left) / prevZoom,
+          relY: (e.clientY - rect.top) / prevZoom,
+        };
+      }
+      setZoom(nextZoom);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
+  // Synchronously keep the point under the cursor fixed after zoom changes
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current;
+    const scrollEl = scrollRef.current;
+    const sizerEl = sizerRef.current;
+    if (!anchor || !scrollEl || !sizerEl) return;
+    const newRect = sizerEl.getBoundingClientRect();
+    const targetClientX = newRect.left + anchor.relX * zoom;
+    const targetClientY = newRect.top + anchor.relY * zoom;
+    scrollEl.scrollLeft += targetClientX - anchor.clientX;
+    scrollEl.scrollTop += targetClientY - anchor.clientY;
+    zoomAnchorRef.current = null;
+  }, [zoom]);
+
+  const centerOnView = useCallback((target: ViewFocus, smooth = true) => {
+    setViewFocus(target);
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+    const targetEl =
+      target === 'front'
+        ? frontColRef.current
+        : target === 'rear'
+          ? rearColRef.current
+          : sizerRef.current;
+    if (!targetEl) return;
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    const targetCenterInScroll =
+      targetRect.left - scrollRect.left + scrollEl.scrollLeft + targetRect.width / 2;
+    const desiredLeft = Math.max(0, targetCenterInScroll - scrollEl.clientWidth / 2);
+    scrollEl.scrollTo({ left: desiredLeft, behavior: smooth ? 'smooth' : 'auto' });
+  }, []);
+
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const theme = useRackStore((s) => s.theme);
+  const canvasBgColor = useRackStore((s) => s.canvasBgColor);
+  const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
+  const isLightBg = isLightHexColor(effectiveBgColor);
   const selectedDeviceId = useRackStore((s) => s.selectedDeviceId);
   const selectedCableId = useRackStore((s) => s.selectedCableId);
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
@@ -710,6 +779,50 @@ export const Rack2DWorkspace: React.FC = () => {
     );
   };
 
+  /** Precompute cables per face so inter-rack gap & right margin expand automatically */
+  const cablesByFace = useMemo(() => {
+    interface FaceCableItem {
+      cab: (typeof cables)[number];
+      p1: { x: number; y: number } | null;
+      p2: { x: number; y: number } | null;
+    }
+    const buildForFace = (viewFace: ViewFace): FaceCableItem[] => {
+      const list: FaceCableItem[] = [];
+      for (const cab of cables) {
+        const fromDev = devices.find((d) => d.instanceId === cab.fromDeviceId);
+        const toDev = devices.find((d) => d.instanceId === cab.toDeviceId);
+        const fromTpl = fromDev ? resolveDeviceTemplate(fromDev) : null;
+        const toTpl = toDev ? resolveDeviceTemplate(toDev) : null;
+        const fromPort = fromTpl?.ports.find((p) => p.id === cab.fromPortId);
+        const toPort = toTpl?.ports.find((p) => p.id === cab.toPortId);
+        if (!fromDev || !toDev || !fromTpl || !toTpl || !fromPort || !toPort) continue;
+
+        const p1 = getPort2DCoords(fromDev, fromTpl, fromPort, viewFace);
+        const p2 = getPort2DCoords(toDev, toTpl, toPort, viewFace);
+        if (p1 || p2) {
+          list.push({ cab, p1, p2 });
+        }
+      }
+      return list;
+    };
+    return {
+      front: buildForFace('front'),
+      rear: buildForFace('rear'),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cables, devices, rack.units]);
+
+  const frontCorridorW =
+    show2dCables && cablesByFace.front.length > 0
+      ? Math.max(54, 24 + cablesByFace.front.length * LANE_STEP_PX + 20)
+      : 48;
+  const rearCorridorW =
+    show2dCables && cablesByFace.rear.length > 0
+      ? Math.max(54, 24 + cablesByFace.rear.length * LANE_STEP_PX + 20)
+      : 48;
+  // Auto-expanding gap between Front and Rear so Front's right cable bundle NEVER overlaps Rear
+  const dynamicDualGap = Math.max(96, frontCorridorW + 34);
+
   /**
    * Renders all 2D cables strictly along the RIGHT side of each rack view:
    * - Each cable drops cleanly BELOW its port row (never crossing over neighboring ports),
@@ -720,31 +833,8 @@ export const Rack2DWorkspace: React.FC = () => {
   const render2DCablesForFace = (viewFace: ViewFace) => {
     if (!show2dCables) return null;
     const rackH = rack.units * UNIT_PX;
-
-    interface FaceCableItem {
-      cab: (typeof cables)[number];
-      p1: { x: number; y: number } | null;
-      p2: { x: number; y: number } | null;
-    }
-
-    const items: FaceCableItem[] = [];
-    for (const cab of cables) {
-      const fromDev = devices.find((d) => d.instanceId === cab.fromDeviceId);
-      const toDev = devices.find((d) => d.instanceId === cab.toDeviceId);
-      const fromTpl = fromDev ? resolveDeviceTemplate(fromDev) : null;
-      const toTpl = toDev ? resolveDeviceTemplate(toDev) : null;
-      const fromPort = fromTpl?.ports.find((p) => p.id === cab.fromPortId);
-      const toPort = toTpl?.ports.find((p) => p.id === cab.toPortId);
-      if (!fromDev || !toDev || !fromTpl || !toTpl || !fromPort || !toPort) continue;
-
-      const p1 = getPort2DCoords(fromDev, fromTpl, fromPort, viewFace);
-      const p2 = getPort2DCoords(toDev, toTpl, toPort, viewFace);
-      if (p1 || p2) {
-        items.push({ cab, p1, p2 });
-      }
-    }
-
-    const rightCorridorW = Math.max(64, 24 + items.length * 4.5);
+    const items = viewFace === 'front' ? cablesByFace.front : cablesByFace.rear;
+    const rightCorridorW = viewFace === 'front' ? frontCorridorW : rearCorridorW;
 
     return (
       <svg
@@ -756,7 +846,7 @@ export const Rack2DWorkspace: React.FC = () => {
         {items.map(({ cab, p1, p2 }, idx) => {
           const isSel = selectedCableId === cab.id;
           // Dedicated vertical lane strictly on the RIGHT side of the cabinet frame
-          const laneX = PANEL_W_PX + 18 + idx * 4.4;
+          const laneX = PANEL_W_PX + 18 + idx * LANE_STEP_PX;
           // Drop slightly below ports (port bottom is ~y+4.5px) so horizontal runs never cover ports
           const drop = 8.2 + (idx % 3) * 2.2;
           const strokeW = isSel ? 3 : cab.type === 'power' ? 2.2 : 1.7;
@@ -825,10 +915,19 @@ export const Rack2DWorkspace: React.FC = () => {
     const rackH = rack.units * UNIT_PX;
 
     return (
-      <div className="r2d-column">
-        <div className="r2d-column-title">
+      <div
+        ref={viewFace === 'front' ? frontColRef : rearColRef}
+        className="r2d-column"
+      >
+        <button
+          type="button"
+          className="r2d-column-title r2d-title-btn"
+          style={{ color: isLightBg ? '#0f172a' : '#f1f5f9' }}
+          onClick={() => centerOnView(viewFace)}
+          title="Кликните, чтобы отцентрировать этот вид по центру экрана"
+        >
           {title} ({rack.units}U)
-        </div>
+        </button>
 
         <div className="r2d-rack-outer">
           {/* Left unit numbers scale (like NetBox / Visio reference) */}
@@ -931,14 +1030,39 @@ export const Rack2DWorkspace: React.FC = () => {
     );
   };
 
-  const rightLaneReserve = Math.max(70, 26 + cables.length * 4.5);
-  const baseContentW = (PANEL_W_PX + 24 + 26) * 2 + 104 + rightLaneReserve;
-  const baseContentH = rack.units * UNIT_PX + 96;
+  const colWidthPx = PANEL_W_PX + 24 + 26;
+  const baseContentW = colWidthPx * 2 + dynamicDualGap + rearCorridorW + 24;
+  const baseContentH = rack.units * UNIT_PX + 104;
 
   return (
-    <section className="r2d-stage">
+    <section className="r2d-stage" style={{ backgroundColor: effectiveBgColor }}>
       {/* Top Floating Toolbar for 2D Controls */}
       <div className="r2d-toolbar">
+        <div className="r2d-focus-group" title="Центровка рабочей области на нужном виде">
+          <Crosshair size={13} style={{ opacity: 0.65, marginRight: 2 }} />
+          <button
+            type="button"
+            className={`cam-btn ${viewFocus === 'front' ? 'active' : ''}`}
+            onClick={() => centerOnView('front')}
+          >
+            Фронт
+          </button>
+          <button
+            type="button"
+            className={`cam-btn ${viewFocus === 'both' ? 'active' : ''}`}
+            onClick={() => centerOnView('both')}
+          >
+            Оба
+          </button>
+          <button
+            type="button"
+            className={`cam-btn ${viewFocus === 'rear' ? 'active' : ''}`}
+            onClick={() => centerOnView('rear')}
+          >
+            Тыл
+          </button>
+        </div>
+        <div className="divider-v" />
         <button
           type="button"
           className={`cam-btn ${show2dCables ? 'active' : ''}`}
@@ -951,7 +1075,7 @@ export const Rack2DWorkspace: React.FC = () => {
         <button
           type="button"
           className="icon-btn"
-          onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}
+          onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))}
           title="Уменьшить"
         >
           <ZoomOut size={14} />
@@ -960,12 +1084,19 @@ export const Rack2DWorkspace: React.FC = () => {
         <button
           type="button"
           className="icon-btn"
-          onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.1).toFixed(2))))}
+          onClick={() => setZoom((z) => Math.min(3.0, Number((z + 0.1).toFixed(2))))}
           title="Увеличить"
         >
           <ZoomIn size={14} />
         </button>
-        <button type="button" className="cam-btn" onClick={() => setZoom(1)}>
+        <button
+          type="button"
+          className="cam-btn"
+          onClick={() => {
+            setZoom(1);
+            window.setTimeout(() => centerOnView(viewFocus), 30);
+          }}
+        >
           100%
         </button>
       </div>
@@ -1022,6 +1153,7 @@ export const Rack2DWorkspace: React.FC = () => {
       >
         <div className="r2d-canvas-pad">
           <div
+            ref={sizerRef}
             className="r2d-zoom-sizer"
             style={{
               width: `${Math.ceil(baseContentW * zoom)}px`,
@@ -1032,6 +1164,7 @@ export const Rack2DWorkspace: React.FC = () => {
               className="r2d-dual-grid"
               style={{
                 width: `${baseContentW}px`,
+                gap: `${dynamicDualGap}px`,
                 transform: `scale(${zoom})`,
                 transformOrigin: 'top left',
               }}
