@@ -1,6 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { ContactShadows, Environment, Grid, Lightformer, OrbitControls } from '@react-three/drei';
+import {
+  ContactShadows,
+  Environment,
+  GizmoHelper,
+  GizmoViewport,
+  Grid,
+  Lightformer,
+  OrbitControls,
+} from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { DEVICE_CATALOG_MAP } from '../data/catalog';
@@ -371,6 +379,14 @@ export const RackScene: React.FC<RackSceneProps> = ({
         onRegisterScreenshot={onRegisterScreenshot}
         onRegisterDragDrop={onRegisterDragDrop}
       />
+
+      {/* Blender-style interactive 3D orientation gizmo in top-right corner */}
+      <GizmoHelper alignment="top-right" margin={[54, 54]}>
+        <GizmoViewport
+          axisColors={['#f43f5e', '#84cc16', '#3b82f6']}
+          labelColor="#ffffff"
+        />
+      </GizmoHelper>
     </Canvas>
   );
 };

@@ -21,7 +21,7 @@ import {
   resolveCanvasBgColor,
   useRackStore,
 } from '../store/useRackStore';
-import { CameraPreset, RackProjectFile } from '../types/rack';
+import { RackProjectFile } from '../types/rack';
 import type { UpdateCheckResult } from '../types/desktop';
 import { exportProjectJson, exportScreenshotPng, exportSpecCsv } from '../utils/export';
 import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
@@ -29,13 +29,6 @@ import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 interface TopBarProps {
   onTakeScreenshot: () => string | null;
 }
-
-const CAMERA_BUTTONS: { id: CameraPreset; label: string }[] = [
-  { id: 'iso', label: 'Изометрия' },
-  { id: 'front', label: 'Спереди' },
-  { id: 'rear', label: 'Сзади' },
-  { id: 'side', label: 'Сбоку' },
-];
 
 export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -77,14 +70,12 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
   const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
   const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
-  const cameraPreset = useRackStore((s) => s.cameraPreset);
   const canUndo = useRackStore((s) => s.historyPast.length > 0);
   const canRedo = useRackStore((s) => s.historyFuture.length > 0);
   const undo = useRackStore((s) => s.undo);
   const redo = useRackStore((s) => s.redo);
   const toggleTheme = useRackStore((s) => s.toggleTheme);
   const setMode = useRackStore((s) => s.setMode);
-  const triggerCamera = useRackStore((s) => s.triggerCamera);
   const exportProject = useRackStore((s) => s.exportProject);
   const importProject = useRackStore((s) => s.importProject);
   const setToast = useRackStore((s) => s.setToast);
@@ -201,24 +192,6 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
             Чертёж ГОСТ
           </button>
         </div>
-
-        {(mode === 'build' || mode === 'cable') && (
-          <>
-            <div className="divider-v" />
-            <div className="camera-bar" aria-label="Ракурс камеры">
-              {CAMERA_BUTTONS.map((btn) => (
-                <button
-                  key={btn.id}
-                  type="button"
-                  className={`cam-btn ${cameraPreset === btn.id ? 'active' : ''}`}
-                  onClick={() => triggerCamera(btn.id)}
-                >
-                  {btn.label}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
       </div>
 
       <div className="topbar-right">

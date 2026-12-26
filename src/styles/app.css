@@ -1663,3 +1663,88 @@ input[type='range'] {
   padding: 120px 260px 180px;
   box-sizing: border-box;
 }
+
+/* === Blender-Style Floating 3D View Switcher Buttons === */
+.viewport-gizmo-views {
+  position: absolute;
+  top: 112px;
+  right: 37px;
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  pointer-events: auto;
+}
+
+.gizmo-view-btn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(24, 30, 41, 0.76);
+  color: #e2e8f0;
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease, color 0.14s ease;
+}
+
+[data-theme='light'] .gizmo-view-btn {
+  background: rgba(255, 255, 255, 0.84);
+  color: #1e293b;
+  border-color: rgba(100, 116, 139, 0.32);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.14);
+}
+
+.gizmo-view-btn:hover {
+  background: rgba(38, 48, 66, 0.92);
+  border-color: rgba(96, 165, 250, 0.7);
+  color: #ffffff;
+  transform: scale(1.06);
+}
+
+[data-theme='light'] .gizmo-view-btn:hover {
+  background: #ffffff;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.gizmo-view-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+[data-theme='light'] .gizmo-view-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.gizmo-view-tooltip {
+  position: absolute;
+  right: calc(100% + 9px);
+  top: 50%;
+  transform: translateY(-50%) translateX(4px);
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+
+.gizmo-view-btn:hover .gizmo-view-tooltip {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}

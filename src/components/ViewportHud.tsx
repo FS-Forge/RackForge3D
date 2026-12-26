@@ -2,6 +2,93 @@ import React, { useEffect, useMemo } from 'react';
 import { X } from 'lucide-react';
 import { DEVICE_CATALOG_MAP, resolveDeviceTemplate } from '../data/catalog';
 import { useRackStore } from '../store/useRackStore';
+import { CameraPreset } from '../types/rack';
+
+const VIEW_GIZMO_BUTTONS: {
+  id: CameraPreset;
+  label: string;
+  renderIcon: () => React.ReactNode;
+}[] = [
+  {
+    id: 'iso',
+    label: 'Изометрия',
+    renderIcon: () => (
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+        <path
+          d="M10 2.5L17 6.5V13.5L10 17.5L3 13.5V6.5L10 2.5Z"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M3 6.5L10 10.5L17 6.5M10 10.5V17.5"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+      </svg>
+    ),
+  },
+  {
+    id: 'front',
+    label: 'Спереди (Front)',
+    renderIcon: () => (
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+        <rect
+          x="4.5"
+          y="3"
+          width="11"
+          height="14"
+          rx="1.5"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+        <line x1="7" y1="6.5" x2="13" y2="6.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <line x1="7" y1="10" x2="13" y2="10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <line x1="7" y1="13.5" x2="11" y2="13.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'rear',
+    label: 'Сзади (Rear)',
+    renderIcon: () => (
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+        <rect
+          x="4.5"
+          y="3"
+          width="11"
+          height="14"
+          rx="1.5"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeDasharray="2.6 1.8"
+        />
+        <circle cx="10" cy="7.5" r="1.5" fill="currentColor" />
+        <rect x="7.5" y="11.5" width="5" height="2.8" rx="0.6" stroke="currentColor" strokeWidth="1.2" />
+      </svg>
+    ),
+  },
+  {
+    id: 'side',
+    label: 'Сбоку (Side)',
+    renderIcon: () => (
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+        <rect
+          x="3.5"
+          y="3"
+          width="13"
+          height="14"
+          rx="1.5"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+        <line x1="7" y1="3.5" x2="7" y2="16.5" stroke="currentColor" strokeWidth="1.4" />
+        <line x1="13" y1="3.5" x2="13" y2="16.5" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2 2" />
+      </svg>
+    ),
+  },
+];
 
 export const ViewportHud: React.FC = () => {
   const rack = useRackStore((s) => s.rack);
@@ -12,8 +99,10 @@ export const ViewportHud: React.FC = () => {
   const movingDeviceId = useRackStore((s) => s.movingDeviceId);
   const pendingPort = useRackStore((s) => s.pendingPort);
   const statusToast = useRackStore((s) => s.statusToast);
+  const cameraPreset = useRackStore((s) => s.cameraPreset);
 
   const setMode = useRackStore((s) => s.setMode);
+  const triggerCamera = useRackStore((s) => s.triggerCamera);
   const startPlacingDevice = useRackStore((s) => s.startPlacingDevice);
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const cancelPendingPort = useRackStore((s) => s.cancelPendingPort);
@@ -117,6 +206,23 @@ export const ViewportHud: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* Blender-style circular camera view buttons under the 3D orientation gizmo */}
+      <div className="viewport-gizmo-views" aria-label="Переключение видов камеры">
+        {VIEW_GIZMO_BUTTONS.map((btn) => (
+          <button
+            key={btn.id}
+            type="button"
+            className={`gizmo-view-btn ${cameraPreset === btn.id ? 'active' : ''}`}
+            onClick={() => triggerCamera(btn.id)}
+            title={btn.label}
+            aria-label={btn.label}
+          >
+            {btn.renderIcon()}
+            <span className="gizmo-view-tooltip">{btn.label}</span>
+          </button>
+        ))}
+      </div>
 
       {/* Toast message */}
       {statusToast && <div className="toast-pill">{statusToast}</div>}
