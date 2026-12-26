@@ -327,6 +327,10 @@ export const Rack2DWorkspace: React.FC = () => {
     if (dev.shelfId) return null; // Rendered inside its parent shelf below
     const tpl = resolveDeviceTemplate(dev);
     if (!tpl) return null;
+    // Skip floor-side tower UPS and free-surface (roof/bottom/on-device) items from rail slots so they don't overlap U units
+    if (tpl.formFactor === 'tower' || (dev.surface && dev.surface !== 'rack')) {
+      return null;
+    }
 
     const isPrimaryFace = dev.mountSide === viewFace;
     // On the opposite face, show rear view of deep devices (switches, routers, servers, UPS)

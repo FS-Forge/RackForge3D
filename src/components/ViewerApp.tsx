@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Building2,
   Cable,
   Camera,
   DoorClosed,
@@ -27,6 +28,7 @@ import {
   estimateCableLengthMeters,
   getPortWorldTransform,
 } from '../utils/geometry';
+import { DatacenterWorkspace } from './DatacenterWorkspace';
 import { DeviceContextAndSpecs } from './DeviceContextAndSpecs';
 import { DeviceThumbnail } from './DeviceThumbnail';
 import { GostDrawingWorkspace } from './GostDrawingWorkspace';
@@ -365,6 +367,7 @@ export const ViewerApp: React.FC = () => {
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const dcRacks = useRackStore((s) => s.dcRacks);
   const mode = useRackStore((s) => s.mode);
   const theme = useRackStore((s) => s.theme);
   const thermalMode = useRackStore((s) => s.thermalMode);
@@ -402,7 +405,11 @@ export const ViewerApp: React.FC = () => {
       if (payload.theme && payload.theme !== store.theme) {
         store.toggleTheme();
       }
-      store.setMode('build');
+      if (payload.project.datacenter && payload.project.datacenter.racks.length > 0) {
+        store.setMode('dc');
+      } else {
+        store.setMode('build');
+      }
       store.setToast(null);
       document.title = `${payload.project.rack.name} — 3D просмотр`;
     }
@@ -505,6 +512,16 @@ export const ViewerApp: React.FC = () => {
               <Ruler size={14} />
               Чертёж ГОСТ
             </button>
+            {dcRacks.length > 0 && (
+              <button
+                type="button"
+                className={`seg-btn ${mode === 'dc' ? 'active' : ''}`}
+                onClick={() => setMode('dc')}
+              >
+                <Building2 size={14} />
+                Зал ЦОД ({dcRacks.length})
+              </button>
+            )}
           </div>
         </div>
 
@@ -584,7 +601,14 @@ export const ViewerApp: React.FC = () => {
         </div>
       </header>
 
-      {mode === 'gost' ? (
+      {mode === 'dc' ? (
+        <DatacenterWorkspace
+          onRegisterScreenshot={registerScreenshot}
+          onRegisterDragDrop={registerDragDrop}
+          onViewportDragOver={() => {}}
+          onViewportDrop={() => {}}
+        />
+      ) : mode === 'gost' ? (
         <main className="workspace">
           <GostDrawingWorkspace />
         </main>

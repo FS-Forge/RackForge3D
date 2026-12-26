@@ -104,6 +104,7 @@ export const LeftPanel: React.FC = () => {
   const clearRack = useRackStore((s) => s.clearRack);
   const loadDemoRack = useRackStore((s) => s.loadDemoRack);
   const loadFull47URack = useRackStore((s) => s.loadFull47URack);
+  const loadTowerUpsDemoRack = useRackStore((s) => s.loadTowerUpsDemoRack);
 
   const allCatalog = useMemo(
     () => [...DEVICE_CATALOG, ...customTemplates],
@@ -216,7 +217,10 @@ export const LeftPanel: React.FC = () => {
 
               const renderCatalogCard = (item: (typeof DEVICE_CATALOG)[number]) => {
                 const isPlacing = placingTemplateId === item.id;
-                const tooDeep = item.formFactor !== 'shelf' && item.depthMm > usableDepth;
+                const tooDeep =
+                  item.formFactor !== 'shelf' &&
+                  item.formFactor !== 'tower' &&
+                  item.depthMm > usableDepth;
                 return (
                   <div
                     key={item.id}
@@ -230,14 +234,24 @@ export const LeftPanel: React.FC = () => {
                       setHoveredUnit(null);
                     }}
                     className={`catalog-item ${isPlacing ? 'placing' : ''}`}
-                    onClick={() => startPlacingDevice(isPlacing ? null : item.id)}
+                    onClick={() => {
+                      if (item.formFactor === 'tower') {
+                        quickAddDevice(item.id);
+                      } else {
+                        startPlacingDevice(isPlacing ? null : item.id);
+                      }
+                    }}
                     title={item.description}
                   >
                     <DeviceThumbnail template={item} />
                     <div className="catalog-info">
                       <div className="catalog-name">{item.name}</div>
                       <div className="catalog-meta">
-                        {item.formFactor === 'shelf' ? (
+                        {item.formFactor === 'tower' ? (
+                          <span className="cat-tag poe">
+                            {item.hasWheels ? 'На колёсах' : 'Башенный'}
+                          </span>
+                        ) : item.formFactor === 'shelf' ? (
                           <span className="cat-tag shelf">На полку</span>
                         ) : (
                           <span>{item.uHeight}U</span>
@@ -614,6 +628,10 @@ export const LeftPanel: React.FC = () => {
               <button type="button" className="secondary-btn" onClick={loadFull47URack}>
                 <Layers size={14} />
                 Полная стойка 47U (ЦОД)
+              </button>
+              <button type="button" className="secondary-btn" onClick={loadTowerUpsDemoRack}>
+                <Box size={14} />
+                Шкаф 32U + Башенный ИБП (на колёсах)
               </button>
               <button type="button" className="danger-btn" onClick={clearRack}>
                 <Trash2 size={14} />

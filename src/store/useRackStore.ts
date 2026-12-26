@@ -10,14 +10,21 @@ import {
   unregisterCustomTemplate,
 } from '../data/catalog';
 import { FULL_47U_CABLES, FULL_47U_DEVICES, FULL_47U_RACK } from '../data/preset47u';
+import { createDatacenter2x2Preset } from '../data/presetDatacenter';
 import {
   AppMode,
   CableConnection,
   CableType,
   CameraPreset,
   CustomServerConfig,
+  DatacenterConfig,
+  DatacenterRackEntry,
+  DatacenterRow,
+  DatacenterSubMode,
+  DevicePlacementSurface,
   DeviceTemplate,
   GostSettings,
+  InterRackCable,
   PlacedDevice,
   RackConfig,
   RackProjectFile,
@@ -110,7 +117,30 @@ interface RackStoreState {
   gost: GostSettings;
   statusToast: string | null;
 
+  // Datacenter / Multi-Rack Mode
+  dcSubMode: DatacenterSubMode;
+  dcEditViewMode: '2d' | 'build' | 'cable' | 'gost';
+  dcConfig: DatacenterConfig;
+  dcRacks: DatacenterRackEntry[];
+  dcLinks: InterRackCable[];
+  activeRackId: string | null;
+  selectedDcLinkId: string | null;
+
   // Actions
+  enterDatacenterMode: () => void;
+  loadDatacenter2x2Preset: () => void;
+  updateDcConfig: (patch: Partial<DatacenterConfig>) => void;
+  selectDcRack: (rackId: string) => void;
+  enterDcRackEdit: (rackId?: string, viewMode?: '2d' | 'build' | 'cable' | 'gost') => void;
+  exitDcRackEdit: () => void;
+  setDcEditViewMode: (viewMode: '2d' | 'build' | 'cable' | 'gost') => void;
+  addDcRack: (row: DatacenterRow, duplicateFromId?: string) => void;
+  addDcSpecialUnit: (row: DatacenterRow, unitKind: 'inrow-cooler' | 'rolling-ups') => void;
+  removeDcRack: (rackId: string) => void;
+  moveDcRackRow: (rackId: string, row: DatacenterRow) => void;
+  addDcLink: (link: Omit<InterRackCable, 'id'>) => void;
+  removeDcLink: (linkId: string) => void;
+  selectDcLink: (linkId: string | null) => void;
   undo: () => void;
   redo: () => void;
   toggleTheme: () => void;
@@ -155,6 +185,16 @@ interface RackStoreState {
     newOffsetZ?: number,
     newShelfId?: string
   ) => boolean;
+  setDeviceSurface: (
+    instanceId: string,
+    surface: DevicePlacementSurface,
+    opts?: {
+      shelfId?: string;
+      parentDeviceId?: string;
+      offsetX?: number;
+      offsetZ?: number;
+    }
+  ) => void;
   updateServerConfig: (instanceId: string, patch: Partial<CustomServerConfig>) => boolean;
   setServerDrive: (instanceId: string, bayIndex: number, gb: number) => void;
   setAllServerDrives: (instanceId: string, gb: number) => void;
@@ -197,6 +237,7 @@ interface RackStoreState {
   clearRack: () => void;
   loadDemoRack: () => void;
   loadFull47URack: () => void;
+  loadTowerUpsDemoRack: () => void;
   importProject: (data: RackProjectFile) => void;
   exportProject: () => RackProjectFile;
   setToast: (msg: string | null) => void;
@@ -220,10 +261,10 @@ export function canPlaceDevice(
   const newEnd = startUnit + uHeight - 1;
 
   for (const dev of devices) {
-    if (dev.shelfId) continue; // Shelf items occupy their parent shelf, not separate rack rails
+    if (dev.shelfId || (dev.surface && dev.surface !== 'rack')) continue;
     if (dev.instanceId === excludeInstanceId) continue;
     const tpl = resolveDeviceTemplate(dev);
-    if (!tpl) continue;
+    if (!tpl || tpl.formFactor === 'tower') continue;
     const devEnd = dev.startUnit + tpl.uHeight - 1;
     const overlapsUnit = !(newEnd < dev.startUnit || startUnit > devEnd);
     if (!overlapsUnit) continue;
@@ -629,6 +670,21 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
   gost: { ...DEFAULT_GOST },
   statusToast: null,
 
+  dcSubMode: 'hall',
+  dcEditViewMode: '2d',
+  dcConfig: {
+    name: 'Машинный зал ЦОД (2×2)',
+    layout: 'cold-aisle',
+    aisleWidthMm: 1200,
+    rackGapMm: 40,
+    showOverheadTrays: true,
+    showRaisedFloor: true,
+  },
+  dcRacks: [],
+  dcLinks: [],
+  activeRackId: null,
+  selectedDcLinkId: null,
+
   undo: () =>
     set((state) => {
       if (state.historyPast.length === 0) return state;
@@ -715,13 +771,15 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
   toggleThermalMode: () =>
     set((state) => {
       const next = !state.thermalMode;
-      const nextMode =
-        next && state.mode !== 'build' && state.mode !== 'cable' ? 'build' : state.mode;
+      const is3D = state.mode === 'build' || state.mode === 'cable' || state.mode === 'dc';
+      const nextMode = next && !is3D ? 'build' : state.mode;
       return {
         thermalMode: next,
         mode: nextMode,
         statusToast: next
-          ? '3D-теплокарта включена — показаны зоны нагрева и потоки воздуха'
+          ? state.mode === 'dc' && state.dcSubMode === 'hall'
+            ? '3D-теплокарта зала ЦОД включена — показан нагрев стоек и коридоры'
+            : '3D-теплокарта включена — показаны зоны нагрева и потоки воздуха'
           : '3D-теплокарта отключена',
       };
     }),
@@ -753,15 +811,370 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       gost: { ...state.gost, ...patch },
     })),
 
-  setMode: (mode) =>
+  setMode: (mode) => {
+    if (mode === 'dc') {
+      get().enterDatacenterMode();
+      return;
+    }
+    set((state) => {
+      // Sync active rack changes back into dcRacks when leaving dc edit mode
+      const syncedDcRacks =
+        state.activeRackId && state.dcRacks.length > 0
+          ? state.dcRacks.map((r) =>
+              r.id === state.activeRackId
+                ? { ...r, rack: state.rack, devices: state.devices, cables: state.cables, gost: state.gost }
+                : r
+            )
+          : state.dcRacks;
+      return {
+        mode,
+        dcRacks: syncedDcRacks,
+        placingTemplateId: null,
+        movingDeviceId: null,
+        pendingPort: null,
+        hoveredUnit: null,
+        activeLeftTab: mode === 'cable' ? 'cables' : state.activeLeftTab,
+      };
+    });
+  },
+
+  enterDatacenterMode: () =>
+    set((state) => {
+      if (state.dcRacks.length === 0) {
+        const preset = createDatacenter2x2Preset();
+        const first = preset.racks[0];
+        return {
+          mode: 'dc',
+          dcSubMode: 'hall',
+          dcConfig: preset.config,
+          dcRacks: preset.racks,
+          dcLinks: preset.links,
+          activeRackId: first.id,
+          rack: { ...first.rack },
+          devices: first.devices.map((d) => ({ ...d })),
+          cables: first.cables.map((c) => ({ ...c })),
+          gost: { ...first.gost },
+          selectedDeviceId: null,
+          selectedCableId: null,
+          selectedDcLinkId: null,
+          placingTemplateId: null,
+          movingDeviceId: null,
+          pendingPort: null,
+          statusToast: 'Открыт машинный зал ЦОД (2×2: 2 стойки в ряду A, 2 в ряду B)',
+        };
+      }
+      // Sync active rack back into dcRacks before showing hall
+      const synced = state.activeRackId
+        ? state.dcRacks.map((r) =>
+            r.id === state.activeRackId
+              ? { ...r, rack: state.rack, devices: state.devices, cables: state.cables, gost: state.gost }
+              : r
+          )
+        : state.dcRacks;
+      return {
+        mode: 'dc',
+        dcSubMode: 'hall',
+        dcRacks: synced,
+        placingTemplateId: null,
+        movingDeviceId: null,
+        pendingPort: null,
+      };
+    }),
+
+  loadDatacenter2x2Preset: () =>
+    set(() => {
+      const preset = createDatacenter2x2Preset();
+      const first = preset.racks[0];
+      return {
+        mode: 'dc',
+        dcSubMode: 'hall',
+        dcConfig: preset.config,
+        dcRacks: preset.racks,
+        dcLinks: preset.links,
+        activeRackId: first.id,
+        rack: { ...first.rack },
+        devices: first.devices.map((d) => ({ ...d })),
+        cables: first.cables.map((c) => ({ ...c })),
+        gost: { ...first.gost },
+        selectedDeviceId: null,
+        selectedCableId: null,
+        selectedDcLinkId: null,
+        placingTemplateId: null,
+        movingDeviceId: null,
+        pendingPort: null,
+        statusToast: 'Загружен пресет ЦОД 2×2 (4 стойки, 2 ряда, 9 межшкафных магистралей)',
+      };
+    }),
+
+  updateDcConfig: (patch) =>
+    set((state) => ({
+      dcConfig: { ...state.dcConfig, ...patch },
+    })),
+
+  selectDcRack: (rackId) =>
+    set((state) => {
+      const synced = state.activeRackId
+        ? state.dcRacks.map((r) =>
+            r.id === state.activeRackId && (!r.unitKind || r.unitKind === 'rack')
+              ? { ...r, rack: state.rack, devices: state.devices, cables: state.cables, gost: state.gost }
+              : r
+          )
+        : state.dcRacks;
+      const target = synced.find((r) => r.id === rackId);
+      if (!target) return state;
+      if (target.unitKind && target.unitKind !== 'rack') {
+        return {
+          dcRacks: synced,
+          activeRackId: target.id,
+          selectedDcLinkId: null,
+        };
+      }
+      return {
+        dcRacks: synced,
+        activeRackId: target.id,
+        rack: { ...target.rack },
+        devices: target.devices.map((d) => ({ ...d })),
+        cables: target.cables.map((c) => ({ ...c })),
+        gost: { ...target.gost },
+        selectedDeviceId: null,
+        selectedCableId: null,
+        selectedDcLinkId: null,
+        placingTemplateId: null,
+        movingDeviceId: null,
+        pendingPort: null,
+      };
+    }),
+
+  enterDcRackEdit: (rackId, viewMode) => {
+    const targetId = rackId ?? get().activeRackId ?? get().dcRacks[0]?.id;
+    if (targetId && targetId !== get().activeRackId) {
+      get().selectDcRack(targetId);
+    }
+    set((state) => {
+      const activeEntry = state.dcRacks.find((r) => r.id === (targetId ?? state.activeRackId));
+      return {
+        mode: 'dc',
+        dcSubMode: 'edit-rack',
+        dcEditViewMode: viewMode ?? state.dcEditViewMode,
+        selectedDcLinkId: null,
+        statusToast: activeEntry
+          ? `Редактирование шкафа ${activeEntry.code} (${activeEntry.rack.name})`
+          : 'Режим редактирования шкафа',
+      };
+    });
+  },
+
+  exitDcRackEdit: () =>
+    set((state) => {
+      const synced = state.activeRackId
+        ? state.dcRacks.map((r) =>
+            r.id === state.activeRackId
+              ? { ...r, rack: state.rack, devices: state.devices, cables: state.cables, gost: state.gost }
+              : r
+          )
+        : state.dcRacks;
+      return {
+        mode: 'dc',
+        dcSubMode: 'hall',
+        dcRacks: synced,
+        placingTemplateId: null,
+        movingDeviceId: null,
+        pendingPort: null,
+        statusToast: 'Возврат в обзор зала ЦОД — изменения шкафа сохранены',
+      };
+    }),
+
+  setDcEditViewMode: (viewMode) =>
     set({
-      mode,
+      dcEditViewMode: viewMode,
       placingTemplateId: null,
       movingDeviceId: null,
       pendingPort: null,
-      hoveredUnit: null,
-      activeLeftTab: mode === 'cable' ? 'cables' : get().activeLeftTab,
     }),
+
+  addDcRack: (row, duplicateFromId) =>
+    set((state) => {
+      if (state.dcRacks.length >= 10) {
+        return { statusToast: 'Максимум 10 стоек в машинном зале' };
+      }
+      const synced = state.activeRackId
+        ? state.dcRacks.map((r) =>
+            r.id === state.activeRackId
+              ? { ...r, rack: state.rack, devices: state.devices, cables: state.cables, gost: state.gost }
+              : r
+          )
+        : state.dcRacks;
+
+      const rowCount = synced.filter((r) => r.row === row).length + 1;
+      const code = `R${rowCount}-${row}`;
+      const newId = `dc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+      const source = duplicateFromId ? synced.find((r) => r.id === duplicateFromId) : null;
+      let newEntry: DatacenterRackEntry;
+
+      if (source) {
+        const idMap = new Map<string, string>();
+        const clonedDevices = source.devices.map((d, idx) => {
+          const nid = `${newId}-d${idx}`;
+          idMap.set(d.instanceId, nid);
+          return {
+            ...d,
+            instanceId: nid,
+            ...(d.serverConfig
+              ? { serverConfig: { ...d.serverConfig, drivesGb: [...d.serverConfig.drivesGb] } }
+              : {}),
+          };
+        });
+        const remappedDevices = clonedDevices.map((d) =>
+          d.shelfId && idMap.has(d.shelfId) ? { ...d, shelfId: idMap.get(d.shelfId) } : d
+        );
+        const clonedCables = source.cables.map((c, idx) => ({
+          ...c,
+          id: `${newId}-c${idx}`,
+          fromDeviceId: idMap.get(c.fromDeviceId) ?? c.fromDeviceId,
+          toDeviceId: idMap.get(c.toDeviceId) ?? c.toDeviceId,
+        }));
+        newEntry = {
+          id: newId,
+          code,
+          row,
+          rack: { ...source.rack, name: `${code} · Копия` },
+          devices: remappedDevices,
+          cables: clonedCables,
+          gost: { ...source.gost, drawingTitle: `Компоновка шкафа ${code}` },
+        };
+      } else {
+        newEntry = {
+          id: newId,
+          code,
+          row,
+          rack: {
+            ...DEMO_RACK,
+            name: `${code} · Новый шкаф`,
+            units: 42,
+            widthMm: 800,
+            depthMm: 1000,
+            color: '#262b33',
+            frontDoorType: 'mesh',
+            rearDoorType: 'mesh',
+            showSidePanels: true,
+          },
+          devices: [],
+          cables: [],
+          gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${code}` },
+        };
+      }
+
+      const nextRacks = [...synced, newEntry];
+      return {
+        dcRacks: nextRacks,
+        activeRackId: newEntry.id,
+        rack: { ...newEntry.rack },
+        devices: newEntry.devices,
+        cables: newEntry.cables,
+        gost: { ...newEntry.gost },
+        statusToast: `Добавлен шкаф ${code} в Ряд ${row}`,
+      };
+    }),
+
+  addDcSpecialUnit: (row, unitKind) =>
+    set((state) => {
+      if (state.dcRacks.length >= 10) {
+        return { statusToast: 'Максимум 10 объектов в машинном зале' };
+      }
+      const synced = state.activeRackId
+        ? state.dcRacks.map((r) =>
+            r.id === state.activeRackId && (!r.unitKind || r.unitKind === 'rack')
+              ? { ...r, rack: state.rack, devices: state.devices, cables: state.cables, gost: state.gost }
+              : r
+          )
+        : state.dcRacks;
+      const isCooler = unitKind === 'inrow-cooler';
+      const idx = synced.filter((r) => r.unitKind === unitKind).length + 1;
+      const code = isCooler ? `AC-${idx}${row}` : `UPS-${idx}${row}`;
+      const newId = `dc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+      const newEntry: DatacenterRackEntry = {
+        id: newId,
+        code,
+        row,
+        unitKind,
+        coolingKw: isCooler ? 12 : undefined,
+        upsRatedVa: isCooler ? undefined : 10000,
+        rack: {
+          ...DEMO_RACK,
+          name: isCooler
+            ? `Кондиционер InRow ${idx} (12 кВт холода)`
+            : `Напольный ИБП на колёсах ${idx} (10 кВА)`,
+          units: isCooler ? 42 : 28,
+          widthMm: 600,
+          depthMm: isCooler ? 1000 : 800,
+          color: isCooler ? '#1e3a5f' : '#1b2028',
+          frontDoorType: 'mesh',
+          rearDoorType: 'mesh',
+          showSidePanels: true,
+        },
+        devices: [],
+        cables: [],
+        gost: { ...DEFAULT_GOST, drawingTitle: code },
+      };
+
+      return {
+        dcRacks: [...synced, newEntry],
+        activeRackId: newEntry.id,
+        statusToast: isCooler
+          ? `Добавлен рядный кондиционер ${code} (12 кВт холода) в Ряд ${row}`
+          : `Добавлен передвижной ИБП на колёсах ${code} (10 кВА) в Ряд ${row}`,
+      };
+    }),
+
+  removeDcRack: (rackId) =>
+    set((state) => {
+      if (state.dcRacks.length <= 1) {
+        return { statusToast: 'В зале должна оставаться хотя бы одна стойка' };
+      }
+      const nextRacks = state.dcRacks.filter((r) => r.id !== rackId);
+      const nextLinks = state.dcLinks.filter(
+        (l) => l.fromRackId !== rackId && l.toRackId !== rackId
+      );
+      const nextActive =
+        state.activeRackId === rackId ? nextRacks[0] : nextRacks.find((r) => r.id === state.activeRackId) ?? nextRacks[0];
+      return {
+        dcRacks: nextRacks,
+        dcLinks: nextLinks,
+        activeRackId: nextActive.id,
+        rack: { ...nextActive.rack },
+        devices: nextActive.devices,
+        cables: nextActive.cables,
+        gost: { ...nextActive.gost },
+        statusToast: 'Стойка удалена из зала ЦОД',
+      };
+    }),
+
+  moveDcRackRow: (rackId, row) =>
+    set((state) => ({
+      dcRacks: state.dcRacks.map((r) => (r.id === rackId ? { ...r, row } : r)),
+      statusToast: `Стойка перенесена в Ряд ${row}`,
+    })),
+
+  addDcLink: (link) =>
+    set((state) => {
+      const id = `dclnk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      return {
+        dcLinks: [...state.dcLinks, { ...link, id }],
+        selectedDcLinkId: id,
+        statusToast: `Проложена межшкафная магистраль: ${link.label}`,
+      };
+    }),
+
+  removeDcLink: (linkId) =>
+    set((state) => ({
+      dcLinks: state.dcLinks.filter((l) => l.id !== linkId),
+      selectedDcLinkId: state.selectedDcLinkId === linkId ? null : state.selectedDcLinkId,
+      statusToast: 'Межшкафная магистраль удалена',
+    })),
+
+  selectDcLink: (linkId) => set({ selectedDcLinkId: linkId }),
 
   setActiveLeftTab: (tab) => set({ activeLeftTab: tab }),
 
@@ -936,6 +1349,35 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     const state = get();
     const tpl = DEVICE_CATALOG_MAP[templateId];
     if (!tpl) return false;
+
+    // Floor-standing Tower / Rolling UPS -> place directly on the floor beside the rack
+    if (tpl.formFactor === 'tower') {
+      const existingTowers = state.devices.filter(
+        (d) => d.surface === 'floor-side' || DEVICE_CATALOG_MAP[d.templateId]?.formFactor === 'tower'
+      );
+      const count = state.devices.filter((d) => d.templateId === templateId).length + 1;
+      const sideX = existingTowers.length % 2 === 0 ? 1 : -1;
+      const newTower: PlacedDevice = {
+        instanceId: makeId('dev'),
+        templateId,
+        label: `${tpl.shortName} #${count}`,
+        startUnit: 1,
+        mountSide: 'front',
+        surface: 'floor-side',
+        shelfOffsetX: sideX,
+        shelfOffsetZ: 0.06,
+      };
+      set({
+        ...pushHistory(state),
+        devices: [...state.devices, newTower],
+        selectedDeviceId: newTower.instanceId,
+        selectedCableId: null,
+        placingTemplateId: null,
+        movingDeviceId: null,
+        statusToast: `Установлен на пол рядом со шкафом: ${newTower.label}`,
+      });
+      return true;
+    }
 
     // Non-rackmount desktop device -> place onto any free 2D spot on an existing shelf (or auto-install a 1U shelf)
     if (tpl.formFactor === 'shelf') {
@@ -1550,12 +1992,82 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       rack: { ...DEMO_RACK },
       devices: DEMO_DEVICES.map((d) => ({ ...d })),
       cables: DEMO_CABLES.map((c) => ({ ...c })),
+      gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${DEMO_RACK.name}` },
       selectedDeviceId: null,
       selectedCableId: null,
       pendingPort: null,
       placingTemplateId: null,
       statusToast: 'Загружен демо-проект (24U)',
     })),
+
+  setDeviceSurface: (instanceId, surface, opts) =>
+    set((state) => {
+      const target = state.devices.find((d) => d.instanceId === instanceId);
+      if (!target) return state;
+      const updated = state.devices.map((d) => {
+        if (d.instanceId !== instanceId) return d;
+        if (surface === 'shelf') {
+          const shelves = state.devices.filter(
+            (s) => resolveDeviceTemplate(s)?.visualStyle === 'shelf'
+          );
+          const shId = opts?.shelfId ?? d.shelfId ?? shelves[0]?.instanceId;
+          const sh = shelves.find((s) => s.instanceId === shId);
+          return {
+            ...d,
+            surface: 'shelf' as const,
+            shelfId: shId,
+            parentDeviceId: undefined,
+            startUnit: sh ? sh.startUnit : d.startUnit,
+            shelfOffsetX: opts?.offsetX ?? d.shelfOffsetX ?? 0,
+            shelfOffsetZ: opts?.offsetZ ?? d.shelfOffsetZ ?? 0.012,
+          };
+        }
+        if (surface === 'on-device') {
+          const hostId = opts?.parentDeviceId ?? d.parentDeviceId;
+          const host = state.devices.find((h) => h.instanceId === hostId);
+          return {
+            ...d,
+            surface: 'on-device' as const,
+            shelfId: undefined,
+            parentDeviceId: hostId,
+            startUnit: host ? host.startUnit : d.startUnit,
+            shelfOffsetX: opts?.offsetX ?? d.shelfOffsetX ?? 0,
+            shelfOffsetZ: opts?.offsetZ ?? d.shelfOffsetZ ?? 0.02,
+          };
+        }
+        if (surface === 'floor-side') {
+          return {
+            ...d,
+            surface: 'floor-side' as const,
+            shelfId: undefined,
+            parentDeviceId: undefined,
+            shelfOffsetX: opts?.offsetX ?? d.shelfOffsetX ?? 1,
+            shelfOffsetZ: opts?.offsetZ ?? d.shelfOffsetZ ?? 0.06,
+          };
+        }
+        return {
+          ...d,
+          surface,
+          shelfId: undefined,
+          parentDeviceId: undefined,
+          shelfOffsetX: opts?.offsetX ?? d.shelfOffsetX ?? 0,
+          shelfOffsetZ: opts?.offsetZ ?? d.shelfOffsetZ ?? 0.03,
+        };
+      });
+      const surfLabel: Record<DevicePlacementSurface, string> = {
+        rack: 'в направляющие 19"',
+        shelf: 'на консольную полку',
+        'floor-side': 'на пол рядом со шкафом',
+        'rack-bottom': 'на дно шкафа',
+        'rack-roof': 'на крышу шкафа',
+        'on-device': 'сверху на устройство',
+      };
+      return {
+        ...pushHistory(state),
+        devices: updated,
+        statusToast: `Перемещено ${surfLabel[surface]}: ${target.label}`,
+      };
+    }),
 
   loadFull47URack: () =>
     set((state) => ({
@@ -1568,12 +2080,107 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
           : {}),
       })),
       cables: FULL_47U_CABLES.map((c) => ({ ...c })),
+      gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${FULL_47U_RACK.name}` },
       selectedDeviceId: null,
       selectedCableId: null,
       pendingPort: null,
       placingTemplateId: null,
       statusToast: `Загружена полная стойка 47U ЦОД (${FULL_47U_DEVICES.length} устр., ${FULL_47U_CABLES.length} кабелей)`,
     })),
+
+  loadTowerUpsDemoRack: () =>
+    set((state) => {
+      const rack32: RackConfig = {
+        name: 'Шкаф 32U + Башенный ИБП (на колёсах)',
+        units: 32,
+        widthMm: 600,
+        depthMm: 800,
+        color: '#cfd4d8',
+        structure: 'cabinet',
+        cableRoutingMode: 'tia-942',
+        showVerticalManagers: true,
+        frontDoorType: 'glass',
+        rearDoorType: 'mesh',
+        showSidePanels: false,
+        showUnitLabels: true,
+        showCables: true,
+      };
+      const devs: PlacedDevice[] = [
+        { instanceId: 'tw-odf-1', templateId: 'odf-1u', label: 'ODF-01', startUnit: 32, mountSide: 'front' },
+        { instanceId: 'tw-org-1', templateId: 'organizer-1u', label: 'Орг. 1U #1', startUnit: 31, mountSide: 'front' },
+        { instanceId: 'tw-pp-1', templateId: 'patch-24', label: 'PP-01 (24p)', startUnit: 30, mountSide: 'front' },
+        { instanceId: 'tw-org-2', templateId: 'organizer-1u', label: 'Орг. 1U #2', startUnit: 29, mountSide: 'front' },
+        { instanceId: 'tw-sw-1', templateId: 'eltex-mes2324p', label: 'SW-POE-01', startUnit: 28, mountSide: 'front', mgmtIp: '192.168.10.2' },
+        { instanceId: 'tw-sw-2', templateId: 'dlink-dgs-1210-28', label: 'SW-LAN-02', startUnit: 27, mountSide: 'front', mgmtIp: '192.168.10.3' },
+        { instanceId: 'tw-rtr-1', templateId: 'mt-ccr2004-16g', label: 'GW-CCR-01', startUnit: 25, mountSide: 'front', mgmtIp: '192.168.10.1' },
+        { instanceId: 'tw-nvr-1', templateId: 'hikvision-ds7732ni', label: 'NVR-32CH', startUnit: 12, mountSide: 'front', mgmtIp: '192.168.10.20' },
+        { instanceId: 'tw-srv-1', templateId: 'dell-r650', label: 'SRV-MAIN-01', startUnit: 8, mountSide: 'front', mgmtIp: '192.168.10.10' },
+        { instanceId: 'tw-srv-2', templateId: 'server-2u', label: 'SRV-ARCH-02', startUnit: 5, mountSide: 'front', mgmtIp: '192.168.10.11' },
+        { instanceId: 'tw-pdu-a', templateId: 'pdu-1u', label: 'PDU-A (Тыл)', startUnit: 16, mountSide: 'rear' },
+        { instanceId: 'tw-pdu-b', templateId: 'pdu-1u', label: 'PDU-B (Тыл)', startUnit: 14, mountSide: 'rear' },
+        // Floor-standing Tower UPS on wheels beside the cabinet!
+        {
+          instanceId: 'tw-ups-tower',
+          templateId: 'apc-srt-6000-tower',
+          label: 'APC SRT 6000 (Пол)',
+          startUnit: 1,
+          mountSide: 'front',
+          surface: 'floor-side',
+          shelfOffsetX: 1,
+          shelfOffsetZ: 0.06,
+          mgmtIp: '192.168.10.250',
+        },
+        // Compact desktop router placed on top of the cabinet roof!
+        {
+          instanceId: 'tw-roof-rtr',
+          templateId: 'mt-hex-s',
+          label: 'MikroTik hEX (Крыша)',
+          startUnit: 32,
+          mountSide: 'front',
+          surface: 'rack-roof',
+          shelfOffsetX: -0.1,
+          shelfOffsetZ: 0.04,
+          mgmtIp: '192.168.10.254',
+        },
+        // Compact desktop media converter stacked directly on top of the 2U server!
+        {
+          instanceId: 'tw-stack-mc',
+          templateId: 'media-conv-1g',
+          label: 'Медиаконв. (На SRV)',
+          startUnit: 5,
+          mountSide: 'front',
+          surface: 'on-device',
+          parentDeviceId: 'tw-srv-2',
+          shelfOffsetX: -0.12,
+          shelfOffsetZ: 0.02,
+        },
+      ];
+      const cabs: CableConnection[] = [
+        { id: 'tw-c1', fromDeviceId: 'tw-ups-tower', fromPortId: 'out-1', toDeviceId: 'tw-pdu-a', toPortId: 'pdu-in', type: 'power', color: '#1e293b', label: 'UPS-TO-PDU-A', sag: 0.08 },
+        { id: 'tw-c2', fromDeviceId: 'tw-ups-tower', fromPortId: 'out-2', toDeviceId: 'tw-pdu-b', toPortId: 'pdu-in', type: 'power', color: '#dc2626', label: 'UPS-TO-PDU-B', sag: 0.08 },
+        { id: 'tw-c3', fromDeviceId: 'tw-pdu-a', fromPortId: 'c13-1', toDeviceId: 'tw-srv-1', toPortId: 'pwr-1', type: 'power', color: '#1e293b', label: 'PWR-SRV1-A', sag: 0.08 },
+        { id: 'tw-c4', fromDeviceId: 'tw-pdu-b', fromPortId: 'c13-1', toDeviceId: 'tw-srv-1', toPortId: 'pwr-2', type: 'power', color: '#dc2626', label: 'PWR-SRV1-B', sag: 0.08 },
+        { id: 'tw-c5', fromDeviceId: 'tw-pdu-a', fromPortId: 'c13-2', toDeviceId: 'tw-sw-1', toPortId: 'pwr-in', type: 'power', color: '#1e293b', label: 'PWR-SW1', sag: 0.08 },
+        { id: 'tw-c6', fromDeviceId: 'tw-pdu-b', fromPortId: 'c13-2', toDeviceId: 'tw-nvr-1', toPortId: 'pwr-in', type: 'power', color: '#dc2626', label: 'PWR-NVR', sag: 0.08 },
+        { id: 'tw-c7', fromDeviceId: 'tw-odf-1', fromPortId: 'lc-1', toDeviceId: 'tw-sw-1', toPortId: 'te1/0/-1', type: 'fiber', color: '#06b6d4', label: 'OPT-UPLINK', sag: 0.1 },
+        { id: 'tw-c8', fromDeviceId: 'tw-pp-1', fromPortId: 'pp-1', toDeviceId: 'tw-sw-1', toPortId: 'gi1/0/-1', type: 'utp', color: '#38bdf8', label: 'LAN-01', sag: 0.1 },
+        { id: 'tw-c9', fromDeviceId: 'tw-pp-1', fromPortId: 'pp-2', toDeviceId: 'tw-sw-1', toPortId: 'gi1/0/-2', type: 'utp', color: '#22c55e', label: 'CAM-01', sag: 0.1 },
+        { id: 'tw-c10', fromDeviceId: 'tw-rtr-1', fromPortId: 'sfp+-1', toDeviceId: 'tw-sw-1', toPortId: 'te1/0/-2', type: 'fiber', color: '#facc15', label: 'GW-10G', sag: 0.1 },
+      ];
+      return {
+        ...pushHistory(state),
+        mode: 'build',
+        rack: rack32,
+        devices: devs,
+        cables: cabs,
+        gost: { ...DEFAULT_GOST, drawingTitle: 'Шкаф 32U + Башенный ИБП' },
+        selectedDeviceId: 'tw-ups-tower',
+        selectedCableId: null,
+        pendingPort: null,
+        placingTemplateId: null,
+        statusToast: 'Загружен шаблон: Шкаф 32U + Башенный ИБП на колёсах + устройство на крыше и на сервере',
+      };
+    }),
 
   importProject: (data) =>
     set((state) => {
@@ -1600,6 +2207,15 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
         devices: Array.isArray(data.devices) ? data.devices : [],
         cables: Array.isArray(data.cables) ? data.cables : [],
         customTemplates: mergedCustom,
+        ...(data.datacenter && Array.isArray(data.datacenter.racks) && data.datacenter.racks.length > 0
+          ? {
+              dcConfig: data.datacenter.config,
+              dcRacks: data.datacenter.racks,
+              dcLinks: Array.isArray(data.datacenter.links) ? data.datacenter.links : [],
+              activeRackId: data.datacenter.activeRackId ?? data.datacenter.racks[0].id,
+              dcSubMode: 'hall' as const,
+            }
+          : {}),
         selectedDeviceId: null,
         selectedCableId: null,
         pendingPort: null,
@@ -1610,7 +2226,19 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
 
   exportProject: () => {
     const state = get();
-    const usedIds = new Set(state.devices.map((d) => d.templateId));
+    const syncedDcRacks =
+      state.activeRackId && state.dcRacks.length > 0
+        ? state.dcRacks.map((r) =>
+            r.id === state.activeRackId
+              ? { ...r, rack: state.rack, devices: state.devices, cables: state.cables, gost: state.gost }
+              : r
+          )
+        : state.dcRacks;
+
+    const usedIds = new Set<string>(state.devices.map((d) => d.templateId));
+    for (const entry of syncedDcRacks) {
+      for (const d of entry.devices) usedIds.add(d.templateId);
+    }
     const usedCustom = state.customTemplates.filter((t) => usedIds.has(t.id));
     return {
       version: 1,
@@ -1620,6 +2248,16 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       cables: state.cables,
       gost: state.gost,
       ...(usedCustom.length > 0 ? { customTemplates: usedCustom } : {}),
+      ...(syncedDcRacks.length > 0
+        ? {
+            datacenter: {
+              config: state.dcConfig,
+              racks: syncedDcRacks,
+              links: state.dcLinks,
+              activeRackId: state.activeRackId ?? syncedDcRacks[0].id,
+            },
+          }
+        : {}),
     };
   },
 

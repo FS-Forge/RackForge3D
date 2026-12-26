@@ -287,6 +287,19 @@ export const DeviceThumbnail: React.FC<DeviceThumbnailProps> = ({ template }) =>
           </>
         );
 
+      case 'ups-tower':
+        return (
+          <>
+            <rect x="19" y="2" width="16" height="22" rx="1.6" fill="#181c24" stroke="#64748b" strokeWidth="0.9" />
+            <rect x="22" y="5" width="10" height="4.5" rx="0.8" fill="#0f172a" stroke={accentColor} strokeWidth="0.8" />
+            <line x1="21.5" y1="13" x2="32.5" y2="13" stroke="#334155" strokeWidth="1" />
+            <line x1="21.5" y1="16" x2="32.5" y2="16" stroke="#334155" strokeWidth="1" />
+            <line x1="21.5" y1="19" x2="32.5" y2="19" stroke="#334155" strokeWidth="1" />
+            <circle cx="22" cy="25.5" r="1.6" fill="#94a3b8" />
+            <circle cx="32" cy="25.5" r="1.6" fill="#94a3b8" />
+          </>
+        );
+
       case 'pdu':
         return (
           <>

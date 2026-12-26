@@ -9,7 +9,7 @@ export default defineConfig({
     port: 5177,
     strictPort: false,
     watch: {
-      ignored: ['**/release/**'],
+      ignored: ['**/release/**', '**/docs/**'],
     },
   }
 });

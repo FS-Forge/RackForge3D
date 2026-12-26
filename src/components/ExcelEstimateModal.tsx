@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, FileSpreadsheet, X } from 'lucide-react';
 import { useRackStore } from '../store/useRackStore';
 import {
@@ -46,7 +47,7 @@ export const ExcelEstimateModal: React.FC<ExcelEstimateModalProps> = ({ open, on
     onClose();
   };
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
         className="modal-card audit-modal-card"
@@ -135,6 +136,7 @@ export const ExcelEstimateModal: React.FC<ExcelEstimateModalProps> = ({ open, on
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

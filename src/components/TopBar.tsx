@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Building2,
   Cable,
   Camera,
   ChevronDown,
@@ -252,6 +253,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
             <Ruler size={14} />
             Чертёж ГОСТ
           </button>
+          <button
+            type="button"
+            className={`seg-btn ${mode === 'dc' ? 'active' : ''}`}
+            onClick={() => setMode('dc')}
+            title="Машинный зал / ЦОД: 2 ряда (холодный коридор), верхний кабельрост и подрежим редактирования каждого шкафа"
+          >
+            <Building2 size={14} />
+            Зал ЦОД
+          </button>
         </div>
       </div>
 
@@ -449,7 +459,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
                   <span>Один оффлайн-файл: 3D, X-Ray, 2D, ГОСТ</span>
                 </div>
               </button>
-              {(mode === 'build' || mode === 'cable') && (
+              {(mode === 'build' || mode === 'cable' || mode === 'dc') && (
                 <button type="button" className="ctx-menu-item" onClick={handleScreenshot}>
                   <Camera size={14} />
                   <div>

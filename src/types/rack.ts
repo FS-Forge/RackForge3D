@@ -13,6 +13,9 @@ export type DeviceVendor =
   | 'Cisco'
   | 'Huawei'
   | 'TP-Link'
+  | 'APC'
+  | 'Ippon'
+  | 'Бастион'
   | 'Hikvision'
   | 'Dahua'
   | 'Dell'
@@ -47,7 +50,62 @@ export type RearDoorType = 'none' | 'mesh' | 'solid';
 
 export type CameraPreset = 'iso' | 'front' | 'rear' | 'side';
 
-export type AppMode = 'build' | '2d' | 'cable' | 'gost';
+export type AppMode = 'build' | '2d' | 'cable' | 'gost' | 'dc';
+
+export type DatacenterLayout = 'cold-aisle' | 'single-row';
+export type DatacenterRow = 'A' | 'B';
+export type DatacenterSubMode = 'hall' | 'edit-rack';
+
+export type DatacenterUnitKind = 'rack' | 'inrow-cooler' | 'rolling-ups';
+
+export interface DatacenterRackEntry {
+  id: string;
+  code: string;
+  row: DatacenterRow;
+  /** 'rack' = standard 19" cabinet (default), 'inrow-cooler' = InRow precision AC, 'rolling-ups' = heavy wheeled UPS cabinet */
+  unitKind?: DatacenterUnitKind;
+  /** Cooling capacity in kW for inrow-cooler (default 12 kW) */
+  coolingKw?: number;
+  /** Rated VA for rolling-ups cabinet (default 10000 VA) */
+  upsRatedVa?: number;
+  rack: RackConfig;
+  devices: PlacedDevice[];
+  cables: CableConnection[];
+  gost: GostSettings;
+}
+
+export interface InterRackCable {
+  id: string;
+  fromRackId: string;
+  fromDeviceId: string;
+  fromPortId: string;
+  toRackId: string;
+  toDeviceId: string;
+  toPortId: string;
+  type: CableType;
+  color: string;
+  label: string;
+  vlan?: string;
+  ipAddress?: string;
+}
+
+export interface DatacenterConfig {
+  name: string;
+  layout: DatacenterLayout;
+  /** Cold aisle corridor width between Row A and Row B faceplates (mm, 900..2000) */
+  aisleWidthMm: number;
+  /** Horizontal gap between neighboring cabinets in the same row (mm, 0..300) */
+  rackGapMm: number;
+  showOverheadTrays: boolean;
+  showRaisedFloor: boolean;
+}
+
+export interface DatacenterProjectData {
+  config: DatacenterConfig;
+  racks: DatacenterRackEntry[];
+  links: InterRackCable[];
+  activeRackId: string;
+}
 
 export type GostSheetFormat = 'A3-landscape' | 'A4-portrait' | 'A4-landscape';
 
@@ -77,7 +135,15 @@ export interface GostSettings {
   colorCables: boolean;
 }
 
-export type DeviceFormFactor = 'rack' | 'shelf';
+export type DeviceFormFactor = 'rack' | 'shelf' | 'tower';
+
+export type DevicePlacementSurface =
+  | 'rack'
+  | 'shelf'
+  | 'floor-side'
+  | 'rack-bottom'
+  | 'rack-roof'
+  | 'on-device';
 
 export type DeviceVisualStyle =
   | 'switch-8'
@@ -100,6 +166,7 @@ export type DeviceVisualStyle =
   | 'server-2u'
   | 'custom-server'
   | 'ups-2u'
+  | 'ups-tower'
   | 'pdu'
   | 'organizer'
   | 'shelf'
@@ -161,7 +228,9 @@ export interface DeviceTemplate {
   /** 'rack' = 19" rail-mounted (default), 'shelf' = desktop device placed onto a cantilever shelf */
   formFactor?: DeviceFormFactor;
   uHeight: number;
-  /** Physical width in mm (used for shelf-mounted devices) */
+  /** Optional custom wheels flag for floor-standing rolling UPS */
+  hasWheels?: boolean;
+  /** Physical width in mm (used for shelf-mounted and tower devices) */
   widthMm?: number;
   /** Physical height in mm (used for shelf-mounted devices) */
   heightMm?: number;
@@ -188,9 +257,13 @@ export interface PlacedDevice {
   mountSide: 'front' | 'rear';
   /** Parent shelf instanceId for non-rackmount ('shelf') devices */
   shelfId?: string;
-  /** Horizontal X offset in meters along the shelf surface (-0.18 .. +0.18) */
+  /** Free surface placement mode (floor-side for tower UPS, rack-bottom, rack-roof, or stacked on-device) */
+  surface?: DevicePlacementSurface;
+  /** Host device instanceId when surface === 'on-device' */
+  parentDeviceId?: string;
+  /** Horizontal X offset in meters along shelf / bottom / roof / host top (-0.22 .. +0.22, or side slot for floor-side) */
   shelfOffsetX?: number;
-  /** Depth offset in meters from the front edge of the shelf inward (0.005 .. 0.30) */
+  /** Depth offset in meters from the front edge inward */
   shelfOffsetZ?: number;
   /** Per-instance configuration for configurable 1U-6U servers */
   serverConfig?: CustomServerConfig;
@@ -247,4 +320,5 @@ export interface RackProjectFile {
   cables: CableConnection[];
   gost?: GostSettings;
   customTemplates?: DeviceTemplate[];
+  datacenter?: DatacenterProjectData;
 }

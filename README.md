@@ -9,11 +9,25 @@
 
 ### Быстрое скачивание (Windows 10/11 x64)
 
-[![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.0.1-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.0.1/RackForge3D-1.0.1-Portable.exe)
-[![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.0.1-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.0.1/RackForge3D-1.0.1-Setup.exe)
+[![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.1.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
+[![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.1.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
 [![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 
-> После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд (`~880 КБ`) по кнопке **«Обновить»** в верхней панели. Переустанавливать EXE каждый раз не нужно.
+> После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд (`~890 КБ`) по кнопке **«Обновить»** в верхней панели. Переустанавливать EXE каждый раз не нужно.
+
+---
+
+## Скриншоты интерфейса
+
+| Машинный зал ЦОД (2×2) + Кондиционер InRow + Теплокарта | Шкаф 32U + Башенный ИБП на колёсах + Крыша и Стек |
+| :---: | :---: |
+| ![Зал ЦОД и теплокарта](./docs/screenshots/05_datacenter_thermal_inrow_ups.png) | ![Шкаф 32U и башенный ИБП](./docs/screenshots/02_3d_tower_ups_roof_stack.png) |
+
+| 2D-сборка (Front / Rear) и каталог вендоров | Чертёж ГОСТ Р 21.101-2020 (Лист 1 + Лист 2) |
+| :---: | :---: |
+| ![2D-сборка](./docs/screenshots/01_2d_workspace.png) | ![Чертёж ГОСТ](./docs/screenshots/08_gost_sheet1_layout.png) |
+
+Все 9 скриншотов для инструкций лежат в папке [`docs/screenshots/`](./docs/screenshots/).
 
 ---
 
@@ -66,6 +80,7 @@ RackForge 3D появился из желания закрыть эту проб
 ## Последние обновления
 Полная история версий — в [CHANGELOG.md](./CHANGELOG.md). План развития — в [ROADMAP.md](./ROADMAP.md).
 
+- **v1.1.0 (2026-12-26):** режим **«Машинный зал ЦОД»** (пресет 2×2, холодный коридор, 2-уровневый верхний кабельрост, подрежим редактирования каждого шкафа, рядный кондиционер InRow 12 кВт, передвижные шкафы ИБП на колёсах, расчёт 380В/Холод/Фальшпол, соединение стоек кликом, сводный Excel), 9 моделей ИБП **APC / Ippon / Бастион** (в т.ч. башенные на колёсах рядом со шкафом), размещение на дне/крыше/устройстве и шаблон 32U + Башенный ИБП.
 - **v1.0.1 (2026-12-26):** исправлено включение 3D-теплокарты (порядок React-хуков в `ThermalOverlay` и `InstancedPorts`).
 - **v1.0.0 (2026-12-26):** ускорение 3D на тяжёлых стойках 47U+ (GPU Instancing портов, единая текстура нумерации рельсов, `ContactShadows frames={1}`, рендер по требованию `demand`, облегчённые кабели и приоритет дискретной видеокарты).
 - **v0.9.0 (2026-12-26):** 2-й лист чертежа ГОСТ («Кабельный журнал»), паспорта портов `IP / VLAN / Назначение` и сквозной поиск, печать бирок А4 (PDF/PNG), смета Excel `.xlsx` с формулами и ценами, настенные шкафы `6U–18U` и 15 моделей Eltex / Cisco / Huawei / TP-Link Omada / Hikvision / Dahua / Dell / HPE.

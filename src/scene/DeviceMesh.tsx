@@ -179,15 +179,21 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
 
   const isSelected = selectedDeviceId === device.instanceId;
   const isMoving = movingDeviceId === device.instanceId;
-  const overDepth = template.formFactor !== 'shelf' && isDeviceOverDepth(template, rack);
+  const overDepth =
+    template.formFactor !== 'shelf' &&
+    template.formFactor !== 'tower' &&
+    (!device.surface || device.surface === 'rack') &&
+    isDeviceOverDepth(template, rack);
   const center = getDeviceWorldCenter(device, template, rack, devices);
 
   const heightM =
-    template.formFactor === 'shelf'
+    template.formFactor === 'shelf' || template.formFactor === 'tower'
       ? (template.heightMm ?? 28) / 1000
       : template.uHeight * U_HEIGHT - 0.0016;
   const widthM =
-    template.formFactor === 'shelf' ? (template.widthMm ?? 120) / 1000 : CHASSIS_WIDTH;
+    template.formFactor === 'shelf' || template.formFactor === 'tower'
+      ? (template.widthMm ?? 120) / 1000
+      : CHASSIS_WIDTH;
   const depthM = template.depthMm / 1000;
   const halfDepth = depthM / 2;
 
@@ -585,6 +591,157 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
             />
           </mesh>
         )}
+      </group>
+    );
+  }
+
+  // === 2.5 Floor-Standing Tower / Rolling UPS (on wheels or feet beside the cabinet) ===
+  if (template.formFactor === 'tower' || template.visualStyle === 'ups-tower') {
+    const wheelR = 0.022;
+    const wheelY = -heightM / 2 - wheelR - 0.002;
+    const wx = widthM / 2 - 0.032;
+    const wz = depthM / 2 - 0.065;
+
+    return (
+      <group position={[center.x, center.y, center.z]}>
+        {/* Main heavy tower UPS steel cabinet */}
+        <mesh
+          castShadow={!isXray}
+          receiveShadow
+          onClick={handleSelect}
+          onPointerDown={handlePointerDown}
+          onContextMenu={handleContextMenu}
+        >
+          <boxGeometry args={[widthM, heightM, depthM]} />
+          <meshStandardMaterial
+            color={template.chassisColor}
+            roughness={0.44}
+            metalness={0.34}
+            bumpMap={powderBump}
+            bumpScale={0.001}
+            transparent={isXray}
+            opacity={bodyOpacity}
+            depthWrite={!isXray}
+          />
+        </mesh>
+
+        {/* Sculpted front bezel faceplate */}
+        <mesh position={[0, 0, halfDepth + 0.004]} castShadow={!isXray} receiveShadow>
+          <boxGeometry args={[widthM - 0.006, heightM - 0.006, 0.008]} />
+          <meshStandardMaterial
+            color={template.faceplateColor}
+            roughness={0.4}
+            metalness={0.3}
+            transparent={isXray}
+            opacity={isXray ? 0.2 : 1}
+            depthWrite={!isXray}
+          />
+        </mesh>
+
+        {/* Front upper color LCD status screen & control cluster */}
+        {!isXray && (
+          <group position={[0, heightM * 0.28, halfDepth + 0.009]}>
+            <mesh>
+              <boxGeometry args={[widthM * 0.62, 0.068, 0.003]} />
+              <meshStandardMaterial color="#0b1220" roughness={0.22} metalness={0.3} />
+            </mesh>
+            <mesh position={[0, 0.004, 0.002]}>
+              <planeGeometry args={[widthM * 0.52, 0.044]} />
+              <meshBasicMaterial color={template.accentColor} />
+            </mesh>
+            {/* Brand vertical accent bar */}
+            <mesh position={[-widthM * 0.4, -heightM * 0.25, 0.001]}>
+              <boxGeometry args={[0.007, heightM * 0.45, 0.002]} />
+              <meshStandardMaterial
+                color={template.accentColor}
+                emissive={template.accentColor}
+                emissiveIntensity={0.45}
+              />
+            </mesh>
+            {/* Lower battery bay ventilation louvers */}
+            <mesh position={[0, -heightM * 0.36, 0.001]}>
+              <planeGeometry args={[widthM * 0.72, heightM * 0.42]} />
+              <meshStandardMaterial map={ventTex} roughness={0.6} metalness={0.25} />
+            </mesh>
+          </group>
+        )}
+
+        {/* 4 Heavy-Duty Swivel Caster Wheels (when hasWheels) or Rubber Floor Feet */}
+        {template.hasWheels
+          ? [
+              [-wx, -wz],
+              [wx, -wz],
+              [-wx, wz],
+              [wx, wz],
+            ].map(([cx, cz], idx) => (
+              <group key={`caster-${idx}`} position={[cx, wheelY, cz]}>
+                {/* Steel caster fork bracket */}
+                <mesh position={[0, wheelR * 0.65, 0]}>
+                  <boxGeometry args={[0.026, 0.022, 0.032]} />
+                  <meshStandardMaterial color="#64748b" roughness={0.36} metalness={0.82} />
+                </mesh>
+                {/* Rubberized swivel wheel */}
+                <mesh rotation={[0, 0, Math.PI / 2]} castShadow>
+                  <cylinderGeometry args={[wheelR, wheelR, 0.018, 16]} />
+                  <meshStandardMaterial color="#111827" roughness={0.82} metalness={0.12} />
+                </mesh>
+                {/* Wheel hub axle */}
+                <mesh rotation={[0, 0, Math.PI / 2]}>
+                  <cylinderGeometry args={[wheelR * 0.4, wheelR * 0.4, 0.021, 10]} />
+                  <meshStandardMaterial color="#cbd5e1" roughness={0.3} metalness={0.85} />
+                </mesh>
+              </group>
+            ))
+          : [
+              [-wx, -wz],
+              [wx, -wz],
+              [-wx, wz],
+              [wx, wz],
+            ].map(([cx, cz], idx) => (
+              <mesh key={`tfoot-${idx}`} position={[cx, -heightM / 2 - 0.006, cz]}>
+                <cylinderGeometry args={[0.016, 0.018, 0.012, 12]} />
+                <meshStandardMaterial color="#111827" roughness={0.85} />
+              </mesh>
+            ))}
+
+        {/* Rear cooling fans */}
+        {!isXray && (
+          <group position={[0, 0, -halfDepth - 0.001]}>
+            <ChassisFanGrille position={[0, -heightM * 0.25, 0]} radius={0.044} />
+          </group>
+        )}
+
+        {/* Front printed label */}
+        <Text
+          position={[0, heightM * 0.43, halfDepth + 0.01]}
+          fontSize={0.014}
+          color="#f8fafc"
+          anchorX="center"
+          anchorY="middle"
+          maxWidth={widthM - 0.02}
+        >
+          {device.label}
+        </Text>
+
+        {/* Selection highlight */}
+        {isSelected && (
+          <mesh>
+            <boxGeometry args={[widthM + 0.012, heightM + 0.012, depthM + 0.012]} />
+            <meshBasicMaterial color="#3b82f6" wireframe transparent opacity={0.9} />
+          </mesh>
+        )}
+
+        {/* Rear clickable power C13 outlets & SNMP port */}
+        <InstancedPorts
+          device={device}
+          template={template}
+          connectedPortIds={connectedPortIds}
+          pendingPortId={
+            pendingPort?.deviceId === device.instanceId ? pendingPort.portId : null
+          }
+          isXray={isXray}
+          isPortCompatible={isPortCompatible}
+        />
       </group>
     );
   }

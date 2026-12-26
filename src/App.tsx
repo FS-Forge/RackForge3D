@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react';
+import { DatacenterWorkspace } from './components/DatacenterWorkspace';
 import { DeviceContextAndSpecs } from './components/DeviceContextAndSpecs';
 import { GostDrawingWorkspace } from './components/GostDrawingWorkspace';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -95,7 +96,14 @@ export const App: React.FC = () => {
   return (
     <div className="app-shell">
       <TopBar onTakeScreenshot={takeScreenshot} />
-      {mode === 'gost' ? (
+      {mode === 'dc' ? (
+        <DatacenterWorkspace
+          onRegisterScreenshot={registerScreenshot}
+          onRegisterDragDrop={registerDragDrop}
+          onViewportDragOver={handleViewportDragOver}
+          onViewportDrop={handleViewportDrop}
+        />
+      ) : mode === 'gost' ? (
         <main className="workspace">
           <GostDrawingWorkspace />
         </main>

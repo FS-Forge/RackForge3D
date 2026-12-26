@@ -1,6 +1,14 @@
 import { resolveDeviceTemplate } from '../data/catalog';
-import { CableConnection, PlacedDevice, RackConfig } from '../types/rack';
+import {
+  CableConnection,
+  DatacenterConfig,
+  DatacenterRackEntry,
+  InterRackCable,
+  PlacedDevice,
+  RackConfig,
+} from '../types/rack';
 import { runProjectAudit } from './audit';
+import { computeDatacenterLayout, estimateInterRackLengthMeters } from './datacenterGeometry';
 import {
   buildCableCurve,
   computeRackStats,
@@ -556,6 +564,296 @@ export function exportEstimateXlsx(
   });
   const date = new Date().toISOString().slice(0, 10);
   const filename = `${date}_${safeFileSlug(rack.name)}_Smeta.xlsx`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return filename;
+}
+
+/**
+ * Exports a consolidated Datacenter Hall Excel (.xlsx) workbook covering ALL racks,
+ * aggregated equipment BOM with formulas, and inter-rack overhead trunk cables.
+ */
+export function exportDatacenterXlsx(
+  dcConfig: DatacenterConfig,
+  dcRacks: DatacenterRackEntry[],
+  dcLinks: InterRackCable[],
+  prices: EstimatePriceMap
+): string {
+  const layout = computeDatacenterLayout(dcRacks, dcConfig);
+
+  // Sheet 1: Сводная смета ЦОД
+  const grouped = new Map<
+    string,
+    { group: string; name: string; model: string; unit: string; qty: number; price: number }
+  >();
+
+  let totalPowerW = 0;
+  let totalWeightKg = 0;
+  let totalM6Packs = 0;
+
+  for (const entry of dcRacks) {
+    const rkKey = `rack:${entry.rack.units}U-${entry.rack.widthMm}x${entry.rack.depthMm}`;
+    const prevRk = grouped.get(rkKey);
+    if (prevRk) {
+      prevRk.qty += 1;
+    } else {
+      grouped.set(rkKey, {
+        group: 'Шкафы',
+        name: `Шкаф 19" ${entry.rack.units}U (${entry.rack.widthMm}×${entry.rack.depthMm} мм)`,
+        model: `${entry.rack.units}U-${entry.rack.widthMm}x${entry.rack.depthMm}`,
+        unit: 'шт.',
+        qty: 1,
+        price: prices['rack'] ?? 0,
+      });
+    }
+
+    const st = computeRackStats(entry.devices, resolveDeviceTemplate);
+    totalPowerW += st.totalPowerW;
+    totalWeightKg += st.totalWeightKg;
+
+    const audit = runProjectAudit(entry.rack, entry.devices, entry.cables);
+    totalM6Packs += audit.mountingHardware.packsOf50;
+
+    for (const dev of entry.devices) {
+      const tpl = resolveDeviceTemplate(dev);
+      if (!tpl) continue;
+      const key = `tpl:${tpl.id}`;
+      const prev = grouped.get(key);
+      if (prev) prev.qty += 1;
+      else {
+        grouped.set(key, {
+          group: 'Оборудование',
+          name: tpl.name,
+          model: tpl.specs?.modelCode ?? tpl.shortName,
+          unit: 'шт.',
+          qty: 1,
+          price: prices[key] ?? 0,
+        });
+      }
+    }
+  }
+
+  if (totalM6Packs > 0) {
+    grouped.set('m6pack', {
+      group: 'Крепёж',
+      name: 'Комплект крепежа M6 (уп. 50 шт.) на весь зал',
+      model: 'M6-KIT-50',
+      unit: 'уп.',
+      qty: totalM6Packs,
+      price: prices['m6pack'] ?? 0,
+    });
+  }
+
+  const sheet1Rows: CellSpec[][] = [
+    [{ type: 'str', v: `Сводная смета машинного зала: ${dcConfig.name}`, style: 2 }],
+    [
+      {
+        type: 'str',
+        v: `Стоек: ${dcRacks.length} · Суммарная мощность: ${(totalPowerW / 1000).toFixed(2)} кВт · Масса: ${totalWeightKg.toFixed(0)} кг · Дата: ${new Date().toISOString().slice(0, 10)}`,
+      },
+    ],
+    [],
+    [
+      { type: 'str', v: 'Поз.', style: 1 },
+      { type: 'str', v: 'Раздел', style: 1 },
+      { type: 'str', v: 'Наименование', style: 1 },
+      { type: 'str', v: 'Модель', style: 1 },
+      { type: 'str', v: 'Ед.', style: 1 },
+      { type: 'str', v: 'Кол-во', style: 1 },
+      { type: 'str', v: 'Цена, руб.', style: 1 },
+      { type: 'str', v: 'Сумма, руб.', style: 1 },
+    ],
+  ];
+
+  const items = Array.from(grouped.values());
+  const firstRow = 5;
+  let grandTotal = 0;
+  items.forEach((it, idx) => {
+    const r = firstRow + idx;
+    const s = it.qty * it.price;
+    grandTotal += s;
+    sheet1Rows.push([
+      { type: 'num', v: idx + 1 },
+      { type: 'str', v: it.group },
+      { type: 'str', v: it.name },
+      { type: 'str', v: it.model },
+      { type: 'str', v: it.unit },
+      { type: 'num', v: it.qty },
+      { type: 'num', v: it.price, style: 3 },
+      { type: 'formula', f: `F${r}*G${r}`, v: s, style: 3 },
+    ]);
+  });
+  const lastRow = firstRow + Math.max(0, items.length - 1);
+  sheet1Rows.push([]);
+  sheet1Rows.push([
+    { type: 'str', v: '' },
+    { type: 'str', v: '' },
+    { type: 'str', v: 'ИТОГО ПО МАШИННОМУ ЗАЛУ:', style: 2 },
+    { type: 'str', v: '' },
+    { type: 'str', v: '' },
+    { type: 'formula', f: `SUM(F${firstRow}:F${lastRow})`, style: 2 },
+    { type: 'str', v: '' },
+    { type: 'formula', f: `SUM(H${firstRow}:H${lastRow})`, v: grandTotal, style: 4 },
+  ]);
+
+  // Sheet 2: Сводка по стойкам
+  const sheet2Rows: CellSpec[][] = [
+    [{ type: 'str', v: 'Ведомость стоек машинного зала', style: 2 }],
+    [],
+    [
+      { type: 'str', v: 'Код', style: 1 },
+      { type: 'str', v: 'Ряд', style: 1 },
+      { type: 'str', v: 'Название шкафа', style: 1 },
+      { type: 'str', v: 'Формат', style: 1 },
+      { type: 'str', v: 'Занято (Фронт)', style: 1 },
+      { type: 'str', v: 'Устройств', style: 1 },
+      { type: 'str', v: 'Мощность, Вт', style: 1 },
+      { type: 'str', v: 'Масса, кг', style: 1 },
+    ],
+  ];
+  for (const r of dcRacks) {
+    const st = computeRackStats(r.devices, resolveDeviceTemplate);
+    sheet2Rows.push([
+      { type: 'str', v: r.code },
+      { type: 'str', v: `Ряд ${r.row}` },
+      { type: 'str', v: r.rack.name },
+      { type: 'str', v: `${r.rack.units}U (${r.rack.widthMm}×${r.rack.depthMm})` },
+      { type: 'str', v: `${st.frontUsedU}/${r.rack.units}U` },
+      { type: 'num', v: r.devices.length },
+      { type: 'num', v: st.totalPowerW },
+      { type: 'num', v: Number(st.totalWeightKg.toFixed(1)) },
+    ]);
+  }
+
+  // Sheet 3: Межшкафные магистрали
+  const typeRu: Record<string, string> = {
+    fiber: 'Оптика (SFP/LC)',
+    utp: 'Витая пара (UTP)',
+    power: 'Питание 220В',
+  };
+  const sheet3Rows: CellSpec[][] = [
+    [{ type: 'str', v: 'Журнал межшкафных магистралей (верхний кабельрост)', style: 2 }],
+    [],
+    [
+      { type: 'str', v: '№', style: 1 },
+      { type: 'str', v: 'Маркировка', style: 1 },
+      { type: 'str', v: 'Стойка А', style: 1 },
+      { type: 'str', v: 'Стойка Б', style: 1 },
+      { type: 'str', v: 'Тип', style: 1 },
+      { type: 'str', v: 'Длина, м', style: 1 },
+      { type: 'str', v: 'VLAN', style: 1 },
+    ],
+  ];
+  dcLinks.forEach((lnk, idx) => {
+    const rA = dcRacks.find((r) => r.id === lnk.fromRackId);
+    const rB = dcRacks.find((r) => r.id === lnk.toRackId);
+    sheet3Rows.push([
+      { type: 'num', v: idx + 1 },
+      { type: 'str', v: lnk.label },
+      { type: 'str', v: rA ? `${rA.code} (${rA.rack.name})` : lnk.fromRackId },
+      { type: 'str', v: rB ? `${rB.code} (${rB.rack.name})` : lnk.toRackId },
+      { type: 'str', v: typeRu[lnk.type] ?? lnk.type },
+      { type: 'num', v: estimateInterRackLengthMeters(lnk, layout) },
+      { type: 'str', v: lnk.vlan ?? '' },
+    ]);
+  });
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0"/></numFmts>
+  <fonts count="3">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFD0D7DE"/></left>
+      <right style="thin"><color rgb="FFD0D7DE"/></right>
+      <top style="thin"><color rgb="FFD0D7DE"/></top>
+      <bottom style="thin"><color rgb="FFD0D7DE"/></bottom>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="5">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1"/>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="164" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Смета ЦОД" sheetId="1" r:id="rId1"/>
+    <sheet name="Стойки зала" sheetId="2" r:id="rId2"/>
+    <sheet name="Межшкафные кабели" sheetId="3" r:id="rId3"/>
+  </sheets>
+</workbook>`;
+
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const zipBytes = buildZipStore([
+    { name: '[Content_Types].xml', content: contentTypesXml },
+    { name: '_rels/.rels', content: rootRelsXml },
+    { name: 'xl/workbook.xml', content: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', content: workbookRelsXml },
+    { name: 'xl/styles.xml', content: stylesXml },
+    {
+      name: 'xl/worksheets/sheet1.xml',
+      content: buildSheetXml(sheet1Rows, [6, 15, 48, 22, 7, 10, 14, 16]),
+    },
+    {
+      name: 'xl/worksheets/sheet2.xml',
+      content: buildSheetXml(sheet2Rows, [9, 10, 28, 18, 14, 12, 14, 12]),
+    },
+    {
+      name: 'xl/worksheets/sheet3.xml',
+      content: buildSheetXml(sheet3Rows, [5, 22, 26, 26, 18, 11, 18]),
+    },
+  ]);
+
+  const blob = new Blob([zipBytes as unknown as BlobPart], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const date = new Date().toISOString().slice(0, 10);
+  const filename = `${date}_${safeFileSlug(dcConfig.name)}_DC_Smeta.xlsx`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

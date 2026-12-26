@@ -98,7 +98,10 @@ export function tempToThermalColor(tempC: number): string {
  */
 export function estimateDeviceHeatW(tpl: DeviceTemplate): number {
   if (tpl.powerW <= 0) return 0;
-  if (tpl.category === 'power' && tpl.visualStyle === 'ups-2u') {
+  if (
+    tpl.category === 'power' &&
+    (tpl.visualStyle === 'ups-2u' || tpl.visualStyle === 'ups-tower')
+  ) {
     // Online UPS wastes ~10-12% of its rated capacity as steady heat + idle draw
     return Math.max(35, Math.round(tpl.powerW * 0.14));
   }

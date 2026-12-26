@@ -269,7 +269,10 @@ export const ViewportHud: React.FC = () => {
             <div className="thermal-kpi">
               <span>Тепловыделение</span>
               <strong>
-                {thermalAnalysis.heatKw} кВт ({thermalAnalysis.heatBtuH.toLocaleString('ru-RU')} БТЕ/ч)
+                {thermalAnalysis.heatKw} кВт{' '}
+                <span style={{ whiteSpace: 'nowrap' }}>
+                  ({thermalAnalysis.heatBtuH.toLocaleString('ru-RU')} БТЕ/ч)
+                </span>
               </strong>
             </div>
             <div className="thermal-kpi">

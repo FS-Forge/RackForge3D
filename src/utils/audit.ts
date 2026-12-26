@@ -96,7 +96,11 @@ function isPowerPort(kind: string): boolean {
 }
 
 function isPowerSourceDevice(tpl: DeviceTemplate): boolean {
-  return tpl.visualStyle === 'pdu' || tpl.visualStyle === 'ups-2u';
+  return (
+    tpl.visualStyle === 'pdu' ||
+    tpl.visualStyle === 'ups-2u' ||
+    tpl.visualStyle === 'ups-tower'
+  );
 }
 
 /**
@@ -297,7 +301,13 @@ export function runProjectAudit(
     // Heavy UPS or heavy server mounted in upper half of rack
     const isHeavy = tpl.weightKg >= 12 || tpl.visualStyle === 'ups-2u';
     const highThreshold = Math.max(8, Math.ceil(rack.units * 0.55));
-    if (isHeavy && !dev.shelfId && dev.startUnit >= highThreshold) {
+    if (
+      isHeavy &&
+      !dev.shelfId &&
+      (!dev.surface || dev.surface === 'rack') &&
+      tpl.formFactor !== 'tower' &&
+      dev.startUnit >= highThreshold
+    ) {
       findings.push({
         id: `heavy-high-${dev.instanceId}`,
         severity: 'warning',
@@ -365,7 +375,10 @@ export function runProjectAudit(
   }
 
   // 5. UPS autonomy calculation
-  const upsDevices = devices.filter((d) => tplMap.get(d.instanceId)?.visualStyle === 'ups-2u');
+  const upsDevices = devices.filter((d) => {
+    const style = tplMap.get(d.instanceId)?.visualStyle;
+    return style === 'ups-2u' || style === 'ups-tower';
+  });
   let totalRatedVa = 0;
   let totalRatedW = 0;
   let totalBatteryWh = 0;
@@ -383,7 +396,7 @@ export function runProjectAudit(
   // Active load excludes UPS own standby draw
   const activeLoadW = devices.reduce((sum, d) => {
     const tpl = tplMap.get(d.instanceId);
-    if (!tpl || tpl.visualStyle === 'ups-2u') return sum;
+    if (!tpl || tpl.visualStyle === 'ups-2u' || tpl.visualStyle === 'ups-tower') return sum;
     return sum + tpl.powerW;
   }, 0);
 
@@ -487,7 +500,9 @@ export function runProjectAudit(
   let m6SetsRequired = 0;
   for (const dev of devices) {
     const tpl = tplMap.get(dev.instanceId);
-    if (!tpl || dev.shelfId) continue;
+    if (!tpl || dev.shelfId || (dev.surface && dev.surface !== 'rack') || tpl.formFactor === 'tower') {
+      continue;
+    }
     rackDevicesCount += 1;
     // 1U-2U = 4 sets (2 per ear), 3U-4U = 6 sets, 5U+ = 8 sets
     m6SetsRequired += tpl.uHeight >= 5 ? 8 : tpl.uHeight >= 3 ? 6 : 4;

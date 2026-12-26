@@ -78,6 +78,71 @@ export function getDeviceWorldCenter(
 ): THREE.Vector3 {
   const depthM = template.depthMm / 1000;
 
+  // 1. Floor-side Tower / Rolling UPS standing on the floor beside the cabinet
+  if (device.surface === 'floor-side' || template.formFactor === 'tower') {
+    const rackW = getRackWidthMeters(rack.widthMm);
+    const devW = (template.widthMm ?? 210) / 1000;
+    const devH = (template.heightMm ?? 450) / 1000;
+    const wheelLift = template.hasWheels ? 0.048 : 0.012;
+    const sideSign = (device.shelfOffsetX ?? 1) < 0 ? -1 : 1;
+    const extraX = Math.abs(device.shelfOffsetX ?? 0) > 0.05 && Math.abs(device.shelfOffsetX ?? 0) < 0.99
+      ? device.shelfOffsetX ?? 0
+      : 0;
+    const x =
+      sideSign * (rackW / 2 + 0.14 + devW / 2) +
+      (Math.abs(extraX) > 0 ? extraX : 0);
+    const y = wheelLift + devH / 2;
+    const z = getRackDepthMeters(rack.depthMm) / 2 - depthM / 2 - (device.shelfOffsetZ ?? 0.06);
+    return new THREE.Vector3(x, y, z);
+  }
+
+  // 2. Resting directly on the bottom floor inside the cabinet
+  if (device.surface === 'rack-bottom') {
+    const devH =
+      template.formFactor === 'shelf'
+        ? (template.heightMm ?? 30) / 1000
+        : template.uHeight * U_HEIGHT;
+    const y = getInteriorBottomY() + devH / 2 + 0.002;
+    const x = device.shelfOffsetX ?? 0;
+    const z = getFrontRailZ(rack.depthMm) - (device.shelfOffsetZ ?? 0.03) - depthM / 2;
+    return new THREE.Vector3(x, y, z);
+  }
+
+  // 3. Resting on top of the cabinet roof
+  if (device.surface === 'rack-roof') {
+    const devH =
+      template.formFactor === 'shelf'
+        ? (template.heightMm ?? 30) / 1000
+        : template.uHeight * U_HEIGHT;
+    const y = getRackTotalHeight(rack.units) + devH / 2 + 0.008;
+    const x = device.shelfOffsetX ?? 0;
+    const z = getRackDepthMeters(rack.depthMm) / 2 - 0.14 - (device.shelfOffsetZ ?? 0.04) - depthM / 2;
+    return new THREE.Vector3(x, y, z);
+  }
+
+  // 4. Stacked on top of another host rackmount device (small gear on top of large server/UPS)
+  if (device.surface === 'on-device' && device.parentDeviceId && allDevices) {
+    const hostDev = allDevices.find((d) => d.instanceId === device.parentDeviceId);
+    const hostTpl = hostDev ? resolveDeviceTemplate(hostDev) : null;
+    if (hostDev && hostTpl && hostDev.instanceId !== device.instanceId) {
+      const hostCenter = getDeviceWorldCenter(hostDev, hostTpl, rack, allDevices);
+      const hostH =
+        hostTpl.formFactor === 'shelf' || hostTpl.formFactor === 'tower'
+          ? (hostTpl.heightMm ?? 30) / 1000
+          : hostTpl.uHeight * U_HEIGHT;
+      const devH =
+        template.formFactor === 'shelf'
+          ? (template.heightMm ?? 30) / 1000
+          : template.uHeight * U_HEIGHT;
+      const y = hostCenter.y + hostH / 2 + devH / 2 + 0.002;
+      const x = hostCenter.x + (device.shelfOffsetX ?? 0);
+      const hostFrontZ = hostCenter.z + hostTpl.depthMm / 2000;
+      const z = hostFrontZ - (device.shelfOffsetZ ?? 0.02) - depthM / 2;
+      return new THREE.Vector3(x, y, z);
+    }
+  }
+
+  // 5. Mounted onto a 1U cantilever shelf
   if (device.shelfId) {
     const parentShelf = allDevices?.find((d) => d.instanceId === device.shelfId);
     const shelfUnit = parentShelf ? parentShelf.startUnit : device.startUnit;
@@ -97,6 +162,7 @@ export function getDeviceWorldCenter(
     return new THREE.Vector3(x, y, z);
   }
 
+  // 6. Standard 19" rail-mounted equipment
   const y = getUnitCenterY(device.startUnit, template.uHeight);
   if (device.mountSide === 'front') {
     const z = getFrontRailZ(rack.depthMm) - depthM / 2;
@@ -155,9 +221,9 @@ interface DeviceObstacleBox {
 function getDeviceObstacles(devices: PlacedDevice[], rack: RackConfig): DeviceObstacleBox[] {
   const boxes: DeviceObstacleBox[] = [];
   for (const dev of devices) {
-    if (dev.shelfId) continue; // Shelf-mounted desktop devices sit inside the shelf's own footprint
+    if (dev.shelfId || (dev.surface && dev.surface !== 'rack')) continue;
     const tpl = resolveDeviceTemplate(dev);
-    if (!tpl) continue;
+    if (!tpl || tpl.formFactor === 'tower') continue;
     const c = getDeviceWorldCenter(dev, tpl, rack, devices);
     const halfH = (tpl.uHeight * U_HEIGHT) / 2;
     const halfD = tpl.depthMm / 2000;
@@ -569,10 +635,42 @@ export function buildCableCurve(
       : slotsOrIndex;
 
   const depth = getRackDepthMeters(rack.depthMm);
+  const rackW = getRackWidthMeters(rack.widthMm);
+  const totalH = getRackTotalHeight(rack.units);
   const minSafeZ = -(depth / 2 - 0.02);
   const maxSafeZ = depth / 2 - 0.02;
   const frontRailZ = getFrontRailZ(rack.depthMm);
   const rearRailZ = getRearRailZ(rack.depthMm);
+
+  // CASE 0: External floor-side Tower UPS or roof-mounted device -> clean external rear drop without cabinet clamp
+  const isExternalA =
+    Math.abs(from.position.x) > rackW / 2 + 0.02 || from.position.y > totalH + 0.01;
+  const isExternalB =
+    Math.abs(to.position.x) > rackW / 2 + 0.02 || to.position.y > totalH + 0.01;
+  if (isExternalA || isExternalB) {
+    const p0 = from.position.clone();
+    const pEnd = to.position.clone();
+    const p1 = p0.clone().addScaledVector(from.normal, 0.04);
+    const pPre = pEnd.clone().addScaledVector(to.normal, 0.04);
+    const rearRouteZ = -(depth / 2 + 0.07 + (slots.loomSlot % 5) * 0.012);
+    const midY =
+      from.position.y > totalH || to.position.y > totalH
+        ? totalH + 0.03
+        : Math.min(p1.y, pPre.y, 0.14 + (slots.loomSlot % 4) * 0.014);
+    return buildRoundedPolylineCurve(
+      [
+        p0,
+        p1,
+        new THREE.Vector3(p1.x, p1.y, rearRouteZ),
+        new THREE.Vector3(p1.x, midY, rearRouteZ),
+        new THREE.Vector3(pPre.x, midY, rearRouteZ),
+        new THREE.Vector3(pPre.x, pPre.y, rearRouteZ),
+        pPre,
+        pEnd,
+      ],
+      0.03
+    );
+  }
 
   const obstacles = getDeviceObstacles(devices, rack);
   const resolvedSide = resolveCableSide(cable, rack, from.position.x, to.position.x);
@@ -874,7 +972,7 @@ export function computeRackStats(
     totalPowerW += tpl.powerW;
     totalWeightKg += tpl.weightKg;
 
-    if (dev.shelfId) {
+    if (dev.shelfId || (dev.surface && dev.surface !== 'rack') || tpl.formFactor === 'tower') {
       shelfDeviceCount += 1;
       continue;
     }

@@ -40,6 +40,7 @@ export const InspectorPanel: React.FC = () => {
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const moveDevice = useRackStore((s) => s.moveDevice);
   const moveDeviceOnShelf = useRackStore((s) => s.moveDeviceOnShelf);
+  const setDeviceSurface = useRackStore((s) => s.setDeviceSurface);
   const updateServerConfig = useRackStore((s) => s.updateServerConfig);
   const setServerDrive = useRackStore((s) => s.setServerDrive);
   const setAllServerDrives = useRackStore((s) => s.setAllServerDrives);
@@ -56,12 +57,36 @@ export const InspectorPanel: React.FC = () => {
   const selectedCable = cables.find((c) => c.id === selectedCableId) ?? null;
 
   if (selectedDevice && selectedTemplate) {
-    const isOnShelf = Boolean(selectedDevice.shelfId);
-    const overDepth = !isOnShelf && isDeviceOverDepth(selectedTemplate, rack);
+    const isTower =
+      selectedTemplate.formFactor === 'tower' || selectedDevice.surface === 'floor-side';
+    const isFreeSurface =
+      !isTower &&
+      (Boolean(selectedDevice.shelfId) ||
+        selectedTemplate.formFactor === 'shelf' ||
+        (selectedDevice.surface !== undefined && selectedDevice.surface !== 'rack'));
+    const currentSurface = isTower
+      ? 'floor-side'
+      : selectedDevice.surface ?? (selectedDevice.shelfId ? 'shelf' : 'rack');
+    const overDepth =
+      !isFreeSurface && !isTower && isDeviceOverDepth(selectedTemplate, rack);
     const shelves = devices.filter(
       (d) => resolveDeviceTemplate(d)?.visualStyle === 'shelf'
     );
-    const parentShelf = isOnShelf
+    const stackableHosts = devices.filter((d) => {
+      if (d.instanceId === selectedDevice.instanceId) return false;
+      const t = resolveDeviceTemplate(d);
+      if (!t) return false;
+      return (
+        !d.shelfId &&
+        (!d.surface || d.surface === 'rack') &&
+        t.formFactor !== 'tower' &&
+        t.visualStyle !== 'blank' &&
+        t.visualStyle !== 'organizer' &&
+        t.visualStyle !== 'shelf' &&
+        t.depthMm >= 180
+      );
+    });
+    const parentShelf = selectedDevice.shelfId
       ? devices.find((d) => d.instanceId === selectedDevice.shelfId) ?? null
       : null;
     const connectedPorts = new Set<string>();
@@ -85,7 +110,17 @@ export const InspectorPanel: React.FC = () => {
         <div className="inspector-header">
           <h2>Инспектор устройства</h2>
           <span className="mono-badge">
-            {isOnShelf ? `Полка ${parentShelf?.startUnit ?? selectedDevice.startUnit}U` : `${selectedDevice.startUnit}U`}
+            {isTower
+              ? 'На полу'
+              : currentSurface === 'rack-roof'
+                ? 'На крыше'
+                : currentSurface === 'rack-bottom'
+                  ? 'На дне'
+                  : currentSurface === 'on-device'
+                    ? 'На устр.'
+                    : selectedDevice.shelfId
+                      ? `Полка ${parentShelf?.startUnit ?? selectedDevice.startUnit}U`
+                      : `${selectedDevice.startUnit}U`}
           </span>
         </div>
 
@@ -149,11 +184,148 @@ export const InspectorPanel: React.FC = () => {
             />
           </div>
 
-          {isOnShelf ? (
-            <>
+          {isTower ? (
+            <div className="passport-box">
+              <div className="passport-box-title">Напольный башенный ИБП (рядом со шкафом)</div>
+              <div className="field">
+                <label>Сторона установки</label>
+                <div className="segmented full">
+                  <button
+                    type="button"
+                    className={`seg-btn ${(selectedDevice.shelfOffsetX ?? 1) < 0 ? 'active' : ''}`}
+                    onClick={() =>
+                      setDeviceSurface(selectedDevice.instanceId, 'floor-side', {
+                        offsetX: -1,
+                        offsetZ: selectedDevice.shelfOffsetZ ?? 0.06,
+                      })
+                    }
+                  >
+                    Слева от шкафа
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${(selectedDevice.shelfOffsetX ?? 1) >= 0 ? 'active' : ''}`}
+                    onClick={() =>
+                      setDeviceSurface(selectedDevice.instanceId, 'floor-side', {
+                        offsetX: 1,
+                        offsetZ: selectedDevice.shelfOffsetZ ?? 0.06,
+                      })
+                    }
+                  >
+                    Справа от шкафа
+                  </button>
+                </div>
+              </div>
               <div className="field">
                 <div className="field-row">
-                  <label>Позиция на полке X (влево / вправо)</label>
+                  <label>Сдвиг по глубине Z</label>
+                  <span className="mono-value">
+                    {Math.round((selectedDevice.shelfOffsetZ ?? 0.06) * 1000)} мм
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-0.15}
+                  max={0.35}
+                  step={0.01}
+                  value={selectedDevice.shelfOffsetZ ?? 0.06}
+                  onChange={(e) =>
+                    setDeviceSurface(selectedDevice.instanceId, 'floor-side', {
+                      offsetX: selectedDevice.shelfOffsetX ?? 1,
+                      offsetZ: Number(e.target.value),
+                    })
+                  }
+                />
+              </div>
+            </div>
+          ) : isFreeSurface ? (
+            <>
+              <div className="passport-box">
+                <div className="passport-box-title">Место размещения (3D-поверхность)</div>
+                <div className="segmented full">
+                  {shelves.length > 0 && (
+                    <button
+                      type="button"
+                      className={`seg-btn ${currentSurface === 'shelf' ? 'active' : ''}`}
+                      onClick={() =>
+                        setDeviceSurface(selectedDevice.instanceId, 'shelf', {
+                          shelfId: selectedDevice.shelfId ?? shelves[0].instanceId,
+                        })
+                      }
+                    >
+                      Полка
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`seg-btn ${currentSurface === 'rack-bottom' ? 'active' : ''}`}
+                    onClick={() =>
+                      setDeviceSurface(selectedDevice.instanceId, 'rack-bottom', {
+                        offsetX: selectedDevice.shelfOffsetX ?? 0,
+                        offsetZ: 0.04,
+                      })
+                    }
+                  >
+                    Дно
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${currentSurface === 'rack-roof' ? 'active' : ''}`}
+                    onClick={() =>
+                      setDeviceSurface(selectedDevice.instanceId, 'rack-roof', {
+                        offsetX: selectedDevice.shelfOffsetX ?? 0,
+                        offsetZ: 0.04,
+                      })
+                    }
+                  >
+                    Крыша
+                  </button>
+                  {stackableHosts.length > 0 && (
+                    <button
+                      type="button"
+                      className={`seg-btn ${currentSurface === 'on-device' ? 'active' : ''}`}
+                      onClick={() =>
+                        setDeviceSurface(selectedDevice.instanceId, 'on-device', {
+                          parentDeviceId:
+                            selectedDevice.parentDeviceId ?? stackableHosts[0].instanceId,
+                          offsetX: selectedDevice.shelfOffsetX ?? 0,
+                          offsetZ: 0.02,
+                        })
+                      }
+                    >
+                      На устр.
+                    </button>
+                  )}
+                </div>
+
+                {currentSurface === 'on-device' && stackableHosts.length > 0 && (
+                  <div className="field">
+                    <label htmlFor="host-dev-select">Поставить сверху на устройство</label>
+                    <select
+                      id="host-dev-select"
+                      className="text-input"
+                      value={selectedDevice.parentDeviceId ?? stackableHosts[0].instanceId}
+                      onChange={(e) =>
+                        setDeviceSurface(selectedDevice.instanceId, 'on-device', {
+                          parentDeviceId: e.target.value,
+                          offsetX: selectedDevice.shelfOffsetX ?? 0,
+                          offsetZ: selectedDevice.shelfOffsetZ ?? 0.02,
+                        })
+                      }
+                    >
+                      {stackableHosts.map((h) => (
+                        <option key={h.instanceId} value={h.instanceId}>
+                          {h.startUnit}U — {h.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="field">
+                <div className="field-row">
+                  <label>Позиция X (влево / вправо)</label>
                   <span className="mono-value">
                     {Math.round((selectedDevice.shelfOffsetX ?? 0) * 1000)} мм
                   </span>
@@ -162,13 +334,18 @@ export const InspectorPanel: React.FC = () => {
                   <button
                     type="button"
                     className="secondary-btn"
-                    onClick={() =>
-                      moveDeviceOnShelf(
-                        selectedDevice.instanceId,
-                        (selectedDevice.shelfOffsetX ?? 0) - 0.02,
-                        selectedDevice.shelfOffsetZ
-                      )
-                    }
+                    onClick={() => {
+                      const nx = Math.max(-0.2, (selectedDevice.shelfOffsetX ?? 0) - 0.02);
+                      if (currentSurface === 'shelf') {
+                        moveDeviceOnShelf(selectedDevice.instanceId, nx, selectedDevice.shelfOffsetZ);
+                      } else {
+                        setDeviceSurface(selectedDevice.instanceId, currentSurface, {
+                          parentDeviceId: selectedDevice.parentDeviceId,
+                          offsetX: nx,
+                          offsetZ: selectedDevice.shelfOffsetZ ?? 0.03,
+                        });
+                      }
+                    }}
                   >
                     <ArrowLeft size={14} />
                     Влево
@@ -176,13 +353,18 @@ export const InspectorPanel: React.FC = () => {
                   <button
                     type="button"
                     className="secondary-btn"
-                    onClick={() =>
-                      moveDeviceOnShelf(
-                        selectedDevice.instanceId,
-                        (selectedDevice.shelfOffsetX ?? 0) + 0.02,
-                        selectedDevice.shelfOffsetZ
-                      )
-                    }
+                    onClick={() => {
+                      const nx = Math.min(0.2, (selectedDevice.shelfOffsetX ?? 0) + 0.02);
+                      if (currentSurface === 'shelf') {
+                        moveDeviceOnShelf(selectedDevice.instanceId, nx, selectedDevice.shelfOffsetZ);
+                      } else {
+                        setDeviceSurface(selectedDevice.instanceId, currentSurface, {
+                          parentDeviceId: selectedDevice.parentDeviceId,
+                          offsetX: nx,
+                          offsetZ: selectedDevice.shelfOffsetZ ?? 0.03,
+                        });
+                      }
+                    }}
                   >
                     Вправо
                     <ArrowRight size={14} />
@@ -190,23 +372,28 @@ export const InspectorPanel: React.FC = () => {
                 </div>
                 <input
                   type="range"
-                  min={-0.16}
-                  max={0.16}
+                  min={-0.18}
+                  max={0.18}
                   step={0.005}
                   value={selectedDevice.shelfOffsetX ?? 0}
-                  onChange={(e) =>
-                    moveDeviceOnShelf(
-                      selectedDevice.instanceId,
-                      Number(e.target.value),
-                      selectedDevice.shelfOffsetZ
-                    )
-                  }
+                  onChange={(e) => {
+                    const nx = Number(e.target.value);
+                    if (currentSurface === 'shelf') {
+                      moveDeviceOnShelf(selectedDevice.instanceId, nx, selectedDevice.shelfOffsetZ);
+                    } else {
+                      setDeviceSurface(selectedDevice.instanceId, currentSurface, {
+                        parentDeviceId: selectedDevice.parentDeviceId,
+                        offsetX: nx,
+                        offsetZ: selectedDevice.shelfOffsetZ ?? 0.03,
+                      });
+                    }
+                  }}
                 />
               </div>
 
               <div className="field">
                 <div className="field-row">
-                  <label>Глубина на полке Z (ближе / глубже)</label>
+                  <label>Глубина Z (ближе / глубже)</label>
                   <span className="mono-value">
                     {Math.round((selectedDevice.shelfOffsetZ ?? 0.012) * 1000)} мм
                   </span>
@@ -214,28 +401,39 @@ export const InspectorPanel: React.FC = () => {
                 <input
                   type="range"
                   min={0.006}
-                  max={Math.max(0.02, 0.338 - selectedTemplate.depthMm / 1000)}
+                  max={Math.max(0.04, 0.35 - selectedTemplate.depthMm / 1000)}
                   step={0.005}
                   value={selectedDevice.shelfOffsetZ ?? 0.012}
-                  onChange={(e) =>
-                    moveDeviceOnShelf(
-                      selectedDevice.instanceId,
-                      selectedDevice.shelfOffsetX ?? 0,
-                      Number(e.target.value)
-                    )
-                  }
+                  onChange={(e) => {
+                    const nz = Number(e.target.value);
+                    if (currentSurface === 'shelf') {
+                      moveDeviceOnShelf(
+                        selectedDevice.instanceId,
+                        selectedDevice.shelfOffsetX ?? 0,
+                        nz
+                      );
+                    } else {
+                      setDeviceSurface(selectedDevice.instanceId, currentSurface, {
+                        parentDeviceId: selectedDevice.parentDeviceId,
+                        offsetX: selectedDevice.shelfOffsetX ?? 0,
+                        offsetZ: nz,
+                      });
+                    }
+                  }}
                 />
               </div>
 
-              <button
-                type="button"
-                className="secondary-btn full"
-                onClick={() => startMovingDevice(selectedDevice.instanceId)}
-              >
-                Переместить мышью по полке (2×клик)
-              </button>
+              {currentSurface === 'shelf' && (
+                <button
+                  type="button"
+                  className="secondary-btn full"
+                  onClick={() => startMovingDevice(selectedDevice.instanceId)}
+                >
+                  Переместить мышью по полке (2×клик)
+                </button>
+              )}
 
-              {shelves.length > 1 && (
+              {currentSurface === 'shelf' && shelves.length > 1 && (
                 <div className="field">
                   <label htmlFor="shelf-select">Переложить на другую полку</label>
                   <select
@@ -456,9 +654,11 @@ export const InspectorPanel: React.FC = () => {
 
           <div className="spec-grid">
             <div className="spec-cell">
-              <span>{isOnShelf ? 'Ширина' : 'Высота'}</span>
+              <span>{isFreeSurface || isTower ? 'Ширина × Выс.' : 'Высота'}</span>
               <strong>
-                {isOnShelf ? `${selectedTemplate.widthMm ?? 120} мм` : `${selectedTemplate.uHeight}U`}
+                {isFreeSurface || isTower
+                  ? `${selectedTemplate.widthMm ?? 120}×${selectedTemplate.heightMm ?? 30} мм`
+                  : `${selectedTemplate.uHeight}U`}
               </strong>
             </div>
             <div className="spec-cell">
@@ -735,12 +935,23 @@ export const InspectorPanel: React.FC = () => {
               const tpl = resolveDeviceTemplate(dev);
               if (!tpl) return null;
               const endU = dev.startUnit + tpl.uHeight - 1;
-              const uLabel = dev.shelfId
-                ? `П:${dev.startUnit}U`
-                : tpl.uHeight > 1
-                  ? `${dev.startUnit}-${endU}U`
-                  : `${dev.startUnit}U`;
-              const overDepth = !dev.shelfId && isDeviceOverDepth(tpl, rack);
+              const isExternal =
+                tpl.formFactor === 'tower' || (dev.surface && dev.surface !== 'rack');
+              const uLabel =
+                tpl.formFactor === 'tower' || dev.surface === 'floor-side'
+                  ? 'Пол'
+                  : dev.surface === 'rack-roof'
+                    ? 'Крыша'
+                    : dev.surface === 'rack-bottom'
+                      ? 'Дно'
+                      : dev.surface === 'on-device'
+                        ? 'Сверх'
+                        : dev.shelfId
+                          ? `П:${dev.startUnit}U`
+                          : tpl.uHeight > 1
+                            ? `${dev.startUnit}-${endU}U`
+                            : `${dev.startUnit}U`;
+              const overDepth = !dev.shelfId && !isExternal && isDeviceOverDepth(tpl, rack);
 
               return (
                 <button
@@ -753,9 +964,17 @@ export const InspectorPanel: React.FC = () => {
                   <div className="elevation-info">
                     <span className="elevation-label">{dev.label}</span>
                     <span className="elevation-sub">
-                      {dev.shelfId
-                        ? `На полке / ${tpl.widthMm ?? 120}×${tpl.depthMm} мм`
-                        : `${dev.mountSide === 'rear' ? 'Тыл' : 'Фронт'} / ${tpl.depthMm} мм`}
+                      {tpl.formFactor === 'tower' || dev.surface === 'floor-side'
+                        ? `На полу рядом / ${tpl.widthMm ?? 200}×${tpl.depthMm} мм`
+                        : dev.surface === 'rack-roof'
+                          ? `На крыше шкафа / ${tpl.depthMm} мм`
+                          : dev.surface === 'rack-bottom'
+                            ? `На дне шкафа / ${tpl.depthMm} мм`
+                            : dev.surface === 'on-device'
+                              ? `Сверху на устр. / ${tpl.depthMm} мм`
+                              : dev.shelfId
+                                ? `На полке / ${tpl.widthMm ?? 120}×${tpl.depthMm} мм`
+                                : `${dev.mountSide === 'rear' ? 'Тыл' : 'Фронт'} / ${tpl.depthMm} мм`}
                     </span>
                   </div>
                 </button>

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   BatteryCharging,
@@ -43,7 +44,7 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
     setToast('Проблемное устройство выделено в стойке');
   };
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
         className="modal-card audit-modal-card"
@@ -336,6 +337,7 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

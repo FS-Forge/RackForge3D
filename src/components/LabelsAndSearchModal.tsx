@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Cable,
   FileImage,
@@ -208,7 +209,7 @@ ${xml}
 
   const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
         className="modal-card audit-modal-card"
@@ -503,6 +504,7 @@ ${xml}
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
