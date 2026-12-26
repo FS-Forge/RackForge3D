@@ -34,6 +34,14 @@ jobs:
       - name: Extract human-readable release notes from CHANGELOG.md
         run: node build/extract-release-notes.mjs
 
+      - name: Create versionless latest-download aliases
+        shell: pwsh
+        run: |
+          $portable = Get-ChildItem release\RackForge3D-*-Portable.exe | Select-Object -First 1
+          $setup = Get-ChildItem release\RackForge3D-*-Setup.exe | Select-Object -First 1
+          if ($portable) { Copy-Item $portable.FullName release\RackForge3D-Portable.exe -Force }
+          if ($setup) { Copy-Item $setup.FullName release\RackForge3D-Setup.exe -Force }
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -44,3 +52,5 @@ jobs:
             release/RackForge3D-app-dist.zip
             release/RackForge3D-*-Portable.exe
             release/RackForge3D-*-Setup.exe
+            release/RackForge3D-Portable.exe
+            release/RackForge3D-Setup.exe
