@@ -53,7 +53,25 @@ export const InstancedPorts: React.FC<InstancedPortsProps> = React.memo(
   ({ device, template, connectedPortIds, pendingPortId, isXray, isPortCompatible }) => {
     const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
     const clickPort = useRackStore((s) => s.clickPort);
+    const batchPorts = useRackStore((s) => s.batchPorts);
+    const batchTargetPorts = useRackStore((s) => s.batchTargetPorts);
     const { invalidate } = useThree();
+
+    const batchSrcIds = useMemo(() => {
+      const s = new Set<string>();
+      for (const b of batchPorts) {
+        if (b.deviceId === device.instanceId) s.add(b.portId);
+      }
+      return s;
+    }, [batchPorts, device.instanceId]);
+
+    const batchDstIds = useMemo(() => {
+      const s = new Set<string>();
+      for (const b of batchTargetPorts) {
+        if (b.deviceId === device.instanceId) s.add(b.portId);
+      }
+      return s;
+    }, [batchTargetPorts, device.instanceId]);
 
     const ports = template.ports;
     const count = ports.length;
@@ -115,7 +133,9 @@ export const InstancedPorts: React.FC<InstancedPortsProps> = React.memo(
         hMesh.setMatrixAt(i, _obj.matrix);
 
         let hex = '#d2dbe6';
-        if (isPending) hex = '#f59e0b';
+        if (batchDstIds.has(port.id)) hex = '#10b981';
+        else if (batchSrcIds.has(port.id)) hex = '#38bdf8';
+        else if (isPending) hex = '#f59e0b';
         else if (isHovered) hex = '#38bdf8';
         else if (isXray) {
           if (isPowerPort) hex = compatible ? '#f59e0b' : '#475569';
@@ -247,6 +267,8 @@ export const InstancedPorts: React.FC<InstancedPortsProps> = React.memo(
       isXray,
       connectedPortIds,
       pendingPortId,
+      batchSrcIds,
+      batchDstIds,
       hoveredIdx,
       isPortCompatible,
       accentCount,
@@ -271,7 +293,10 @@ export const InstancedPorts: React.FC<InstancedPortsProps> = React.memo(
     const handleClick = (e: ThreeEvent<MouseEvent>) => {
       e.stopPropagation();
       if (typeof e.instanceId === 'number' && ports[e.instanceId]) {
-        clickPort(device.instanceId, ports[e.instanceId].id);
+        clickPort(device.instanceId, ports[e.instanceId].id, {
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey || e.metaKey,
+        });
       }
     };
 

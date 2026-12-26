@@ -868,6 +868,33 @@ export const InspectorPanel: React.FC = () => {
             </div>
           </div>
 
+          {((fromDev?.surface && fromDev.surface !== 'rack') ||
+            fromTpl?.formFactor === 'tower' ||
+            (toDev?.surface && toDev.surface !== 'rack') ||
+            toTpl?.formFactor === 'tower') && (
+            <div className="field">
+              <label>Кабельный ввод в шкаф</label>
+              <div className="segmented full">
+                {(
+                  [
+                    ['auto', 'Авто'],
+                    ['bottom', 'Снизу (дно)'],
+                    ['top', 'Сверху (крыша)'],
+                  ] as const
+                ).map(([entryId, label]) => (
+                  <button
+                    key={entryId}
+                    type="button"
+                    className={`seg-btn ${(selectedCable.entry ?? 'auto') === entryId ? 'active' : ''}`}
+                    onClick={() => updateCable(selectedCable.id, { entry: entryId })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="field">
             <label>Цвет кабеля</label>
             <div className="color-swatches">

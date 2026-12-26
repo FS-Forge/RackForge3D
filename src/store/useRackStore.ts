@@ -98,6 +98,8 @@ interface RackStoreState {
   placingTemplateId: string | null;
   movingDeviceId: string | null;
   pendingPort: PendingPort | null;
+  batchPorts: PendingPort[];
+  batchTargetPorts: PendingPort[];
   hoveredUnit: number | null;
   cameraPreset: CameraPreset;
   cameraTrigger: number;
@@ -190,6 +192,11 @@ interface RackStoreState {
     newStartUnit: number,
     newMountSide?: 'front' | 'rear'
   ) => boolean;
+  duplicateDeviceToUnit: (
+    sourceInstanceId: string,
+    newStartUnit: number,
+    newMountSide?: 'front' | 'rear'
+  ) => boolean;
   moveDeviceOnShelf: (
     instanceId: string,
     newOffsetX: number,
@@ -219,7 +226,12 @@ interface RackStoreState {
   selectDevice: (instanceId: string | null) => void;
 
   setCableSettings: (patch: { type?: CableType; color?: string; sag?: number }) => void;
-  clickPort: (deviceId: string, portId: string) => void;
+  clickPort: (
+    deviceId: string,
+    portId: string,
+    modifiers?: { shiftKey?: boolean; ctrlKey?: boolean }
+  ) => void;
+  commitBatchPorts: () => number;
   addCablesBatch: (
     pairs: {
       fromDeviceId: string;
@@ -236,7 +248,10 @@ interface RackStoreState {
   updateCable: (
     cableId: string,
     patch: Partial<
-      Pick<CableConnection, 'label' | 'color' | 'sag' | 'route' | 'vlan' | 'ipAddress' | 'endpoint'>
+      Pick<
+        CableConnection,
+        'label' | 'color' | 'sag' | 'route' | 'entry' | 'vlan' | 'ipAddress' | 'endpoint'
+      >
     >
   ) => void;
   removeCable: (cableId: string) => void;
@@ -855,6 +870,8 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
   placingTemplateId: null,
   movingDeviceId: null,
   pendingPort: null,
+  batchPorts: [],
+  batchTargetPorts: [],
   hoveredUnit: null,
   cameraPreset: 'iso',
   cameraTrigger: 0,
@@ -1429,7 +1446,11 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     set((state) => {
       const nextUnits =
         patch.units !== undefined ? Math.max(6, Math.min(47, Math.round(patch.units))) : state.rack.units;
-      const nextRack: RackConfig = { ...state.rack, ...patch, units: nextUnits };
+      const mergedRack: RackConfig = { ...state.rack, ...patch, units: nextUnits };
+      const nextRack: RackConfig =
+        mergedRack.structure === 'wall-cabinet' && mergedRack.rearDoorType === 'mesh'
+          ? { ...mergedRack, rearDoorType: 'solid' }
+          : mergedRack;
 
       // If rack height shrank below some installed devices, keep devices clamped only if valid or remove overflow
       const validDevices = state.devices.filter((dev) => {
@@ -1761,6 +1782,80 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     return true;
   },
 
+  duplicateDeviceToUnit: (sourceInstanceId, newStartUnit, newMountSide) => {
+    const state = get();
+    const source = state.devices.find((d) => d.instanceId === sourceInstanceId);
+    if (!source || source.shelfId) return false;
+    const tpl = resolveDeviceTemplate(source);
+    if (!tpl) return false;
+    const targetMountSide = newMountSide ?? source.mountSide;
+
+    if (
+      !canPlaceDevice(
+        state.devices,
+        state.rack.units,
+        newStartUnit,
+        tpl.uHeight,
+        targetMountSide,
+        tpl.depthMm,
+        state.rack.depthMm
+      )
+    ) {
+      set({ statusToast: `Невозможно скопировать в ${newStartUnit}U — слот занят` });
+      return false;
+    }
+
+    // Smart auto-increment label: "SW-01" -> "SW-02", "Patch #1" -> "Patch #2", else "<name> (2)"
+    const existingLabels = new Set(state.devices.map((d) => d.label));
+    const numMatch = source.label.match(/^(.*?)(\d+)([^0-9]*)$/);
+    let nextLabel = `${source.label} (копия)`;
+    if (numMatch) {
+      const [, prefix, digits, suffix] = numMatch;
+      const padLen = digits.length;
+      let n = parseInt(digits, 10) + 1;
+      while (n < 999) {
+        const candidate = `${prefix}${String(n).padStart(padLen, '0')}${suffix}`;
+        if (!existingLabels.has(candidate)) {
+          nextLabel = candidate;
+          break;
+        }
+        n++;
+      }
+    } else {
+      let idx = 2;
+      while (existingLabels.has(`${source.label} #${idx}`)) idx++;
+      nextLabel = `${source.label} #${idx}`;
+    }
+
+    const copyDevice: PlacedDevice = {
+      ...source,
+      instanceId: makeId('dev'),
+      label: nextLabel,
+      startUnit: newStartUnit,
+      mountSide: targetMountSide,
+      mgmtIp: undefined,
+      ...(source.serverConfig
+        ? {
+            serverConfig: {
+              ...source.serverConfig,
+              drivesGb: [...source.serverConfig.drivesGb],
+            },
+          }
+        : {}),
+    };
+
+    set({
+      ...pushHistory(state),
+      devices: [...state.devices, copyDevice],
+      selectedDeviceId: copyDevice.instanceId,
+      selectedCableId: null,
+      movingDeviceId: null,
+      hoveredUnit: null,
+      statusToast: `Скопировано: ${copyDevice.label} → ${newStartUnit}U`,
+    });
+    return true;
+  },
+
   moveDeviceOnShelf: (instanceId, newOffsetX, newOffsetZ, newShelfId) => {
     const state = get();
     const target = state.devices.find((d) => d.instanceId === instanceId);
@@ -2018,12 +2113,19 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       activeCableSag: patch.sag ?? state.activeCableSag,
     })),
 
-  clickPort: (deviceId, portId) => {
+  clickPort: (deviceId, portId, modifiers) => {
     const state = get();
     const dev = state.devices.find((d) => d.instanceId === deviceId);
     const tpl = dev ? resolveDeviceTemplate(dev) : null;
     const port = tpl?.ports.find((p) => p.id === portId);
     if (!dev || !tpl || !port) return;
+
+    const isPortOccupied = (dId: string, pId: string) =>
+      state.cables.some(
+        (c) =>
+          (c.fromDeviceId === dId && c.fromPortId === pId) ||
+          (c.toDeviceId === dId && c.toPortId === pId)
+      );
 
     // Enforce physical 1-to-1 port occupancy: one cable per port (RJ45, SFP, LC, C13/C14, Console)
     const occupiedCable = state.cables.find(
@@ -2052,34 +2154,250 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       return;
     }
 
-    // Auto-switch into cable mode if user clicked a port directly
-    if (!state.pendingPort) {
+    const resolveAutoCableStyle = (pKind: typeof port.kind) => {
       let autoType: CableType = state.activeCableType;
       let autoColor = state.activeCableColor;
-      if (port.kind === 'power-c13' || port.kind === 'power-c14') {
+      if (pKind === 'power-c13' || pKind === 'power-c14') {
         autoType = 'power';
         if (state.activeCableType !== 'power') autoColor = '#1e293b';
-      } else if (port.kind === 'sfp' || port.kind === 'fiber-lc') {
+      } else if (pKind === 'sfp' || pKind === 'fiber-lc') {
         autoType = 'fiber';
         if (state.activeCableType !== 'fiber') autoColor = '#facc15';
       } else if (state.activeCableType === 'power') {
         autoType = 'utp';
         autoColor = '#38bdf8';
       }
+      return { autoType, autoColor };
+    };
 
+    const isShift = Boolean(modifiers?.shiftKey);
+    const isCtrl = Boolean(modifiers?.ctrlKey);
+
+    // === FAST VISUAL BATCH PATCHING: Shift+Click (range) & Ctrl+Click (cherry-pick) ===
+    if (isShift || isCtrl) {
+      const srcDeviceId = state.batchPorts[0]?.deviceId ?? state.pendingPort?.deviceId ?? null;
+      const srcDev = srcDeviceId ? state.devices.find((d) => d.instanceId === srcDeviceId) : null;
+      const srcTpl = srcDev ? resolveDeviceTemplate(srcDev) : null;
+      const firstSrcPort =
+        srcTpl && (state.batchPorts[0] || state.pendingPort)
+          ? srcTpl.ports.find(
+              (p) => p.id === (state.batchPorts[0]?.portId ?? state.pendingPort?.portId)
+            )
+          : null;
+
+      // 1) Shift+Click on SAME device: select continuous range of free compatible ports [anchor .. port]
+      if (isShift && srcDeviceId === deviceId && firstSrcPort) {
+        const anchorId =
+          state.batchPorts[state.batchPorts.length - 1]?.portId ?? state.pendingPort?.portId;
+        const idxA = tpl.ports.findIndex((p) => p.id === anchorId);
+        const idxB = tpl.ports.findIndex((p) => p.id === portId);
+        if (idxA >= 0 && idxB >= 0) {
+          const step = idxA <= idxB ? 1 : -1;
+          const existingKeys = new Set(state.batchPorts.map((b) => `${b.deviceId}:${b.portId}`));
+          const nextBatch: PendingPort[] =
+            state.batchPorts.length > 0
+              ? [...state.batchPorts]
+              : [{ deviceId, portId: anchorId! }];
+          if (state.batchPorts.length === 0 && anchorId) {
+            existingKeys.add(`${deviceId}:${anchorId}`);
+          }
+          for (let i = idxA; step > 0 ? i <= idxB : i >= idxB; i += step) {
+            const cand = tpl.ports[i];
+            if (!cand || cand.kind !== firstSrcPort.kind) continue;
+            if (isPortOccupied(deviceId, cand.id)) continue;
+            const k = `${deviceId}:${cand.id}`;
+            if (!existingKeys.has(k)) {
+              existingKeys.add(k);
+              nextBatch.push({ deviceId, portId: cand.id });
+            }
+          }
+          const { autoType, autoColor } = resolveAutoCableStyle(firstSrcPort.kind);
+          set({
+            mode: state.mode === '2d' ? '2d' : 'cable',
+            pendingPort: { deviceId, portId },
+            batchPorts: nextBatch,
+            batchTargetPorts: [],
+            activeCableType: autoType,
+            activeCableColor: autoColor,
+            statusToast: `Выбрано портов: ${nextBatch.length} (${dev.label}) — кликните стартовый порт на 2-м устройстве (или Ctrl+клик для выбора конкретных портов)`,
+          });
+          return;
+        }
+      }
+
+      // 2) Ctrl+Click on SECOND device when source batch exists: pick explicit target ports 1-to-1
+      if (isCtrl && state.batchPorts.length > 0 && srcDeviceId && srcDeviceId !== deviceId && firstSrcPort) {
+        const compat = checkPortCompatibility(firstSrcPort.kind, port.kind);
+        if (!compat.ok) {
+          set({ statusToast: compat.reason ?? 'Несовместимый тип порта для группы' });
+          return;
+        }
+        const prevTargets =
+          state.batchTargetPorts.length > 0 && state.batchTargetPorts[0].deviceId === deviceId
+            ? state.batchTargetPorts
+            : [];
+        const existsIdx = prevTargets.findIndex((t) => t.portId === portId);
+        const nextTargets =
+          existsIdx >= 0
+            ? prevTargets.filter((_, i) => i !== existsIdx)
+            : [...prevTargets, { deviceId, portId }];
+
+        set({ batchTargetPorts: nextTargets });
+        if (nextTargets.length >= state.batchPorts.length) {
+          get().commitBatchPorts();
+        } else {
+          set({
+            statusToast: `Целевые порты (${dev.label}): ${nextTargets.length} из ${state.batchPorts.length} — выберите ещё с Ctrl или нажмите Enter`,
+          });
+        }
+        return;
+      }
+
+      // 3) Ctrl+Click on SAME device (or starting a fresh batch selection)
+      if (isCtrl || isShift) {
+        if (state.batchPorts.length > 0 && srcDeviceId === deviceId) {
+          const existsIdx = state.batchPorts.findIndex((b) => b.portId === portId);
+          if (existsIdx >= 0) {
+            const nextBatch = state.batchPorts.filter((_, i) => i !== existsIdx);
+            set({
+              batchPorts: nextBatch,
+              pendingPort: nextBatch[nextBatch.length - 1] ?? null,
+              batchTargetPorts: [],
+              statusToast:
+                nextBatch.length > 0
+                  ? `Выбрано портов: ${nextBatch.length} (${dev.label})`
+                  : 'Выбор портов очищен',
+            });
+            return;
+          }
+          if (firstSrcPort && port.kind !== firstSrcPort.kind) {
+            set({ statusToast: 'В одной группе можно выбирать только порты одного типа' });
+            return;
+          }
+          const nextBatch = [...state.batchPorts, { deviceId, portId }];
+          set({
+            batchPorts: nextBatch,
+            pendingPort: { deviceId, portId },
+            batchTargetPorts: [],
+            statusToast: `Выбрано портов: ${nextBatch.length} (${dev.label}) — кликните стартовый порт на 2-м устройстве`,
+          });
+          return;
+        }
+
+        // Start a new batch from this port (or merge with existing pendingPort on same device)
+        const baseBatch: PendingPort[] =
+          state.pendingPort &&
+          state.pendingPort.deviceId === deviceId &&
+          state.pendingPort.portId !== portId &&
+          firstSrcPort &&
+          firstSrcPort.kind === port.kind
+            ? [state.pendingPort, { deviceId, portId }]
+            : [{ deviceId, portId }];
+        const { autoType, autoColor } = resolveAutoCableStyle(port.kind);
+        set({
+          mode: state.mode === '2d' ? '2d' : 'cable',
+          pendingPort: { deviceId, portId },
+          batchPorts: baseBatch,
+          batchTargetPorts: [],
+          activeCableType: autoType,
+          activeCableColor: autoColor,
+          statusToast: `Группа портов: ${baseBatch.length} (${dev.label}) — Shift+клик для диапазона, Ctrl+клик для добора, затем 1 клик по старту на 2-м устройстве`,
+        });
+        return;
+      }
+    }
+
+    // === 1-CLICK AUTO-CONNECT FOR ACTIVE BATCH ON SECOND DEVICE ===
+    if (state.batchPorts.length > 0 && state.batchPorts[0].deviceId !== deviceId) {
+      const srcDev = state.devices.find((d) => d.instanceId === state.batchPorts[0].deviceId);
+      const srcTpl = srcDev ? resolveDeviceTemplate(srcDev) : null;
+      const firstSrcPort = srcTpl?.ports.find((p) => p.id === state.batchPorts[0].portId);
+      if (!srcDev || !srcTpl || !firstSrcPort) {
+        set({ batchPorts: [], batchTargetPorts: [], pendingPort: null });
+        return;
+      }
+
+      const compat = checkPortCompatibility(firstSrcPort.kind, port.kind);
+      if (!compat.ok) {
+        set({ statusToast: compat.reason ?? 'Несовместимые типы портов' });
+        return;
+      }
+
+      const startIdx = tpl.ports.findIndex((p) => p.id === portId);
+      const freeTargets: typeof tpl.ports = [];
+      for (let i = Math.max(0, startIdx); i < tpl.ports.length && freeTargets.length < state.batchPorts.length; i++) {
+        const cand = tpl.ports[i];
+        if (!checkPortCompatibility(firstSrcPort.kind, cand.kind).ok) continue;
+        if (isPortOccupied(deviceId, cand.id)) continue;
+        freeTargets.push(cand);
+      }
+
+      if (freeTargets.length === 0) {
+        set({ statusToast: 'Нет свободных совместимых портов начиная с выбранного' });
+        return;
+      }
+
+      const resolvedCableType: CableType =
+        firstSrcPort.kind === 'power-c13' || firstSrcPort.kind === 'power-c14'
+          ? 'power'
+          : firstSrcPort.kind === 'sfp' || firstSrcPort.kind === 'fiber-lc'
+            ? 'fiber'
+            : 'utp';
+
+      const pairs = freeTargets.map((dstP, idx) => {
+        const srcRef = state.batchPorts[idx];
+        const srcP = srcTpl.ports.find((p) => p.id === srcRef.portId);
+        return {
+          fromDeviceId: srcDev.instanceId,
+          fromPortId: srcRef.portId,
+          toDeviceId: dev.instanceId,
+          toPortId: dstP.id,
+          type: resolvedCableType,
+          color: state.activeCableColor,
+          label: `${srcDev.label} (${srcP?.label ?? srcRef.portId}) -> ${dev.label} (${dstP.label})`,
+        };
+      });
+
+      const created = get().addCablesBatch(pairs);
+      set({
+        batchPorts: [],
+        batchTargetPorts: [],
+        pendingPort: null,
+        statusToast: `Проложено кабелей: ${created} (${srcDev.label} -> ${dev.label}) · Ctrl+Z для отката`,
+      });
+      return;
+    }
+
+    // Plain click on the same device while a batch was active -> reset batch and pick single pendingPort
+    if (state.batchPorts.length > 0 && state.batchPorts[0].deviceId === deviceId) {
+      const { autoType, autoColor } = resolveAutoCableStyle(port.kind);
+      set({
+        batchPorts: [],
+        batchTargetPorts: [],
+        pendingPort: { deviceId, portId },
+        activeCableType: autoType,
+        activeCableColor: autoColor,
+        statusToast: `Выбран порт ${dev.label} / ${port.label} — кликните по 2-му порту (Shift+клик для диапазона)`,
+      });
+      return;
+    }
+
+    // === STANDARD SINGLE-CABLE FLOW ===
+    if (!state.pendingPort) {
+      const { autoType, autoColor } = resolveAutoCableStyle(port.kind);
       set({
         mode: state.mode === '2d' ? '2d' : 'cable',
         pendingPort: { deviceId, portId },
         activeCableType: autoType,
         activeCableColor: autoColor,
-        statusToast: `Выбран порт ${dev.label} / ${port.label} — кликните по второму порту`,
+        statusToast: `Выбран порт ${dev.label} / ${port.label} — кликните по 2-му порту (или Shift+клик для группы)`,
       });
       return;
     }
 
     // Clicked the same port -> cancel
     if (state.pendingPort.deviceId === deviceId && state.pendingPort.portId === portId) {
-      set({ pendingPort: null, statusToast: 'Прокладка кабеля отменена' });
+      set({ pendingPort: null, batchPorts: [], batchTargetPorts: [], statusToast: 'Прокладка кабеля отменена' });
       return;
     }
 
@@ -2122,13 +2440,62 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       ...pushHistory(state),
       cables: [...state.cables, newCable],
       pendingPort: null,
+      batchPorts: [],
+      batchTargetPorts: [],
       selectedCableId: newCable.id,
       selectedDeviceId: null,
       statusToast: `Кабель проложен: ${fromPort.label} -> ${port.label}`,
     });
   },
 
-  cancelPendingPort: () => set({ pendingPort: null }),
+  commitBatchPorts: () => {
+    const state = get();
+    const count = Math.min(state.batchPorts.length, state.batchTargetPorts.length);
+    if (count === 0) return 0;
+
+    const srcDev = state.devices.find((d) => d.instanceId === state.batchPorts[0].deviceId);
+    const dstDev = state.devices.find((d) => d.instanceId === state.batchTargetPorts[0].deviceId);
+    const srcTpl = srcDev ? resolveDeviceTemplate(srcDev) : null;
+    const dstTpl = dstDev ? resolveDeviceTemplate(dstDev) : null;
+    if (!srcDev || !dstDev || !srcTpl || !dstTpl) return 0;
+
+    const firstSrcPort = srcTpl.ports.find((p) => p.id === state.batchPorts[0].portId);
+    const resolvedCableType: CableType =
+      firstSrcPort?.kind === 'power-c13' || firstSrcPort?.kind === 'power-c14'
+        ? 'power'
+        : firstSrcPort?.kind === 'sfp' || firstSrcPort?.kind === 'fiber-lc'
+          ? 'fiber'
+          : 'utp';
+
+    const pairs = [];
+    for (let i = 0; i < count; i++) {
+      const sRef = state.batchPorts[i];
+      const dRef = state.batchTargetPorts[i];
+      const sPort = srcTpl.ports.find((p) => p.id === sRef.portId);
+      const dPort = dstTpl.ports.find((p) => p.id === dRef.portId);
+      if (!sPort || !dPort) continue;
+      pairs.push({
+        fromDeviceId: srcDev.instanceId,
+        fromPortId: sPort.id,
+        toDeviceId: dstDev.instanceId,
+        toPortId: dPort.id,
+        type: resolvedCableType,
+        color: state.activeCableColor,
+        label: `${srcDev.label} (${sPort.label}) -> ${dstDev.label} (${dPort.label})`,
+      });
+    }
+
+    const created = get().addCablesBatch(pairs);
+    set({
+      batchPorts: [],
+      batchTargetPorts: [],
+      pendingPort: null,
+      statusToast: `Проложено кабелей: ${created} (${srcDev.label} -> ${dstDev.label}) · Ctrl+Z для отката`,
+    });
+    return created;
+  },
+
+  cancelPendingPort: () => set({ pendingPort: null, batchPorts: [], batchTargetPorts: [] }),
 
   addCablesBatch: (pairs) => {
     const state = get();

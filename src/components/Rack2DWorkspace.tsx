@@ -35,6 +35,7 @@ interface ZoomAnchor {
 interface DragPayload {
   kind: 'catalog' | 'move';
   id: string; // templateId or instanceId
+  copy?: boolean;
 }
 
 export const Rack2DWorkspace: React.FC = () => {
@@ -131,6 +132,8 @@ export const Rack2DWorkspace: React.FC = () => {
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
   const movingDeviceId = useRackStore((s) => s.movingDeviceId);
   const pendingPort = useRackStore((s) => s.pendingPort);
+  const batchPorts = useRackStore((s) => s.batchPorts);
+  const batchTargetPorts = useRackStore((s) => s.batchTargetPorts);
 
   const selectDevice = useRackStore((s) => s.selectDevice);
   const selectCable = useRackStore((s) => s.selectCable);
@@ -141,7 +144,19 @@ export const Rack2DWorkspace: React.FC = () => {
   const placeDeviceOnShelf = useRackStore((s) => s.placeDeviceOnShelf);
   const quickAddDevice = useRackStore((s) => s.quickAddDevice);
   const moveDevice = useRackStore((s) => s.moveDevice);
+  const duplicateDeviceToUnit = useRackStore((s) => s.duplicateDeviceToUnit);
   const clickPort = useRackStore((s) => s.clickPort);
+  const cancelPendingPort = useRackStore((s) => s.cancelPendingPort);
+  const commitBatchPorts = useRackStore((s) => s.commitBatchPorts);
+
+  const batchSrcSet = useMemo(
+    () => new Set(batchPorts.map((b) => `${b.deviceId}:${b.portId}`)),
+    [batchPorts]
+  );
+  const batchDstSet = useMemo(
+    () => new Set(batchTargetPorts.map((b) => `${b.deviceId}:${b.portId}`)),
+    [batchTargetPorts]
+  );
 
   const unitsTopDown = useMemo(
     () => Array.from({ length: rack.units }, (_, i) => rack.units - i),
@@ -182,9 +197,13 @@ export const Rack2DWorkspace: React.FC = () => {
   }, [placingTemplateId, movingDeviceId, devices]);
 
   const handleSlotAction = (face: ViewFace, unit: number, dragOverride?: DragPayload | null) => {
-    // 1. Handle drag-and-drop move of an existing device
+    // 1. Handle drag-and-drop move or Ctrl+Drag copy of an existing device
     if (dragOverride?.kind === 'move') {
-      moveDevice(dragOverride.id, unit, face);
+      if (dragOverride.copy) {
+        duplicateDeviceToUnit(dragOverride.id, unit, face);
+      } else {
+        moveDevice(dragOverride.id, unit, face);
+      }
       return;
     }
 
@@ -264,14 +283,18 @@ export const Rack2DWorkspace: React.FC = () => {
     const pos = getPort2DCoords(dev, tpl, port, viewFace);
     if (!pos) return null;
 
+    const portKey = `${dev.instanceId}:${port.id}`;
     const isPending =
       pendingPort?.deviceId === dev.instanceId && pendingPort?.portId === port.id;
-    const connColor = connectedPortMap.get(`${dev.instanceId}:${port.id}`);
+    const isBatchSrc = batchSrcSet.has(portKey);
+    const isBatchDst = batchDstSet.has(portKey);
+    const connColor = connectedPortMap.get(portKey);
     const occupiedBlocked = Boolean(pendingPortKind) && Boolean(connColor) && !isPending;
     const incompatible =
       occupiedBlocked ||
       (Boolean(pendingPortKind) &&
         !isPending &&
+        !isBatchSrc &&
         !checkPortCompatibility(pendingPortKind!, port.kind).ok);
 
     const isPower = port.kind === 'power-c13' || port.kind === 'power-c14';
@@ -285,7 +308,22 @@ export const Rack2DWorkspace: React.FC = () => {
     else if (port.kind === 'sfp') fill = '#64748b';
     else if (port.kind === 'console') fill = '#38bdf8';
 
-    const stroke = isPending ? '#f59e0b' : connColor ? '#22c55e' : '#334155';
+    const highlightFill = isBatchDst
+      ? '#10b981'
+      : isBatchSrc
+        ? '#38bdf8'
+        : isPending
+          ? '#f59e0b'
+          : fill;
+    const stroke = isBatchDst
+      ? '#ffffff'
+      : isBatchSrc
+        ? '#ffffff'
+        : isPending
+          ? '#f59e0b'
+          : connColor
+            ? '#22c55e'
+            : '#334155';
 
     return (
       <g
@@ -293,19 +331,22 @@ export const Rack2DWorkspace: React.FC = () => {
         style={{ cursor: incompatible ? 'not-allowed' : 'pointer', opacity: incompatible ? 0.25 : 1 }}
         onClick={(e) => {
           e.stopPropagation();
-          clickPort(dev.instanceId, port.id);
+          clickPort(dev.instanceId, port.id, {
+            shiftKey: e.shiftKey,
+            ctrlKey: e.ctrlKey || e.metaKey,
+          });
         }}
       >
-        <title>{`${dev.label} — ${port.label}`}</title>
+        <title>{`${dev.label} — ${port.label} (Shift+клик: диапазон · Ctrl+клик: выбор в группу)`}</title>
         <rect
           x={pos.x - w / 2}
           y={pos.y - h / 2}
           width={w}
           height={h}
           rx={1}
-          fill={isPending ? '#f59e0b' : fill}
+          fill={highlightFill}
           stroke={stroke}
-          strokeWidth={isPending ? 1.6 : 0.9}
+          strokeWidth={isPending || isBatchSrc || isBatchDst ? 1.6 : 0.9}
         />
         {/* Inner socket cavity */}
         <rect
@@ -373,10 +414,11 @@ export const Rack2DWorkspace: React.FC = () => {
         onDragStart={(e) => {
           if (!isPrimaryFace || readOnly) return;
           e.stopPropagation();
-          const payload: DragPayload = { kind: 'move', id: dev.instanceId };
+          const isCopy = e.ctrlKey || e.metaKey;
+          const payload: DragPayload = { kind: 'move', id: dev.instanceId, copy: isCopy };
           activeDragRef.current = payload;
           e.dataTransfer.setData('application/rackforge-move', dev.instanceId);
-          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.effectAllowed = 'copyMove';
           selectDevice(dev.instanceId);
         }}
         onDragEnd={() => {
@@ -386,6 +428,11 @@ export const Rack2DWorkspace: React.FC = () => {
         onDragOver={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          const isCopy = Boolean(e.ctrlKey || e.metaKey);
+          if (activeDragRef.current?.kind === 'move') {
+            activeDragRef.current.copy = isCopy;
+          }
+          e.dataTransfer.dropEffect = isCopy ? 'copy' : 'move';
           setHoverSlot({ face: viewFace, unit: dev.startUnit });
         }}
         onDrop={(e) => {
@@ -393,8 +440,9 @@ export const Rack2DWorkspace: React.FC = () => {
           e.stopPropagation();
           const movedId = e.dataTransfer.getData('application/rackforge-move');
           const catId = e.dataTransfer.getData('text/plain');
+          const isCopy = e.ctrlKey || e.metaKey || activeDragRef.current?.copy;
           if (movedId) {
-            handleSlotAction(viewFace, dev.startUnit, { kind: 'move', id: movedId });
+            handleSlotAction(viewFace, dev.startUnit, { kind: 'move', id: movedId, copy: isCopy });
           } else if (catId) {
             handleSlotAction(viewFace, dev.startUnit, { kind: 'catalog', id: catId });
           }
@@ -417,7 +465,7 @@ export const Rack2DWorkspace: React.FC = () => {
         title={
           readOnly
             ? `${dev.label} (${tpl.name}) — Клик: характеристики и кабели · ПКМ: паспорт ТТХ`
-            : `${dev.label} (${tpl.name}) — ПКМ: характеристики и меню · 2×клик: переместить`
+            : `${dev.label} (${tpl.name}) — Перетащить: перенос · Ctrl+перетащить: копия · ПКМ: меню`
         }
       >
         <svg width={PANEL_W_PX} height={hPx} viewBox={`0 0 ${PANEL_W_PX} ${hPx}`}>
@@ -1024,18 +1072,36 @@ export const Rack2DWorkspace: React.FC = () => {
               {unitsTopDown.map((u) => {
                 const isHovered = hoverSlot?.face === viewFace && hoverSlot?.unit === u;
                 let slotStateClass = '';
-                if (isHovered && activeTarget) {
-                  const ok = canPlaceDevice(
-                    devices,
-                    rack.units,
-                    u,
-                    activeTarget.tpl.uHeight,
-                    viewFace,
-                    activeTarget.tpl.depthMm,
-                    rack.depthMm,
-                    activeTarget.excludeId
-                  );
-                  slotStateClass = ok ? 'drop-ok' : 'drop-bad';
+                const drag = activeDragRef.current;
+                if (isHovered && (activeTarget || drag)) {
+                  const targetTpl = activeTarget
+                    ? activeTarget.tpl
+                    : drag?.kind === 'catalog'
+                      ? DEVICE_CATALOG_MAP[drag.id]
+                      : drag?.kind === 'move'
+                        ? (() => {
+                            const d = devices.find((x) => x.instanceId === drag.id);
+                            return d ? resolveDeviceTemplate(d) : null;
+                          })()
+                        : null;
+                  const excludeId = activeTarget
+                    ? activeTarget.excludeId
+                    : drag?.kind === 'move' && !drag.copy
+                      ? drag.id
+                      : undefined;
+                  if (targetTpl) {
+                    const ok = canPlaceDevice(
+                      devices,
+                      rack.units,
+                      u,
+                      targetTpl.uHeight,
+                      viewFace,
+                      targetTpl.depthMm,
+                      rack.depthMm,
+                      excludeId
+                    );
+                    slotStateClass = ok ? 'drop-ok' : 'drop-bad';
+                  }
                 }
 
                 return (
@@ -1047,16 +1113,25 @@ export const Rack2DWorkspace: React.FC = () => {
                     onMouseLeave={() => setHoverSlot(null)}
                     onDragOver={(e) => {
                       e.preventDefault();
+                      const isCopy = Boolean(e.ctrlKey || e.metaKey);
+                      if (activeDragRef.current?.kind === 'move') {
+                        activeDragRef.current.copy = isCopy;
+                      }
                       e.dataTransfer.dropEffect =
-                        activeDragRef.current?.kind === 'move' ? 'move' : 'copy';
+                        activeDragRef.current?.kind === 'move'
+                          ? isCopy
+                            ? 'copy'
+                            : 'move'
+                          : 'copy';
                       setHoverSlot({ face: viewFace, unit: u });
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
                       const movedId = e.dataTransfer.getData('application/rackforge-move');
                       const catId = e.dataTransfer.getData('text/plain');
+                      const isCopy = e.ctrlKey || e.metaKey || activeDragRef.current?.copy;
                       if (movedId) {
-                        handleSlotAction(viewFace, u, { kind: 'move', id: movedId });
+                        handleSlotAction(viewFace, u, { kind: 'move', id: movedId, copy: isCopy });
                       } else if (catId) {
                         handleSlotAction(viewFace, u, { kind: 'catalog', id: catId });
                       }
@@ -1164,7 +1239,7 @@ export const Rack2DWorkspace: React.FC = () => {
         </button>
       </div>
 
-      {/* Active banner when placing or moving in 2D */}
+      {/* Active banner when placing, moving, or visual batch-patching in 2D */}
       {(placingTemplateId || movingDeviceId) && (
         <div className="action-banner build" style={{ top: '54px' }}>
           <span>
@@ -1180,6 +1255,31 @@ export const Rack2DWorkspace: React.FC = () => {
             }}
           >
             Отмена
+          </button>
+        </div>
+      )}
+
+      {!placingTemplateId && !movingDeviceId && batchPorts.length > 0 && (
+        <div className="action-banner cable" style={{ top: '54px' }}>
+          <span>
+            Группа портов: <strong>{batchPorts.length}</strong>
+            {batchTargetPorts.length > 0 ? (
+              <>
+                {' '}→ выбрано целей: <strong>{batchTargetPorts.length}</strong> (Enter — соединить)
+              </>
+            ) : (
+              <>
+                {' '}— <strong>1 клик</strong> по стартовому порту на 2-м устройстве (или Ctrl+клик для точечных целей)
+              </>
+            )}
+          </span>
+          {batchTargetPorts.length > 0 && (
+            <button type="button" onClick={() => commitBatchPorts()}>
+              Соединить ({Math.min(batchPorts.length, batchTargetPorts.length)})
+            </button>
+          )}
+          <button type="button" onClick={cancelPendingPort}>
+            Сброс (Esc)
           </button>
         </div>
       )}

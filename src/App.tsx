@@ -228,7 +228,10 @@ export const App: React.FC = () => {
         }
       }
 
-      if (e.key === 'Escape') {
+      if (e.key === 'Enter' && store.batchPorts.length > 0 && store.batchTargetPorts.length > 0) {
+        e.preventDefault();
+        store.commitBatchPorts();
+      } else if (e.key === 'Escape') {
         store.startPlacingDevice(null);
         store.startMovingDevice(null);
         store.cancelPendingPort();

@@ -620,7 +620,7 @@ export function buildCableCurve(
   to: PortWorldTransform,
   rack: RackConfig,
   devices: PlacedDevice[],
-  cable: Pick<CableConnection, 'type' | 'sag' | 'route'>,
+  cable: Pick<CableConnection, 'type' | 'sag' | 'route' | 'entry'>,
   slotsOrIndex: number | CableSlotAssignment = 0
 ): THREE.Curve<THREE.Vector3> {
   const slots: CableSlotAssignment =
@@ -637,40 +637,11 @@ export function buildCableCurve(
   const depth = getRackDepthMeters(rack.depthMm);
   const rackW = getRackWidthMeters(rack.widthMm);
   const totalH = getRackTotalHeight(rack.units);
+  const interiorBottom = getInteriorBottomY();
   const minSafeZ = -(depth / 2 - 0.02);
   const maxSafeZ = depth / 2 - 0.02;
   const frontRailZ = getFrontRailZ(rack.depthMm);
   const rearRailZ = getRearRailZ(rack.depthMm);
-
-  // CASE 0: External floor-side Tower UPS or roof-mounted device -> clean external rear drop without cabinet clamp
-  const isExternalA =
-    Math.abs(from.position.x) > rackW / 2 + 0.02 || from.position.y > totalH + 0.01;
-  const isExternalB =
-    Math.abs(to.position.x) > rackW / 2 + 0.02 || to.position.y > totalH + 0.01;
-  if (isExternalA || isExternalB) {
-    const p0 = from.position.clone();
-    const pEnd = to.position.clone();
-    const p1 = p0.clone().addScaledVector(from.normal, 0.04);
-    const pPre = pEnd.clone().addScaledVector(to.normal, 0.04);
-    const rearRouteZ = -(depth / 2 + 0.07 + (slots.loomSlot % 5) * 0.012);
-    const midY =
-      from.position.y > totalH || to.position.y > totalH
-        ? totalH + 0.03
-        : Math.min(p1.y, pPre.y, 0.14 + (slots.loomSlot % 4) * 0.014);
-    return buildRoundedPolylineCurve(
-      [
-        p0,
-        p1,
-        new THREE.Vector3(p1.x, p1.y, rearRouteZ),
-        new THREE.Vector3(p1.x, midY, rearRouteZ),
-        new THREE.Vector3(pPre.x, midY, rearRouteZ),
-        new THREE.Vector3(pPre.x, pPre.y, rearRouteZ),
-        pPre,
-        pEnd,
-      ],
-      0.03
-    );
-  }
 
   const obstacles = getDeviceObstacles(devices, rack);
   const resolvedSide = resolveCableSide(cable, rack, from.position.x, to.position.x);
@@ -685,6 +656,167 @@ export function buildCableCurve(
     slots.toHorizCount,
     cable.type
   );
+
+  // CASE 0: External floor-side Tower UPS or roof-mounted device ->
+  // Route STRICTLY through Top or Bottom rear brush cable-entry grommets and into the obstacle-free side channel!
+  // Never pierces the rear door/wall, side panels, or internal equipment chassis.
+  const isExternalA =
+    Math.abs(from.position.x) > rackW / 2 + 0.02 || from.position.y > totalH + 0.005;
+  const isExternalB =
+    Math.abs(to.position.x) > rackW / 2 + 0.02 || to.position.y > totalH + 0.005;
+
+  if (isExternalA || isExternalB) {
+    // Both ends external: route cleanly outside the cabinet perimeter
+    if (isExternalA && isExternalB) {
+      const p0 = from.position.clone();
+      const pEnd = to.position.clone();
+      const p1 = p0.clone().addScaledVector(from.normal, 0.035);
+      const pPre = pEnd.clone().addScaledVector(to.normal, 0.035);
+      const rearExtZ = -(depth / 2 + 0.055 + (slots.loomSlot % 5) * 0.011);
+      const runY =
+        p0.y > totalH || pEnd.y > totalH
+          ? totalH + 0.025 + (slots.loomSlot % 4) * 0.008
+          : 0.018 + (slots.loomSlot % 4) * 0.009;
+      return buildRoundedPolylineCurve(
+        [
+          p0,
+          p1,
+          new THREE.Vector3(p1.x, p1.y, rearExtZ),
+          new THREE.Vector3(p1.x, runY, rearExtZ),
+          new THREE.Vector3(pPre.x, runY, rearExtZ),
+          new THREE.Vector3(pPre.x, pPre.y, rearExtZ),
+          pPre,
+          pEnd,
+        ],
+        0.025
+      );
+    }
+
+    // Exactly one end is external (ext), one end is inside the cabinet (inner)
+    const ext = isExternalA ? from : to;
+    const inner = isExternalA ? to : from;
+    const innerRibbon = isExternalA ? toRibbon : fromRibbon;
+
+    const extP0 = ext.position.clone();
+    const extP1 = extP0.clone().addScaledVector(ext.normal, 0.032);
+    const innerP0 = inner.position.clone();
+    const innerP1 = clampInsideCabinet(
+      innerP0.clone().addScaledVector(inner.normal, 0.022),
+      rack
+    );
+
+    const isExtOnRoof = extP0.y >= totalH - 0.02;
+    const useTopGrommet =
+      cable.entry === 'top'
+        ? true
+        : cable.entry === 'bottom'
+          ? false
+          : isExtOnRoof; // auto: roof devices enter via top grommet, floor UPS enters via bottom grommet
+
+    // Pick vertical side channel (-1 left or +1 right)
+    const side: -1 | 1 =
+      resolvedSide === 'direct'
+        ? extP0.x < 0
+          ? -1
+          : 1
+        : resolvedSide;
+
+    // Exact physical brush grommet opening coordinates (matching RackFrame.tsx!)
+    // Spread cables side-by-side inside the 144mm x 48mm brush grommet slot
+    const grommetSlotX = ((slots.loomSlot % 5) - 2) * 0.012;
+    const grommetSlotZ = ((Math.floor(slots.loomSlot / 5) % 3) - 1) * 0.009;
+    const grommetX = side * (rackW * 0.22) + grommetSlotX;
+    const grommetZ = -depth / 2 + 0.095 + grommetSlotZ;
+
+    // Obstacle-free side vertical channel inside the cabinet
+    const channelX =
+      getVerticalChannelCenterX(rack.widthMm, side) +
+      bundle.dx * (rack.widthMm === 800 ? 1 : 0.45);
+    const rearLoomZ = Math.max(
+      minSafeZ,
+      rearRailZ - 0.026 - Math.abs(bundle.dz) * 0.55
+    );
+    const frontPlaneZ = Math.min(maxSafeZ, frontRailZ + 0.028 + innerRibbon.dzStep);
+
+    const pts: THREE.Vector3[] = [extP0, extP1];
+
+    // 1. Exterior leg from external device strictly OUTSIDE walls to Top or Bottom brush grommet
+    const rearExtZ = -(depth / 2 + 0.048 + (slots.loomSlot % 5) * 0.01);
+    const insideEntryY = useTopGrommet
+      ? totalH - FRAME_THICKNESS - 0.014
+      : interiorBottom + 0.016;
+
+    if (useTopGrommet) {
+      const roofRunY = totalH + 0.022 + (slots.loomSlot % 4) * 0.008;
+      if (isExtOnRoof) {
+        // Stay cleanly over the roof straight into the rear top brush grommet
+        pts.push(new THREE.Vector3(extP1.x, roofRunY, extP1.z));
+        pts.push(new THREE.Vector3(grommetX, roofRunY, extP1.z));
+        pts.push(new THREE.Vector3(grommetX, roofRunY, grommetZ));
+      } else {
+        // Floor-side device routed to TOP grommet: go behind cabinet outside, rise vertically outside rear, cross roof into grommet
+        const extOutX =
+          Math.abs(extP1.x) > rackW / 2 + 0.03
+            ? extP1.x
+            : (extP1.x >= 0 ? 1 : -1) * (rackW / 2 + 0.05);
+        pts.push(new THREE.Vector3(extOutX, extP1.y, rearExtZ));
+        pts.push(new THREE.Vector3(extOutX, roofRunY, rearExtZ));
+        pts.push(new THREE.Vector3(grommetX, roofRunY, rearExtZ));
+        pts.push(new THREE.Vector3(grommetX, roofRunY, grommetZ));
+      }
+      // Drop vertically through top brush grommet into cabinet interior
+      pts.push(new THREE.Vector3(grommetX, insideEntryY, grommetZ));
+    } else {
+      // Bottom cable entry: drop to floor outside cabinet, slide under plinth/floor gap, rise vertically through bottom grommet
+      const floorRunY = 0.016 + (slots.loomSlot % 4) * 0.008;
+      if (isExtOnRoof) {
+        // Roof device forced to bottom entry: go off rear edge of roof, drop outside rear to floor, enter bottom grommet
+        pts.push(new THREE.Vector3(extP1.x, totalH + 0.02, rearExtZ));
+        pts.push(new THREE.Vector3(grommetX, totalH + 0.02, rearExtZ));
+        pts.push(new THREE.Vector3(grommetX, floorRunY, rearExtZ));
+      } else {
+        pts.push(new THREE.Vector3(extP1.x, extP1.y, rearExtZ));
+        pts.push(new THREE.Vector3(extP1.x, floorRunY, rearExtZ));
+        pts.push(new THREE.Vector3(grommetX, floorRunY, rearExtZ));
+      }
+      pts.push(new THREE.Vector3(grommetX, floorRunY, grommetZ));
+      // Rise vertically through bottom brush grommet into cabinet interior
+      pts.push(new THREE.Vector3(grommetX, insideEntryY, grommetZ));
+    }
+
+    // 2. Interior leg: strictly inside the obstacle-free side vertical channel -> target port
+    const innerOrgY = findNearestOrganizerForPort(innerP0.y, inner.worldFace, devices);
+    const innerTrackY = THREE.MathUtils.clamp(
+      innerOrgY !== null
+        ? innerOrgY + THREE.MathUtils.clamp(innerRibbon.dy, -0.01, 0.01)
+        : innerP1.y + innerRibbon.dy,
+      interiorBottom + 0.01,
+      totalH - FRAME_THICKNESS - 0.01
+    );
+
+    pts.push(clampInsideCabinet(new THREE.Vector3(grommetX, insideEntryY, rearLoomZ), rack));
+    pts.push(clampInsideCabinet(new THREE.Vector3(channelX, insideEntryY, rearLoomZ), rack));
+    pts.push(clampInsideCabinet(new THREE.Vector3(channelX, innerTrackY, rearLoomZ), rack));
+
+    if (inner.worldFace === 'rear') {
+      const innerTrackZ = Math.max(minSafeZ, innerP1.z - 0.012 - innerRibbon.dzStep);
+      pts.push(clampInsideCabinet(new THREE.Vector3(channelX, innerTrackY, innerTrackZ), rack));
+      pts.push(clampInsideCabinet(new THREE.Vector3(innerP1.x, innerTrackY, innerTrackZ), rack));
+      pts.push(clampInsideCabinet(new THREE.Vector3(innerP1.x, innerP1.y, innerTrackZ), rack));
+    } else {
+      // Pass from rear to front strictly inside the obstacle-free side channel!
+      pts.push(clampInsideCabinet(new THREE.Vector3(channelX, innerTrackY, frontPlaneZ), rack));
+      pts.push(clampInsideCabinet(new THREE.Vector3(innerP1.x, innerTrackY, frontPlaneZ), rack));
+      pts.push(clampInsideCabinet(new THREE.Vector3(innerP1.x, innerP1.y, frontPlaneZ), rack));
+    }
+
+    pts.push(innerP1, innerP0);
+
+    if (!isExternalA) {
+      pts.reverse();
+    }
+    return buildRoundedPolylineCurve(pts, 0.02);
+  }
   const bendRadius = cable.type === 'fiber' ? 0.026 : cable.type === 'power' ? 0.024 : 0.02;
 
   const p0 = from.position.clone();

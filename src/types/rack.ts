@@ -40,6 +40,8 @@ export type CableType = 'utp' | 'fiber' | 'power';
 
 export type CableRouteOverride = 'auto' | 'left' | 'right' | 'direct';
 
+export type CableEntryMode = 'auto' | 'top' | 'bottom';
+
 export type RackCableRoutingMode = 'tia-942' | 'nearest' | 'direct';
 
 export type RackStructure = 'cabinet' | 'wall-cabinet' | 'open-frame';
@@ -288,6 +290,8 @@ export interface CableConnection {
   sag: number;
   /** Optional manual routing side override */
   route?: CableRouteOverride;
+  /** Optional cable entry grommet for external devices (floor UPS / roof) */
+  entry?: CableEntryMode;
   /** Optional VLAN tag / ID (e.g. VLAN 10, Trunk 10,20) */
   vlan?: string;
   /** Optional IP / subnet associated with this link */

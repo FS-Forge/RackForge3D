@@ -563,9 +563,17 @@ export const LeftPanel: React.FC = () => {
                 </div>
 
                 <div className="field">
-                  <label>Задняя дверь</label>
+                  <label>
+                    {rack.structure === 'wall-cabinet' ? 'Задняя стенка' : 'Задняя дверь'}
+                  </label>
                   <div className="segmented full">
-                    {REAR_DOOR_OPTIONS.map((opt) => (
+                    {(rack.structure === 'wall-cabinet'
+                      ? ([
+                          { id: 'none', label: 'Нет (открытый тыл)' },
+                          { id: 'solid', label: 'Сплошная стенка' },
+                        ] as const)
+                      : REAR_DOOR_OPTIONS
+                    ).map((opt) => (
                       <button
                         key={opt.id}
                         type="button"

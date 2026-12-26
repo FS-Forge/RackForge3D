@@ -415,6 +415,27 @@ export const RackFrame: React.FC = () => {
         </mesh>
       )}
 
+      {/* Bottom Rear Brush Cable Entry Grommets (matching top roof entries for under-floor cabling) */}
+      {isEnclosed && !isXray && (
+        <group name="bottom-cable-entries">
+          {[-cabinetWidth * 0.22, cabinetWidth * 0.22].map((gx, idx) => {
+            const gz = -depth / 2 + 0.095;
+            return (
+              <group key={`bot-grommet-${idx}`} position={[gx, interiorBottom + 0.002, gz]}>
+                <mesh>
+                  <boxGeometry args={[0.16, 0.004, 0.064]} />
+                  <meshStandardMaterial color="#27303f" roughness={0.42} metalness={0.45} />
+                </mesh>
+                <mesh position={[0, 0.0024, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+                  <planeGeometry args={[0.144, 0.048]} />
+                  <meshStandardMaterial map={brushTex} roughness={0.92} metalness={0.05} />
+                </mesh>
+              </group>
+            );
+          })}
+        </group>
+      )}
+
       {/* Top Structural Roof Frame */}
       <mesh position={[0, totalHeight - FRAME_THICKNESS / 2, 0]} castShadow={!isXray} receiveShadow>
         <boxGeometry args={[cabinetWidth, FRAME_THICKNESS, depth]} />
@@ -946,8 +967,41 @@ export const RackFrame: React.FC = () => {
         </group>
       )}
 
-      {/* Detailed Rear Door (Hex Mesh / Solid + Hinges + Swing-Handle) */}
-      {isEnclosed && rack.rearDoorType !== 'none' && !isXray && (
+      {/* Wall-Mount Solid Rear Backplate (no hinges or swing-handle — wall cabinets have either a solid rear wall or open back) */}
+      {isWallCabinet && rack.rearDoorType !== 'none' && !isXray && (
+        <group name="wall-rear-panel" position={[0, interiorCenterY, -depth / 2 + 0.006]}>
+          <mesh castShadow receiveShadow>
+            <boxGeometry args={[cabinetWidth - 0.016, interiorHeight, 0.01]} />
+            <meshStandardMaterial
+              color={panelColor}
+              roughness={0.52}
+              metalness={0.25}
+              bumpMap={powderBump}
+              bumpScale={0.0012}
+            />
+          </mesh>
+          {/* Recessed rear stiffening stamp */}
+          <mesh position={[0, 0, -0.0056]}>
+            <boxGeometry args={[cabinetWidth - 0.09, interiorHeight - 0.08, 0.0014]} />
+            <meshStandardMaterial color={frameColor} roughness={0.5} metalness={0.22} />
+          </mesh>
+          {/* 4 corner keyhole wall-mounting screw heads */}
+          {[
+            [-cabinetWidth / 2 + 0.055, interiorHeight / 2 - 0.045],
+            [cabinetWidth / 2 - 0.055, interiorHeight / 2 - 0.045],
+            [-cabinetWidth / 2 + 0.055, -interiorHeight / 2 + 0.045],
+            [cabinetWidth / 2 - 0.055, -interiorHeight / 2 + 0.045],
+          ].map(([mx, my], mIdx) => (
+            <mesh key={`wall-bolt-${mIdx}`} position={[mx, my, 0.0058]} rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.006, 0.006, 0.002, 10]} />
+              <meshStandardMaterial color="#94a3b8" roughness={0.28} metalness={0.85} />
+            </mesh>
+          ))}
+        </group>
+      )}
+
+      {/* Detailed Rear Door for Floor Cabinets (Hex Mesh / Solid + Hinges + Swing-Handle) */}
+      {isEnclosed && !isWallCabinet && rack.rearDoorType !== 'none' && !isXray && (
         <group position={[0, interiorCenterY, -depth / 2 + 0.008]}>
           <mesh position={[-cabinetWidth / 2 + 0.026, 0, 0]} castShadow>
             <boxGeometry args={[0.052, interiorHeight, 0.016]} />

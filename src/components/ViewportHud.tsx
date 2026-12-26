@@ -101,6 +101,8 @@ export const ViewportHud: React.FC = () => {
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
   const movingDeviceId = useRackStore((s) => s.movingDeviceId);
   const pendingPort = useRackStore((s) => s.pendingPort);
+  const batchPorts = useRackStore((s) => s.batchPorts);
+  const batchTargetPorts = useRackStore((s) => s.batchTargetPorts);
   const statusToast = useRackStore((s) => s.statusToast);
   const cameraPreset = useRackStore((s) => s.cameraPreset);
   const thermalMode = useRackStore((s) => s.thermalMode);
@@ -113,6 +115,7 @@ export const ViewportHud: React.FC = () => {
   const startPlacingDevice = useRackStore((s) => s.startPlacingDevice);
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const cancelPendingPort = useRackStore((s) => s.cancelPendingPort);
+  const commitBatchPorts = useRackStore((s) => s.commitBatchPorts);
   const setToast = useRackStore((s) => s.setToast);
   const setThermalMode = useRackStore((s) => s.setThermalMode);
   const setAmbientTempC = useRackStore((s) => s.setAmbientTempC);
@@ -190,17 +193,41 @@ export const ViewportHud: React.FC = () => {
         </div>
       )}
 
-      {pendingLabel && (
+      {batchPorts.length > 0 ? (
         <div className="action-banner cable">
           <span>
-            Кабель от <strong>{pendingLabel}</strong> — кликните по подсвеченному совместимому порту Б
+            Группа портов: <strong>{batchPorts.length}</strong>
+            {batchTargetPorts.length > 0 ? (
+              <>
+                {' '}→ выбрано целей: <strong>{batchTargetPorts.length}</strong> (Enter — соединить)
+              </>
+            ) : (
+              <>
+                {' '}— <strong>1 клик</strong> по стартовому порту на 2-м устройстве (или Ctrl+клик для точечных целей)
+              </>
+            )}
+          </span>
+          {batchTargetPorts.length > 0 && (
+            <button type="button" onClick={() => commitBatchPorts()}>
+              Соединить ({Math.min(batchPorts.length, batchTargetPorts.length)})
+            </button>
+          )}
+          <button type="button" onClick={cancelPendingPort}>
+            <X size={14} />
+            Отмена
+          </button>
+        </div>
+      ) : pendingLabel ? (
+        <div className="action-banner cable">
+          <span>
+            Кабель от <strong>{pendingLabel}</strong> — кликните по порту Б (или Shift+клик для группы)
           </span>
           <button type="button" onClick={cancelPendingPort}>
             <X size={14} />
             Отмена
           </button>
         </div>
-      )}
+      ) : null}
 
       {mode === 'cable' && !pendingLabel && !placingTemplate && (
         <div className="action-banner cable">
