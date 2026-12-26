@@ -57,8 +57,6 @@ export const InstancedPorts: React.FC<InstancedPortsProps> = React.memo(
 
     const ports = template.ports;
     const count = ports.length;
-    if (count === 0) return null;
-
     const halfDepth = template.depthMm / 2000;
 
     const housingRef = useRef<THREE.InstancedMesh | null>(null);
@@ -88,6 +86,7 @@ export const InstancedPorts: React.FC<InstancedPortsProps> = React.memo(
     }, [ports]);
 
     useLayoutEffect(() => {
+      if (count === 0) return;
       const hMesh = housingRef.current;
       const cMesh = cavityRef.current;
       const aMesh = accentRef.current;
@@ -282,6 +281,8 @@ export const InstancedPorts: React.FC<InstancedPortsProps> = React.memo(
         : pendingPortId && isXray
           ? ports.find((p) => p.id === pendingPortId) ?? null
           : null;
+
+    if (count === 0) return null;
 
     return (
       <group name="instanced-ports">

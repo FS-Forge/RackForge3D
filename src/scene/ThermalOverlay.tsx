@@ -76,15 +76,7 @@ export const ThermalOverlay: React.FC = () => {
     return computeRackThermalAnalysis(rack, devices, ambientTempC, roofFansEnabled);
   }, [thermalMode, rack, devices, ambientTempC, roofFansEnabled]);
 
-  if (!thermalMode || !analysis) return null;
-
-  const depth = getRackDepthMeters(rack.depthMm);
-  const totalHeight = getRackTotalHeight(rack.units);
-  const innerDepth = Math.max(0.28, depth - 0.12);
-  const frontZ = depth / 2 + 0.14;
-  const rearZ = -depth / 2 - 0.14;
-
-  // Sample 3..5 vertical heights for intake/exhaust arrows
+  // Sample 3..5 vertical heights for intake/exhaust arrows (must run before early return)
   const arrowLevels = useMemo(() => {
     const count = rack.units >= 36 ? 5 : rack.units >= 20 ? 4 : 3;
     const arr: number[] = [];
@@ -95,6 +87,14 @@ export const ThermalOverlay: React.FC = () => {
     }
     return arr;
   }, [rack.units]);
+
+  if (!thermalMode || !analysis) return null;
+
+  const depth = getRackDepthMeters(rack.depthMm);
+  const totalHeight = getRackTotalHeight(rack.units);
+  const innerDepth = Math.max(0.28, depth - 0.12);
+  const frontZ = depth / 2 + 0.14;
+  const rearZ = -depth / 2 - 0.14;
 
   const hotspotY = getUnitCenterY(analysis.hotspotUnit, 1);
 
