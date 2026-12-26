@@ -5,6 +5,7 @@ import {
   getDefaultServerConfig,
   resolveDeviceTemplate,
 } from '../data/catalog';
+import { FULL_47U_CABLES, FULL_47U_DEVICES, FULL_47U_RACK } from '../data/preset47u';
 import {
   AppMode,
   CableConnection,
@@ -20,6 +21,12 @@ import {
 export interface PendingPort {
   deviceId: string;
   portId: string;
+}
+
+export interface DeviceContextMenuState {
+  deviceId: string;
+  x: number;
+  y: number;
 }
 
 interface HistorySnapshot {
@@ -88,6 +95,8 @@ interface RackStoreState {
 
   theme: 'dark' | 'light';
   canvasBgColor: string | null;
+  specsDeviceId: string | null;
+  contextMenu: DeviceContextMenuState | null;
   gost: GostSettings;
   statusToast: string | null;
 
@@ -96,6 +105,9 @@ interface RackStoreState {
   redo: () => void;
   toggleTheme: () => void;
   setCanvasBgColor: (color: string | null) => void;
+  openDeviceSpecs: (deviceId: string | null) => void;
+  openDeviceContextMenu: (deviceId: string, x: number, y: number) => void;
+  closeDeviceContextMenu: () => void;
   updateGost: (patch: Partial<GostSettings>) => void;
   setMode: (mode: AppMode) => void;
   setActiveLeftTab: (tab: 'catalog' | 'rack' | 'cables') => void;
@@ -148,6 +160,7 @@ interface RackStoreState {
 
   clearRack: () => void;
   loadDemoRack: () => void;
+  loadFull47URack: () => void;
   importProject: (data: RackProjectFile) => void;
   exportProject: () => RackProjectFile;
   setToast: (msg: string | null) => void;
@@ -570,6 +583,8 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     (typeof window !== 'undefined' &&
       window.localStorage.getItem('rackforge-bg-color')) ||
     null,
+  specsDeviceId: null,
+  contextMenu: null,
   gost: { ...DEFAULT_GOST },
   statusToast: null,
 
@@ -653,6 +668,21 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       }
       return { canvasBgColor: color };
     }),
+
+  openDeviceSpecs: (deviceId) =>
+    set({
+      specsDeviceId: deviceId,
+      contextMenu: null,
+    }),
+
+  openDeviceContextMenu: (deviceId, x, y) =>
+    set({
+      selectedDeviceId: deviceId,
+      selectedCableId: null,
+      contextMenu: { deviceId, x, y },
+    }),
+
+  closeDeviceContextMenu: () => set({ contextMenu: null }),
 
   updateGost: (patch) =>
     set((state) => ({
@@ -915,7 +945,10 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     const mountSide = tpl.defaultMountSide ?? 'front';
     // Heavy gear (UPS, servers) defaults from bottom up; network gear from top down
     const preferTop =
-      tpl.category === 'network' || tpl.category === 'mikrotik' || tpl.category === 'accessory';
+      tpl.category === 'switches' ||
+      tpl.category === 'routers' ||
+      tpl.category === 'patching' ||
+      tpl.category === 'accessory';
     const freeUnit = findFreeUnit(
       state.devices,
       state.rack.units,
@@ -1231,6 +1264,21 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     const port = tpl?.ports.find((p) => p.id === portId);
     if (!dev || !tpl || !port) return;
 
+    // Enforce physical 1-to-1 port occupancy: one cable per port (RJ45, SFP, LC, C13/C14, Console)
+    const occupiedCable = state.cables.find(
+      (c) =>
+        (c.fromDeviceId === deviceId && c.fromPortId === portId) ||
+        (c.toDeviceId === deviceId && c.toPortId === portId)
+    );
+    if (occupiedCable) {
+      set({
+        selectedCableId: occupiedCable.id,
+        selectedDeviceId: null,
+        statusToast: `Порт ${dev.label} / ${port.label} уже занят («${occupiedCable.label}»). В один порт можно подключить только один кабель`,
+      });
+      return;
+    }
+
     // Auto-switch into cable mode if user clicked a port directly
     if (!state.pendingPort) {
       let autoType: CableType = state.activeCableType;
@@ -1351,6 +1399,24 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       pendingPort: null,
       placingTemplateId: null,
       statusToast: 'Загружен демо-проект (24U)',
+    })),
+
+  loadFull47URack: () =>
+    set((state) => ({
+      ...pushHistory(state),
+      rack: { ...FULL_47U_RACK },
+      devices: FULL_47U_DEVICES.map((d) => ({
+        ...d,
+        ...(d.serverConfig
+          ? { serverConfig: { ...d.serverConfig, drivesGb: [...d.serverConfig.drivesGb] } }
+          : {}),
+      })),
+      cables: FULL_47U_CABLES.map((c) => ({ ...c })),
+      selectedDeviceId: null,
+      selectedCableId: null,
+      pendingPort: null,
+      placingTemplateId: null,
+      statusToast: `Загружена полная стойка 47U ЦОД (${FULL_47U_DEVICES.length} устр., ${FULL_47U_CABLES.length} кабелей)`,
     })),
 
   importProject: (data) =>

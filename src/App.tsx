@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react';
+import { DeviceContextAndSpecs } from './components/DeviceContextAndSpecs';
 import { GostDrawingWorkspace } from './components/GostDrawingWorkspace';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LeftPanel } from './components/LeftPanel';
@@ -119,6 +120,7 @@ export const App: React.FC = () => {
           <InspectorPanel />
         </main>
       )}
+      <DeviceContextAndSpecs />
     </div>
   );
 };

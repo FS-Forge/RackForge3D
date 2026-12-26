@@ -8,6 +8,7 @@ import {
   createRailSquareHolesTexture,
   getBrushGrommetTexture,
   getPowderCoatBumpTexture,
+  getVentGrilleTexture,
 } from '../utils/textures';
 import {
   FRAME_THICKNESS,
@@ -24,65 +25,36 @@ import {
   U_HEIGHT,
 } from '../utils/geometry';
 
-/** Compact 3D cooling fan unit with protective wire grille and blades (used on cabinet roof) */
-const RoofFanUnit: React.FC<{ position: [number, number, number]; radius?: number }> = ({
-  position,
-  radius = 0.056,
-}) => {
-  const blades = [0, 1, 2, 3, 4, 5, 6];
-  return (
-    <group position={position}>
-      {/* Recessed dark fan aperture */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.001, 0]}>
-        <circleGeometry args={[radius, 24]} />
-        <meshStandardMaterial color="#0b0f15" roughness={0.85} metalness={0.15} />
-      </mesh>
-      {/* Fan rotor hub */}
-      <mesh position={[0, 0.0025, 0]}>
-        <cylinderGeometry args={[radius * 0.28, radius * 0.28, 0.004, 16]} />
-        <meshStandardMaterial color="#1e2530" roughness={0.45} metalness={0.35} />
-      </mesh>
-      {/* 7 angled impeller blades */}
-      {blades.map((b) => {
-        const ang = (b / blades.length) * Math.PI * 2;
-        return (
-          <group key={b} rotation={[0, ang, 0]}>
-            <mesh position={[radius * 0.56, 0.0022, 0]} rotation={[0.35, 0, 0]}>
-              <boxGeometry args={[radius * 0.62, 0.0015, radius * 0.28]} />
-              <meshStandardMaterial color="#273140" roughness={0.48} metalness={0.25} />
-            </mesh>
-          </group>
-        );
-      })}
-      {/* Concentric wire finger guard rings */}
-      {[radius * 0.44, radius * 0.72, radius * 0.98].map((r, i) => (
-        <mesh key={`ring-${i}`} position={[0, 0.0052, 0]} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[r, 0.0012, 6, 24]} />
-          <meshStandardMaterial color="#94a3b8" roughness={0.3} metalness={0.85} />
-        </mesh>
-      ))}
-      {/* Cross guard wires */}
-      {[0, Math.PI / 2].map((rot, i) => (
-        <mesh key={`cross-${i}`} position={[0, 0.0055, 0]} rotation={[0, rot, 0]}>
-          <boxGeometry args={[radius * 2.02, 0.0018, 0.0018]} />
-          <meshStandardMaterial color="#94a3b8" roughness={0.3} metalness={0.85} />
-        </mesh>
-      ))}
-      {/* 4 corner mounting screws */}
-      {[
-        [-radius * 0.9, -radius * 0.9],
-        [radius * 0.9, -radius * 0.9],
-        [-radius * 0.9, radius * 0.9],
-        [radius * 0.9, radius * 0.9],
-      ].map(([sx, sz], i) => (
-        <mesh key={`fs-${i}`} position={[sx, 0.0045, sz]}>
-          <cylinderGeometry args={[0.0028, 0.0028, 0.002, 8]} />
-          <meshStandardMaterial color="#cbd5e1" roughness={0.28} metalness={0.88} />
-        </mesh>
-      ))}
-    </group>
-  );
-};
+/** Clean flicker-free roof cooling fan diffuser (no overlapping thin wire rings or z-fighting) */
+const RoofFanUnit: React.FC<{
+  position: [number, number, number];
+  radius?: number;
+  ventTex: THREE.CanvasTexture;
+}> = ({ position, radius = 0.052, ventTex }) => (
+  <group position={position}>
+    {/* Low beveled outer fan bezel ring */}
+    <mesh position={[0, 0.0025, 0]}>
+      <cylinderGeometry args={[radius + 0.005, radius + 0.007, 0.005, 24]} />
+      <meshStandardMaterial color="#334155" roughness={0.48} metalness={0.42} />
+    </mesh>
+    {/* Solid textured intake grille cleanly elevated above bezel (zero z-fighting) */}
+    <mesh position={[0, 0.0056, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <circleGeometry args={[radius, 24]} />
+      <meshStandardMaterial
+        map={ventTex}
+        roughness={0.62}
+        metalness={0.28}
+        polygonOffset
+        polygonOffsetFactor={-1}
+      />
+    </mesh>
+    {/* Subtle center hub cap */}
+    <mesh position={[0, 0.0064, 0]}>
+      <cylinderGeometry args={[radius * 0.24, radius * 0.26, 0.002, 16]} />
+      <meshStandardMaterial color="#1e2530" roughness={0.5} metalness={0.4} />
+    </mesh>
+  </group>
+);
 
 /** Detailed swing-handle cabinet lock assembly */
 const DoorSwingHandle: React.FC<{
@@ -211,6 +183,7 @@ export const RackFrame: React.FC = () => {
 
   const powderBump = useMemo(() => getPowderCoatBumpTexture(), []);
   const brushTex = useMemo(() => getBrushGrommetTexture(), []);
+  const ventTex = useMemo(() => getVentGrilleTexture(), []);
 
   const meshDoorAlpha = useMemo(() => {
     const repX = Math.max(14, Math.round((cabinetWidth - 0.11) * 44));
@@ -441,9 +414,9 @@ export const RackFrame: React.FC = () => {
             />
           </mesh>
 
-          {/* Individual roof cooling fans with wire finger guards & blades */}
+          {/* Clean flicker-free roof fan diffusers */}
           {fanPositions.map((pos, idx) => (
-            <RoofFanUnit key={`roof-fan-${idx}`} position={pos} radius={0.052} />
+            <RoofFanUnit key={`roof-fan-${idx}`} position={pos} radius={0.05} ventTex={ventTex} />
           ))}
 
           {/* Rear Brush Cable Entry Grommets (2 rectangular brush openings with bolted bezels) */}

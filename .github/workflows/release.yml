@@ -38,5 +38,6 @@ jobs:
           name: RackForge 3D ${{ github.ref_name }}
           generate_release_notes: true
           files: |
+            release/RackForge3D-app-dist.zip
             release/RackForge3D-*-Portable.exe
             release/RackForge3D-*-Setup.exe

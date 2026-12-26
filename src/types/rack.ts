@@ -1,10 +1,14 @@
 export type DeviceCategory =
-  | 'network'
-  | 'mikrotik'
-  | 'desktop'
+  | 'switches'
+  | 'routers'
+  | 'patching'
   | 'server'
   | 'power'
   | 'accessory';
+
+export type DeviceVendor = 'D-Link' | 'MikroTik' | 'Generic' | 'ЦМО';
+
+export type NetworkLayer = 'L1' | 'L2' | 'L2+' | 'L3';
 
 export type PortKind =
   | 'rj45'
@@ -67,6 +71,7 @@ export type DeviceVisualStyle =
   | 'switch-16'
   | 'switch-24'
   | 'switch-48'
+  | 'dlink-switch'
   | 'router'
   | 'patch-panel'
   | 'odf'
@@ -86,6 +91,26 @@ export type DeviceVisualStyle =
   | 'organizer'
   | 'shelf'
   | 'blank';
+
+export interface DeviceTechSpecs {
+  manufacturer: string;
+  modelCode: string;
+  formFactorText: string;
+  layer?: string;
+  portsSummary: string;
+  switchingCapacity?: string;
+  forwardingRate?: string;
+  poeStandard?: string;
+  poeBudget?: string;
+  cpuRam?: string;
+  powerSupply: string;
+  maxPowerW: string;
+  dimensionsMm: string;
+  weightText: string;
+  cooling: string;
+  operatingTemp: string;
+  features?: string[];
+}
 
 export interface CustomServerConfig {
   uHeight: 1 | 2 | 3 | 4 | 5 | 6;
@@ -114,7 +139,11 @@ export interface DeviceTemplate {
   id: string;
   name: string;
   shortName: string;
+  vendor: DeviceVendor;
   category: DeviceCategory;
+  networkLayer?: NetworkLayer;
+  hasPoe?: boolean;
+  poeBudgetW?: number;
   visualStyle: DeviceVisualStyle;
   /** 'rack' = 19" rail-mounted (default), 'shelf' = desktop device placed onto a cantilever shelf */
   formFactor?: DeviceFormFactor;
@@ -131,6 +160,7 @@ export interface DeviceTemplate {
   accentColor: string;
   defaultMountSide?: 'front' | 'rear';
   description: string;
+  specs?: DeviceTechSpecs;
   ports: PortSpec[];
 }
 

@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  FileText,
   FlipHorizontal2,
   HardDrive,
   Trash2,
@@ -35,6 +36,7 @@ export const InspectorPanel: React.FC = () => {
   const pendingPort = useRackStore((s) => s.pendingPort);
 
   const selectDevice = useRackStore((s) => s.selectDevice);
+  const openDeviceSpecs = useRackStore((s) => s.openDeviceSpecs);
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const moveDevice = useRackStore((s) => s.moveDevice);
   const moveDeviceOnShelf = useRackStore((s) => s.moveDeviceOnShelf);
@@ -88,6 +90,15 @@ export const InspectorPanel: React.FC = () => {
 
         <div className="panel-body">
           <div className="device-subtitle">{selectedTemplate.name}</div>
+
+          <button
+            type="button"
+            className="secondary-btn full"
+            onClick={() => openDeviceSpecs(selectedDevice.instanceId)}
+          >
+            <FileText size={14} />
+            Паспорт / Характеристики (ТТХ)
+          </button>
 
           {overDepth && (
             <div className="warning-banner">

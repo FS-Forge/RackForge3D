@@ -63,6 +63,38 @@ export const DeviceThumbnail: React.FC<DeviceThumbnailProps> = ({ template }) =>
         );
       }
 
+      case 'dlink-switch': {
+        const hasSfp = template.ports.some((p) => p.kind === 'sfp');
+        const rjCount = template.ports.filter((p) => p.kind === 'rj45').length;
+        const cols = rjCount >= 40 ? 12 : rjCount >= 16 ? 9 : 6;
+        const step = cols >= 12 ? 2.3 : cols >= 9 ? 2.8 : 3.6;
+        return (
+          <>
+            <rect x="2" y="7" width="50" height="14" rx="1.5" fill="#1b2028" stroke="#475569" strokeWidth="0.9" />
+            {/* Signature D-Link cyan/amber top accent bar & left LED column */}
+            <rect x="2.6" y="7.4" width="48.8" height="1.5" fill={template.hasPoe ? '#f59e0b' : '#00a3c4'} />
+            <rect x="4.5" y="10.2" width="3.5" height="8.5" rx="0.6" fill="#0f172a" />
+            <circle cx="6.2" cy="12" r="0.9" fill="#22c55e" />
+            <circle cx="6.2" cy="14.5" r="0.9" fill={template.hasPoe ? '#f59e0b' : '#38bdf8'} />
+            <circle cx="6.2" cy="17" r="0.8" fill="#94a3b8" />
+            {Array.from({ length: cols }, (_, i) => (
+              <g key={i}>
+                <rect x={10.5 + i * step + (i >= Math.floor(cols / 2) ? 1.3 : 0)} y="10.2" width="1.8" height="3.2" fill="#cbd5e1" stroke="#334155" strokeWidth="0.35" />
+                {rjCount > 8 && (
+                  <rect x={10.5 + i * step + (i >= Math.floor(cols / 2) ? 1.3 : 0)} y="14.6" width="1.8" height="3.2" fill="#cbd5e1" stroke="#334155" strokeWidth="0.35" />
+                )}
+              </g>
+            ))}
+            {hasSfp && (
+              <>
+                <rect x="44" y="10.4" width="2.8" height="7.2" fill="#64748b" />
+                <rect x="47.6" y="10.4" width="2.8" height="7.2" fill="#64748b" />
+              </>
+            )}
+          </>
+        );
+      }
+
       case 'router':
         return (
           <>

@@ -3,12 +3,14 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const https = require('node:https');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 
 const GITHUB_OWNER = 'FS-Forge';
 const GITHUB_REPO = 'RackForge3D';
 const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 const RELEASES_PAGE_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
+const HOT_ASSET_NAME = 'RackForge3D-app-dist.zip';
+const SHELL_VERSION = 2;
 
 let mainWindow = null;
 
@@ -28,13 +30,59 @@ function compareSemver(a, b) {
   return 0;
 }
 
+function getHotUpdatesRoot() {
+  return path.join(app.getPath('userData'), 'hot-updates');
+}
+
+function getActiveHotUpdate() {
+  try {
+    const activeFile = path.join(getHotUpdatesRoot(), 'active.json');
+    if (!fs.existsSync(activeFile)) return null;
+    const data = JSON.parse(fs.readFileSync(activeFile, 'utf8'));
+    if (!data?.version || !data?.dir) return null;
+    if (data.shellVersion !== SHELL_VERSION) return null;
+    if (compareSemver(data.version, app.getVersion()) <= 0) return null;
+    const indexHtml = path.join(data.dir, 'index.html');
+    if (!fs.existsSync(indexHtml)) return null;
+    return { version: String(data.version), dir: String(data.dir), indexHtml };
+  } catch {
+    return null;
+  }
+}
+
+function getEffectiveVersion() {
+  const hot = getActiveHotUpdate();
+  return hot ? hot.version : app.getVersion();
+}
+
+function extractZipWindows(zipPath, destDir) {
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(destDir, { recursive: true });
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+      ],
+      { windowsHide: true },
+      (err) => {
+        if (err) reject(err);
+        else resolve();
+      }
+    );
+  });
+}
+
 function fetchJson(url, maxRedirects = 5) {
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
       {
         headers: {
-          'User-Agent': `RackForge3D/${app.getVersion()}`,
+          'User-Agent': `RackForge3D/${getEffectiveVersion()}`,
           Accept: 'application/vnd.github+json',
         },
       },
@@ -72,7 +120,7 @@ function downloadFile(url, destPath, onProgress, maxRedirects = 6) {
       url,
       {
         headers: {
-          'User-Agent': `RackForge3D/${app.getVersion()}`,
+          'User-Agent': `RackForge3D/${getEffectiveVersion()}`,
           Accept: 'application/octet-stream',
         },
       },
@@ -151,6 +199,34 @@ function pickBestExeAsset(assets, isPortable) {
   return exeAssets[0];
 }
 
+function pickHotBundleAsset(assets) {
+  if (!Array.isArray(assets)) return null;
+  return (
+    assets.find(
+      (a) =>
+        typeof a?.name === 'string' &&
+        (a.name.toLowerCase() === HOT_ASSET_NAME.toLowerCase() ||
+          a.name.toLowerCase().endsWith('app-dist.zip'))
+    ) || null
+  );
+}
+
+function loadAppEntry(win) {
+  const devUrl = process.env.ELECTRON_DEV_URL;
+  if (devUrl) {
+    win.loadURL(devUrl);
+    return;
+  }
+  const hot = getActiveHotUpdate();
+  if (hot) {
+    win.setTitle(`RackForge 3D v${hot.version}`);
+    win.loadFile(hot.indexHtml);
+    return;
+  }
+  win.setTitle(`RackForge 3D v${app.getVersion()}`);
+  win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+}
+
 function createWindow() {
   const iconPath = path.join(__dirname, '..', 'build', 'icon.ico');
 
@@ -159,7 +235,7 @@ function createWindow() {
     height: 920,
     minWidth: 1100,
     minHeight: 700,
-    title: `RackForge 3D v${app.getVersion()}`,
+    title: `RackForge 3D v${getEffectiveVersion()}`,
     backgroundColor: '#14181f',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
@@ -173,7 +249,6 @@ function createWindow() {
 
   Menu.setApplicationMenu(null);
 
-  // Allow blank print windows for GOST PDF export; route external links to default OS browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (!url || url === 'about:blank') {
       return {
@@ -192,28 +267,24 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  const devUrl = process.env.ELECTRON_DEV_URL;
-  if (devUrl) {
-    mainWindow.loadURL(devUrl);
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
-  }
+  loadAppEntry(mainWindow);
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 }
 
-// === IPC: App info & GitHub Releases updater ===
+// === IPC: App info & Hot / Full GitHub Releases updater ===
 ipcMain.handle('app:get-info', () => ({
-  version: app.getVersion(),
+  version: getEffectiveVersion(),
+  shellVersion: SHELL_VERSION,
   isDesktop: true,
   isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
   repoUrl: RELEASES_PAGE_URL,
 }));
 
 ipcMain.handle('updater:check', async () => {
-  const currentVersion = app.getVersion();
+  const currentVersion = getEffectiveVersion();
   const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
 
   try {
@@ -240,20 +311,29 @@ ipcMain.handle('updater:check', async () => {
     const release = JSON.parse(body);
     const latestTag = String(release.tag_name || '').trim();
     const latestVersion = latestTag.replace(/^v/i, '') || currentVersion;
-    const asset = pickBestExeAsset(release.assets, isPortable);
+    const hotAsset = pickHotBundleAsset(release.assets);
+    const exeAsset = pickBestExeAsset(release.assets, isPortable);
+    const preferredAsset = hotAsset || exeAsset;
+    const updateKind = hotAsset ? 'hot' : 'exe';
 
     if (compareSemver(latestVersion, currentVersion) > 0) {
       return {
         status: 'available',
         currentVersion,
         latestVersion,
+        updateKind,
         releaseName: release.name || `RackForge 3D v${latestVersion}`,
         releaseNotes: String(release.body || '').trim(),
         releaseUrl: release.html_url || RELEASES_PAGE_URL,
-        assetName: asset?.name || null,
-        assetUrl: asset?.browser_download_url || null,
-        assetSize: asset?.size || 0,
-        message: `Доступна новая версия v${latestVersion} (установлена v${currentVersion}).`,
+        assetName: preferredAsset?.name || null,
+        assetUrl: preferredAsset?.browser_download_url || null,
+        assetSize: preferredAsset?.size || 0,
+        fallbackExeName: exeAsset?.name || null,
+        fallbackExeUrl: exeAsset?.browser_download_url || null,
+        message:
+          updateKind === 'hot'
+            ? `Доступно быстрое обновление v${latestVersion} (без переустановки EXE).`
+            : `Доступна новая версия v${latestVersion} (установлена v${currentVersion}).`,
       };
     }
 
@@ -275,9 +355,10 @@ ipcMain.handle('updater:check', async () => {
 });
 
 ipcMain.handle('updater:download-and-install', async (_event, payload) => {
-  const { assetUrl, assetName } = payload || {};
+  const { assetUrl, assetName, updateKind, latestVersion, fallbackExeUrl, fallbackExeName } =
+    payload || {};
   if (!assetUrl || !assetName) {
-    return { ok: false, message: 'В релизе не найден файл .exe для скачивания.' };
+    return { ok: false, message: 'В релизе не найден файл обновления.' };
   }
 
   try {
@@ -292,11 +373,82 @@ ipcMain.handle('updater:download-and-install', async (_event, payload) => {
       }
     });
 
+    // === FAST HOT-UPDATE (dist.zip ~500 KB, no reinstall!) ===
+    if (updateKind === 'hot' && safeName.toLowerCase().endsWith('.zip')) {
+      const verFolder = `v${String(latestVersion || Date.now()).replace(/[^0-9A-Za-z._-]/g, '')}`;
+      const hotRoot = getHotUpdatesRoot();
+      const extractDir = path.join(hotRoot, verFolder);
+
+      if (fs.existsSync(extractDir)) {
+        fs.rmSync(extractDir, { recursive: true, force: true });
+      }
+      await extractZipWindows(targetFile, extractDir);
+      fs.unlink(targetFile, () => {});
+
+      const newIndex = path.join(extractDir, 'index.html');
+      if (!fs.existsSync(newIndex)) {
+        throw new Error('Архив обновления повреждён (отсутствует index.html).');
+      }
+
+      // Check whether the new release requires a newer Electron shell binary
+      const manifestPath = path.join(extractDir, 'hot-manifest.json');
+      let manifestShell = SHELL_VERSION;
+      let resolvedVer = String(latestVersion || getEffectiveVersion());
+      if (fs.existsSync(manifestPath)) {
+        try {
+          const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          if (typeof m.shellVersion === 'number') manifestShell = m.shellVersion;
+          if (m.version) resolvedVer = String(m.version);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (manifestShell > SHELL_VERSION && fallbackExeUrl && fallbackExeName) {
+        fs.rmSync(extractDir, { recursive: true, force: true });
+        return {
+          ok: false,
+          needFullExe: true,
+          message:
+            'Для этой версии обновилась оболочка Electron — требуется установка полного EXE с GitHub Releases.',
+        };
+      }
+
+      fs.writeFileSync(
+        path.join(hotRoot, 'active.json'),
+        JSON.stringify(
+          {
+            version: resolvedVer,
+            shellVersion: SHELL_VERSION,
+            dir: extractDir,
+            updatedAt: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      // Clean up older cached versions
+      for (const entry of fs.readdirSync(hotRoot, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name !== verFolder) {
+          fs.rmSync(path.join(hotRoot, entry.name), { recursive: true, force: true });
+        }
+      }
+
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setTitle(`RackForge 3D v${resolvedVer}`);
+        await mainWindow.loadFile(newIndex);
+      }
+
+      return { ok: true, hotApplied: true, message: `Обновлено до v${resolvedVer}!` };
+    }
+
+    // === FULL EXE FALLBACK (Silent /S for Setup, self-replace for Portable) ===
     const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
     const isDownloadedPortable = safeName.toLowerCase().includes('portable');
 
     if (portableExe && isDownloadedPortable && fs.existsSync(portableExe)) {
-      // Self-replace portable EXE cleanly after current process exits and relaunch updated version
       const batPath = path.join(updateDir, 'apply-update.bat');
       const batContent = [
         '@echo off',
@@ -319,8 +471,8 @@ ipcMain.handle('updater:download-and-install', async (_event, payload) => {
         windowsHide: true,
       }).unref();
     } else {
-      // Launch downloaded installer or new EXE directly
-      spawn(targetFile, [], {
+      // Launch Setup silently (/S) without wizard windows
+      spawn(targetFile, ['/S'], {
         detached: true,
         stdio: 'ignore',
       }).unref();
@@ -330,7 +482,7 @@ ipcMain.handle('updater:download-and-install', async (_event, payload) => {
       app.quit();
     }, 350);
 
-    return { ok: true, message: 'Обновление загружено. Запускается установка...' };
+    return { ok: true, message: 'Обновление загружено. Выполняется тихая установка...' };
   } catch (err) {
     return {
       ok: false,

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Html, Text } from '@react-three/drei';
 import {
@@ -353,6 +353,7 @@ const PortMesh: React.FC<{
 
 export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
   const [shelfHoverPos, setShelfHoverPos] = useState<{ x: number; z: number } | null>(null);
+  const rmbDownRef = useRef<{ x: number; y: number } | null>(null);
   const rack = useRackStore((s) => s.rack);
   const mode = useRackStore((s) => s.mode);
   const devices = useRackStore((s) => s.devices);
@@ -363,6 +364,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
   const pendingPort = useRackStore((s) => s.pendingPort);
   const selectDevice = useRackStore((s) => s.selectDevice);
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
+  const openDeviceContextMenu = useRackStore((s) => s.openDeviceContextMenu);
   const placeDeviceOnShelf = useRackStore((s) => s.placeDeviceOnShelf);
   const moveDeviceOnShelf = useRackStore((s) => s.moveDeviceOnShelf);
 
@@ -380,8 +382,9 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
     return pTpl?.ports.find((p) => p.id === pendingPort.portId)?.kind ?? null;
   }, [pendingPort, devices]);
 
-  const isPortCompatible = (kind: PortSpec['kind']) => {
+  const isPortCompatible = (kind: PortSpec['kind'], portId: string) => {
     if (!pendingPortKind) return true;
+    if (connectedPortIds.has(portId)) return false;
     return checkPortCompatibility(pendingPortKind, kind).ok;
   };
 
@@ -453,6 +456,29 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
     startMovingDevice(device.instanceId);
   };
 
+  const handlePointerDown = (e: { button: number; clientX: number; clientY: number }) => {
+    if (e.button === 2) {
+      rmbDownRef.current = { x: e.clientX, y: e.clientY };
+    }
+  };
+
+  const handleContextMenu = (e: {
+    stopPropagation: () => void;
+    nativeEvent: MouseEvent;
+  }) => {
+    const start = rmbDownRef.current;
+    rmbDownRef.current = null;
+    const dist = start
+      ? Math.hypot(e.nativeEvent.clientX - start.x, e.nativeEvent.clientY - start.y)
+      : 0;
+    // Open context menu only on short RMB click (preserve RMB drag for 3D camera panning)
+    if (dist <= 6) {
+      e.stopPropagation();
+      e.nativeEvent.preventDefault();
+      openDeviceContextMenu(device.instanceId, e.nativeEvent.clientX, e.nativeEvent.clientY);
+    }
+  };
+
   // === 1. Perforated Blanking Panels (TSMO FP-1.4 / 2.4 / 3.4 / 4.4) ===
   if (template.visualStyle === 'blank') {
     const earW = 0.032;
@@ -464,7 +490,12 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
 
     return (
       <group position={[center.x, center.y, center.z]} rotation={[0, rotationY, 0]}>
-        <group onClick={handleSelect} onDoubleClick={handleDoubleClick}>
+        <group
+          onClick={handleSelect}
+          onDoubleClick={handleDoubleClick}
+          onPointerDown={handlePointerDown}
+          onContextMenu={handleContextMenu}
+        >
           <mesh position={[-PANEL_WIDTH / 2 + earW / 2, 0, faceZ]} castShadow={!isXray} receiveShadow>
             <boxGeometry args={[earW, heightM, 0.003]} />
             <meshStandardMaterial
@@ -609,7 +640,12 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
 
     return (
       <group position={[center.x, center.y, center.z]} rotation={[0, rotationY, 0]}>
-        <group onClick={handleSelect} onDoubleClick={handleDoubleClick}>
+        <group
+          onClick={handleSelect}
+          onDoubleClick={handleDoubleClick}
+          onPointerDown={handlePointerDown}
+          onContextMenu={handleContextMenu}
+        >
           {/* Main perforated steel floor plate */}
           <mesh position={[0, trayY, 0]} castShadow={!isXray} receiveShadow>
             <boxGeometry args={[CHASSIS_WIDTH, 0.0045, depthM]} />
@@ -802,6 +838,8 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
           receiveShadow
           onClick={handleSelect}
           onDoubleClick={handleDoubleClick}
+          onPointerDown={handlePointerDown}
+          onContextMenu={handleContextMenu}
         >
           <boxGeometry args={[widthM, heightM, depthM]} />
           <meshStandardMaterial
@@ -821,6 +859,8 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
           position={[0, 0, halfDepth - 0.001]}
           onClick={handleSelect}
           onDoubleClick={handleDoubleClick}
+          onPointerDown={handlePointerDown}
+          onContextMenu={handleContextMenu}
         >
           <boxGeometry args={[widthM - 0.002, heightM - 0.002, 0.003]} />
           <meshStandardMaterial
@@ -990,7 +1030,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
               pendingPort?.deviceId === device.instanceId && pendingPort?.portId === port.id
             }
             isXray={isXray}
-            isCompatibleTarget={isPortCompatible(port.kind)}
+            isCompatibleTarget={isPortCompatible(port.kind, port.id)}
           />
         ))}
       </group>
@@ -1003,12 +1043,15 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
     template.visualStyle === 'mikrotik-sfp' ||
     template.visualStyle === 'mikrotik-router';
 
+  const isDlink = template.visualStyle === 'dlink-switch';
+
   const isActiveNetwork =
     template.visualStyle === 'switch-8' ||
     template.visualStyle === 'switch-16' ||
     template.visualStyle === 'switch-24' ||
     template.visualStyle === 'switch-48' ||
     template.visualStyle === 'router' ||
+    isDlink ||
     isLightMikrotik;
 
   const isServer =
@@ -1082,6 +1125,8 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
         castShadow={!isXray}
         onClick={handleSelect}
         onDoubleClick={handleDoubleClick}
+        onPointerDown={handlePointerDown}
+        onContextMenu={handleContextMenu}
       >
         <boxGeometry args={[CHASSIS_WIDTH, heightM, 0.005]} />
         <meshStandardMaterial
@@ -1236,10 +1281,147 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
         />
       </mesh>
 
-      {/* === Front Detailing: Switches & Routers (Status LED block, Reset button, Port Recess) === */}
-      {isActiveNetwork && !isXray && (
+      {/* === Front Detailing: Authentic MikroTik CRS / CCR Series === */}
+      {isLightMikrotik && !isXray && (
+        <group position={[0, 0, halfDepth + 0.001]}>
+          {/* Top thin signature accent strip (deep blue on CCR routers, slate on CRS switches) */}
+          <mesh position={[0, heightM / 2 - 0.0024, 0.0005]}>
+            <boxGeometry args={[CHASSIS_WIDTH - 0.008, 0.0026, 0.0008]} />
+            <meshStandardMaterial
+              color={template.visualStyle === 'mikrotik-router' ? '#1d4ed8' : '#334155'}
+              roughness={0.32}
+              metalness={0.35}
+            />
+          </mesh>
+
+          {/* Dark recessed port bezel bay (characteristic MikroTik contrast inset) */}
+          <mesh position={[0.008, -0.0012, 0.0002]}>
+            <boxGeometry args={[0.352, heightM * 0.64, 0.0008]} />
+            <meshStandardMaterial color="#1c222c" roughness={0.52} metalness={0.38} />
+          </mesh>
+
+          {/* PoE-Out amber header stripe on CRS328-24P */}
+          {template.hasPoe && (
+            <mesh position={[-0.042, heightM * 0.31, 0.0008]}>
+              <boxGeometry args={[0.23, 0.0024, 0.0006]} />
+              <meshBasicMaterial color="#f59e0b" />
+            </mesh>
+          )}
+
+          {/* Left MikroTik control & LED panel (PWR1, PWR2, USR, FAULT + Reset pinhole) */}
+          <group position={[-CHASSIS_WIDTH / 2 + 0.015, -0.002, 0.0008]}>
+            {[
+              { y: 0.0065, col: '#22c55e' },
+              { y: 0.0022, col: '#22c55e' },
+              { y: -0.0022, col: '#38bdf8' },
+              { y: -0.0065, col: '#64748b' },
+            ].map((led, i) => (
+              <mesh key={`mt-led-${i}`} position={[0, led.y, 0]}>
+                <boxGeometry args={[0.0032, 0.0018, 0.001]} />
+                <meshBasicMaterial color={led.col} />
+              </mesh>
+            ))}
+          </group>
+
+          {/* Right side: RouterOS OLED status badge (CCR) + USB 3.0 + Front intake vent slits */}
+          {template.visualStyle === 'mikrotik-router' ? (
+            <group position={[CHASSIS_WIDTH / 2 - 0.024, 0, 0.0008]}>
+              <mesh position={[0, 0.004, 0]}>
+                <boxGeometry args={[0.026, 0.011, 0.0012]} />
+                <meshStandardMaterial color="#0b2942" roughness={0.25} metalness={0.2} />
+              </mesh>
+              <Text
+                position={[0, 0.004, 0.0012]}
+                fontSize={0.0036}
+                color="#7dd3fc"
+                anchorX="center"
+                anchorY="middle"
+              >
+                CCR
+              </Text>
+              {/* Blue USB 3.0 service port */}
+              <mesh position={[-0.006, -0.008, 0]}>
+                <boxGeometry args={[0.009, 0.0042, 0.0012]} />
+                <meshStandardMaterial color="#2563eb" roughness={0.3} metalness={0.45} />
+              </mesh>
+              {/* Recessed RESET button */}
+              <mesh position={[0.007, -0.008, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                <cylinderGeometry args={[0.0016, 0.0016, 0.001, 8]} />
+                <meshBasicMaterial color="#0f172a" />
+              </mesh>
+            </group>
+          ) : (
+            <group position={[CHASSIS_WIDTH / 2 - 0.019, -0.001, 0.0007]}>
+              {/* Vertical intake vent slits typical of CRS3xx faceplates */}
+              {[-0.006, -0.002, 0.002, 0.006].map((vx, i) => (
+                <mesh key={`mt-v-${i}`} position={[vx, 0, 0]}>
+                  <boxGeometry args={[0.0016, heightM * 0.56, 0.0008]} />
+                  <meshBasicMaterial color="#334155" />
+                </mesh>
+              ))}
+            </group>
+          )}
+        </group>
+      )}
+
+      {/* === Front Detailing: Authentic D-Link DGS Series (Cyan/Amber Stripe, LED Mode Button, Port Groups) === */}
+      {isDlink && !isXray && (
+        <group position={[0, 0, halfDepth + 0.001]}>
+          {/* Top D-Link signature stripe (cyan for non-PoE, amber for PoE+) */}
+          <mesh position={[0, heightM / 2 - 0.0022, 0.0005]}>
+            <boxGeometry args={[CHASSIS_WIDTH - 0.008, 0.0028, 0.0008]} />
+            <meshStandardMaterial
+              color={template.hasPoe ? '#f59e0b' : '#00a3c4'}
+              roughness={0.32}
+              metalness={0.25}
+            />
+          </mesh>
+
+          {/* Left D-Link status module (Power / Link / Fan / PoE Max LEDs + circular LED Mode button) */}
+          <group position={[-CHASSIS_WIDTH / 2 + 0.024, -0.002, 0.0006]}>
+            <mesh>
+              <boxGeometry args={[0.026, heightM * 0.62, 0.0008]} />
+              <meshStandardMaterial color="#11161e" roughness={0.45} metalness={0.35} />
+            </mesh>
+            {[
+              { y: 0.007, col: '#22c55e' },
+              { y: 0.002, col: '#00a3c4' },
+              { y: -0.003, col: template.hasPoe ? '#f59e0b' : '#38bdf8' },
+              { y: -0.008, col: '#64748b' },
+            ].map((led, i) => (
+              <mesh key={`dl-led-${i}`} position={[-0.007, led.y, 0.0008]}>
+                <boxGeometry args={[0.0035, 0.002, 0.001]} />
+                <meshBasicMaterial color={led.col} />
+              </mesh>
+            ))}
+            {/* Signature silver circular LED Mode button */}
+            <mesh position={[0.006, -0.002, 0.001]} rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.0038, 0.0038, 0.0022, 12]} />
+              <meshStandardMaterial color="#cbd5e1" roughness={0.28} metalness={0.8} />
+            </mesh>
+          </group>
+
+          {/* Recessed dark port frame */}
+          <mesh position={[0.022, -0.001, 0.0002]}>
+            <boxGeometry args={[0.33, heightM * 0.64, 0.0007]} />
+            <meshStandardMaterial color="#141922" roughness={0.55} metalness={0.35} />
+          </mesh>
+
+          {/* Subtle D-Link right vent perforations */}
+          <group position={[CHASSIS_WIDTH / 2 - 0.016, 0, 0.0006]}>
+            {[-0.004, 0, 0.004].map((vx, i) => (
+              <mesh key={`dl-v-${i}`} position={[vx, 0, 0]}>
+                <boxGeometry args={[0.0018, heightM * 0.54, 0.0008]} />
+                <meshBasicMaterial color="#0b0f16" />
+              </mesh>
+            ))}
+          </group>
+        </group>
+      )}
+
+      {/* === Front Detailing: Generic Switches & Routers (Status LED block & Reset button) === */}
+      {isActiveNetwork && !isLightMikrotik && !isDlink && !isXray && (
         <group position={[0, 0, halfDepth + 0.0012]}>
-          {/* Left status LED matrix (PWR / SYS / PoE / FAN) */}
           <group position={[-CHASSIS_WIDTH / 2 + 0.017, -0.006, 0]}>
             {[
               { y: 0.0045, col: '#22c55e' },
@@ -1252,22 +1434,10 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
               </mesh>
             ))}
           </group>
-          {/* Recessed pinhole Reset button on right edge */}
           <mesh position={[CHASSIS_WIDTH / 2 - 0.014, -0.008, 0.0006]} rotation={[Math.PI / 2, 0, 0]}>
             <cylinderGeometry args={[0.0018, 0.0018, 0.001, 10]} />
             <meshBasicMaterial color="#0b0f16" />
           </mesh>
-          {/* MikroTik signature dark grille accent strip & status LCD indicator on CCR routers */}
-          {isLightMikrotik && (
-            <mesh position={[CHASSIS_WIDTH / 2 - 0.025, 0.006, 0.0006]}>
-              <boxGeometry args={[0.018, 0.009, 0.001]} />
-              <meshStandardMaterial
-                color={template.visualStyle === 'mikrotik-router' ? '#0c4a6e' : '#1e293b'}
-                roughness={0.35}
-                metalness={0.3}
-              />
-            </mesh>
-          )}
         </group>
       )}
 
@@ -1765,7 +1935,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
             pendingPort?.deviceId === device.instanceId && pendingPort?.portId === port.id
           }
           isXray={isXray}
-          isCompatibleTarget={isPortCompatible(port.kind)}
+          isCompatibleTarget={isPortCompatible(port.kind, port.id)}
         />
       ))}
     </group>

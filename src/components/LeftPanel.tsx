@@ -4,6 +4,7 @@ import {
   Cable,
   ChevronDown,
   ChevronRight,
+  Layers,
   Plus,
   RotateCcw,
   Search,
@@ -15,6 +16,8 @@ import {
   CATEGORY_LABELS,
   DEVICE_CATALOG,
   resolveDeviceTemplate,
+  VENDOR_LABELS,
+  VENDOR_ORDER,
 } from '../data/catalog';
 import { useRackStore } from '../store/useRackStore';
 import { CableType, DeviceCategory, FrontDoorType, RearDoorType } from '../types/rack';
@@ -43,20 +46,25 @@ const REAR_DOOR_OPTIONS: { id: RearDoorType; label: string }[] = [
   { id: 'solid', label: 'Сплошная' },
 ];
 const CATEGORIES: DeviceCategory[] = [
-  'network',
-  'mikrotik',
-  'desktop',
+  'switches',
+  'routers',
+  'patching',
   'server',
   'power',
   'accessory',
 ];
 
+type PoeFilter = 'all' | 'poe' | 'nopoe';
+type LayerFilter = 'all' | 'L1' | 'L2' | 'L3';
+
 export const LeftPanel: React.FC = () => {
   const [search, setSearch] = useState('');
+  const [poeFilter, setPoeFilter] = useState<PoeFilter>('all');
+  const [layerFilter, setLayerFilter] = useState<LayerFilter>('all');
   const [openCategories, setOpenCategories] = useState<Record<DeviceCategory, boolean>>({
-    network: false,
-    mikrotik: false,
-    desktop: false,
+    switches: false,
+    routers: false,
+    patching: false,
     server: false,
     power: false,
     accessory: false,
@@ -88,6 +96,7 @@ export const LeftPanel: React.FC = () => {
   const removeCable = useRackStore((s) => s.removeCable);
   const clearRack = useRackStore((s) => s.clearRack);
   const loadDemoRack = useRackStore((s) => s.loadDemoRack);
+  const loadFull47URack = useRackStore((s) => s.loadFull47URack);
 
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -96,6 +105,8 @@ export const LeftPanel: React.FC = () => {
       (item) =>
         item.name.toLowerCase().includes(q) ||
         item.shortName.toLowerCase().includes(q) ||
+        item.vendor.toLowerCase().includes(q) ||
+        (item.networkLayer ?? '').toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q)
     );
   }, [search]);
@@ -154,9 +165,96 @@ export const LeftPanel: React.FC = () => {
             </p>
 
             {CATEGORIES.map((cat) => {
-              const items = filteredCatalog.filter((item) => item.category === cat);
-              if (items.length === 0) return null;
+              const rawItems = filteredCatalog.filter((item) => item.category === cat);
+              if (rawItems.length === 0) return null;
+
+              const items =
+                cat === 'switches'
+                  ? rawItems.filter((item) => {
+                      if (poeFilter === 'poe' && !item.hasPoe) return false;
+                      if (poeFilter === 'nopoe' && item.hasPoe) return false;
+                      if (layerFilter === 'L1' && item.networkLayer !== 'L1') return false;
+                      if (
+                        layerFilter === 'L2' &&
+                        item.networkLayer !== 'L2' &&
+                        item.networkLayer !== 'L2+'
+                      ) {
+                        return false;
+                      }
+                      if (layerFilter === 'L3' && item.networkLayer !== 'L3') return false;
+                      return true;
+                    })
+                  : rawItems;
+
               const isOpen = search.trim().length > 0 || openCategories[cat];
+              const vendorsPresent = VENDOR_ORDER.filter((v) =>
+                items.some((item) => item.vendor === v)
+              );
+              const showVendorHeaders = vendorsPresent.length > 1;
+
+              const renderCatalogCard = (item: (typeof DEVICE_CATALOG)[number]) => {
+                const isPlacing = placingTemplateId === item.id;
+                const tooDeep = item.formFactor !== 'shelf' && item.depthMm > usableDepth;
+                return (
+                  <div
+                    key={item.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('text/plain', item.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                      startPlacingDevice(item.id);
+                    }}
+                    onDragEnd={() => {
+                      setHoveredUnit(null);
+                    }}
+                    className={`catalog-item ${isPlacing ? 'placing' : ''}`}
+                    onClick={() => startPlacingDevice(isPlacing ? null : item.id)}
+                    title={item.description}
+                  >
+                    <DeviceThumbnail template={item} />
+                    <div className="catalog-info">
+                      <div className="catalog-name">{item.name}</div>
+                      <div className="catalog-meta">
+                        {item.formFactor === 'shelf' ? (
+                          <span className="cat-tag shelf">На полку</span>
+                        ) : (
+                          <span>{item.uHeight}U</span>
+                        )}
+                        {item.networkLayer && (
+                          <span className="cat-tag layer">{item.networkLayer}</span>
+                        )}
+                        {item.category === 'switches' && (
+                          <span className={`cat-tag ${item.hasPoe ? 'poe' : 'nopoe'}`}>
+                            {item.hasPoe
+                              ? item.poeBudgetW
+                                ? `PoE ${item.poeBudgetW}Вт`
+                                : 'PoE'
+                              : 'Без PoE'}
+                          </span>
+                        )}
+                        <span className={tooDeep ? 'text-danger' : ''}>
+                          {item.formFactor === 'shelf' && item.widthMm
+                            ? `${item.widthMm}×${item.depthMm} мм`
+                            : `${item.depthMm} мм`}
+                        </span>
+                        {item.powerW > 0 && <span>{item.powerW} Вт</span>}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Быстро установить в свободный юнит"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        quickAddDevice(item.id);
+                      }}
+                    >
+                      <Plus size={14} />
+                    </button>
+                  </div>
+                );
+              };
+
               return (
                 <section key={cat} className="catalog-group">
                   <button
@@ -173,54 +271,64 @@ export const LeftPanel: React.FC = () => {
 
                   {isOpen && (
                     <div className="catalog-list">
-                      {items.map((item) => {
-                        const isPlacing = placingTemplateId === item.id;
-                        const tooDeep = item.depthMm > usableDepth;
-                        return (
-                          <div
-                            key={item.id}
-                            draggable
-                            onDragStart={(e) => {
-                              e.dataTransfer.setData('text/plain', item.id);
-                              e.dataTransfer.effectAllowed = 'copy';
-                              startPlacingDevice(item.id);
-                            }}
-                            onDragEnd={() => {
-                              setHoveredUnit(null);
-                            }}
-                            className={`catalog-item ${isPlacing ? 'placing' : ''}`}
-                            onClick={() => startPlacingDevice(isPlacing ? null : item.id)}
-                            title={item.description}
-                          >
-                            <DeviceThumbnail template={item} />
-                            <div className="catalog-info">
-                              <div className="catalog-name">{item.name}</div>
-                              <div className="catalog-meta">
-                                <span>
-                                  {item.formFactor === 'shelf' ? 'Полка' : `${item.uHeight}U`}
-                                </span>
-                                <span className={tooDeep ? 'text-danger' : ''}>
-                                  {item.formFactor === 'shelf' && item.widthMm
-                                    ? `${item.widthMm}×${item.depthMm} мм`
-                                    : `${item.depthMm} мм`}
-                                </span>
-                                {item.powerW > 0 && <span>{item.powerW} Вт</span>}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="Быстро установить в свободный юнит"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                quickAddDevice(item.id);
-                              }}
-                            >
-                              <Plus size={14} />
-                            </button>
+                      {cat === 'switches' && (
+                        <div className="switch-filters">
+                          <div className="filter-pill-row">
+                            {(
+                              [
+                                ['all', 'Все'],
+                                ['poe', 'С PoE'],
+                                ['nopoe', 'Без PoE'],
+                              ] as const
+                            ).map(([id, lbl]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                className={`filter-pill ${poeFilter === id ? 'active' : ''}`}
+                                onClick={() => setPoeFilter(id)}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
                           </div>
-                        );
-                      })}
+                          <div className="filter-pill-row">
+                            {(
+                              [
+                                ['all', 'Все уровни'],
+                                ['L1', 'L1'],
+                                ['L2', 'L2 / L2+'],
+                                ['L3', 'L3'],
+                              ] as const
+                            ).map(([id, lbl]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                className={`filter-pill ${layerFilter === id ? 'active' : ''}`}
+                                onClick={() => setLayerFilter(id)}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {items.length === 0 ? (
+                        <div className="catalog-empty-filter">
+                          Нет моделей по выбранным фильтрам
+                        </div>
+                      ) : showVendorHeaders ? (
+                        vendorsPresent.map((vendor) => (
+                          <div key={`${cat}-${vendor}`} className="vendor-subgroup">
+                            <div className="vendor-subhead">{VENDOR_LABELS[vendor]}</div>
+                            {items
+                              .filter((item) => item.vendor === vendor)
+                              .map(renderCatalogCard)}
+                          </div>
+                        ))
+                      ) : (
+                        items.map(renderCatalogCard)
+                      )}
                     </div>
                   )}
                 </section>
@@ -445,6 +553,10 @@ export const LeftPanel: React.FC = () => {
               <button type="button" className="secondary-btn" onClick={loadDemoRack}>
                 <RotateCcw size={14} />
                 Загрузить демо-проект (24U)
+              </button>
+              <button type="button" className="secondary-btn" onClick={loadFull47URack}>
+                <Layers size={14} />
+                Полная стойка 47U (ЦОД)
               </button>
               <button type="button" className="danger-btn" onClick={clearRack}>
                 <Trash2 size={14} />

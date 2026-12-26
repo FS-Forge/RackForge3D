@@ -4,8 +4,7 @@ contextBridge.exposeInMainWorld('rackforgeDesktop', {
   isDesktop: true,
   getAppInfo: () => ipcRenderer.invoke('app:get-info'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
-  downloadAndInstall: (assetUrl, assetName) =>
-    ipcRenderer.invoke('updater:download-and-install', { assetUrl, assetName }),
+  downloadAndInstall: (payload) => ipcRenderer.invoke('updater:download-and-install', payload),
   openReleasesPage: (url) => ipcRenderer.invoke('updater:open-releases', url),
   onUpdateProgress: (callback) => {
     const listener = (_event, progress) => callback(progress);

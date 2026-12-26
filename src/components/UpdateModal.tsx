@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import type { UpdateCheckResult, UpdateProgress } from '../types/desktop';
 
-const FALLBACK_VERSION = '0.4.2';
+const FALLBACK_VERSION = '0.5.0';
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/FS-Forge/RackForge3D/releases/latest';
 const GITHUB_RELEASES_PAGE = 'https://github.com/FS-Forge/RackForge3D/releases';
 
@@ -157,10 +157,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setDownloading(true);
     setInstallError(null);
     setProgress({ percent: 0, downloadedBytes: 0, totalBytes: result.assetSize || 0 });
-    const res = await window.rackforgeDesktop.downloadAndInstall(
-      result.assetUrl,
-      result.assetName
-    );
+    const res = await window.rackforgeDesktop.downloadAndInstall({
+      assetUrl: result.assetUrl,
+      assetName: result.assetName,
+      updateKind: result.updateKind,
+      latestVersion: result.latestVersion,
+      fallbackExeUrl: result.fallbackExeUrl,
+      fallbackExeName: result.fallbackExeName,
+    });
     if (!res.ok) {
       setDownloading(false);
       setInstallError(res.message);
@@ -305,7 +309,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 disabled={downloading}
               >
                 <Download size={14} />
-                {isDesktop ? 'Скачать и установить' : 'Скачать EXE'}
+                {isDesktop
+                  ? result.updateKind === 'hot'
+                    ? 'Быстро обновить (без переустановки)'
+                    : 'Скачать и тихо установить'
+                  : 'Скачать EXE'}
               </button>
             )}
           </div>

@@ -134,6 +134,7 @@ export const Rack2DWorkspace: React.FC = () => {
   const selectDevice = useRackStore((s) => s.selectDevice);
   const selectCable = useRackStore((s) => s.selectCable);
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
+  const openDeviceContextMenu = useRackStore((s) => s.openDeviceContextMenu);
   const startPlacingDevice = useRackStore((s) => s.startPlacingDevice);
   const placeDeviceAtUnit = useRackStore((s) => s.placeDeviceAtUnit);
   const placeDeviceOnShelf = useRackStore((s) => s.placeDeviceOnShelf);
@@ -265,8 +266,12 @@ export const Rack2DWorkspace: React.FC = () => {
     const isPending =
       pendingPort?.deviceId === dev.instanceId && pendingPort?.portId === port.id;
     const connColor = connectedPortMap.get(`${dev.instanceId}:${port.id}`);
+    const occupiedBlocked = Boolean(pendingPortKind) && Boolean(connColor) && !isPending;
     const incompatible =
-      Boolean(pendingPortKind) && !isPending && !checkPortCompatibility(pendingPortKind!, port.kind).ok;
+      occupiedBlocked ||
+      (Boolean(pendingPortKind) &&
+        !isPending &&
+        !checkPortCompatibility(pendingPortKind!, port.kind).ok);
 
     const isPower = port.kind === 'power-c13' || port.kind === 'power-c14';
     const isOptical = port.kind === 'sfp' || port.kind === 'fiber-lc';
@@ -395,11 +400,16 @@ export const Rack2DWorkspace: React.FC = () => {
           e.stopPropagation();
           selectDevice(dev.instanceId);
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openDeviceContextMenu(dev.instanceId, e.clientX, e.clientY);
+        }}
         onDoubleClick={(e) => {
           e.stopPropagation();
           startMovingDevice(dev.instanceId);
         }}
-        title={`${dev.label} (${tpl.name}) — 2×клик или перетащите для перемещения`}
+        title={`${dev.label} (${tpl.name}) — ПКМ: характеристики и меню · 2×клик: переместить`}
       >
         <svg width={PANEL_W_PX} height={hPx} viewBox={`0 0 ${PANEL_W_PX} ${hPx}`}>
           {/* 19" Rack Mount Ears ("Уши") with oval slots & M6 screws */}
@@ -493,6 +503,11 @@ export const Rack2DWorkspace: React.FC = () => {
                       e.stopPropagation();
                       selectDevice(child.instanceId);
                     }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openDeviceContextMenu(child.instanceId, e.clientX, e.clientY);
+                    }}
                   >
                     <rect
                       x={cx - cw / 2}
@@ -555,6 +570,45 @@ export const Rack2DWorkspace: React.FC = () => {
                   fill={tpl.accentColor}
                 />
               )}
+
+              {/* D-Link top signature stripe & LED Mode dot in 2D */}
+              {isPrimaryFace && tpl.visualStyle === 'dlink-switch' && (
+                <g>
+                  <rect
+                    x={EAR_W_PX + 1}
+                    y={1}
+                    width={BODY_W_PX - 2}
+                    height={2}
+                    fill={tpl.hasPoe ? '#f59e0b' : '#00a3c4'}
+                  />
+                  <circle cx={EAR_W_PX + 12} cy={hPx - 7} r={2} fill="#cbd5e1" stroke="#475569" strokeWidth={0.6} />
+                </g>
+              )}
+
+              {/* MikroTik dark recessed port bezel in 2D */}
+              {isPrimaryFace &&
+                (tpl.visualStyle === 'mikrotik-switch' ||
+                  tpl.visualStyle === 'mikrotik-sfp' ||
+                  tpl.visualStyle === 'mikrotik-router') && (
+                  <g>
+                    <rect
+                      x={EAR_W_PX + 1}
+                      y={1}
+                      width={BODY_W_PX - 2}
+                      height={1.8}
+                      fill={tpl.visualStyle === 'mikrotik-router' ? '#1d4ed8' : '#475569'}
+                    />
+                    <rect
+                      x={EAR_W_PX + 18}
+                      y={7.5}
+                      width={BODY_W_PX - 34}
+                      height={hPx - 10}
+                      rx={1}
+                      fill="#1e2530"
+                      opacity={0.85}
+                    />
+                  </g>
+                )}
 
               {/* Perforation pattern for TSMO FP blanking panels */}
               {isPrimaryFace && tpl.visualStyle === 'blank' && (

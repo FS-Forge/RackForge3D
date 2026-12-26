@@ -1,6 +1,6 @@
 {
   "name": "rackforge-3d",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "RackForge 3D — 2D/3D проектирование серверных шкафов, трассировка кабелей и чертежи ГОСТ",
   "author": "FS-Forge",
   "private": true,
@@ -10,8 +10,9 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "build:icon": "node build/generate-icon.mjs",
+    "build:hot": "node build/pack-hot-update.mjs",
     "electron:start": "npm run build && electron .",
-    "build:exe": "npm run build:icon && npm run build && electron-builder --win --publish never"
+    "build:exe": "npm run build:icon && npm run build && electron-builder --win --publish never && npm run build:hot"
   },
   "dependencies": {
     "@react-three/drei": "^9.117.3",
