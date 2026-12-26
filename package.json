@@ -1,6 +1,6 @@
 {
   "name": "rackforge-3d",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "RackForge 3D — 2D/3D проектирование серверных шкафов, трассировка кабелей и чертежи ГОСТ",
   "author": "FS-Forge",
   "private": true,

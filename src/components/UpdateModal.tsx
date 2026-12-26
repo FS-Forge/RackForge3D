@@ -6,10 +6,12 @@ import {
   RefreshCw,
   X,
   AlertTriangle,
+  History,
 } from 'lucide-react';
+import { APP_CHANGELOG } from '../data/changelog';
 import type { UpdateCheckResult, UpdateProgress } from '../types/desktop';
 
-const FALLBACK_VERSION = '0.5.0';
+const FALLBACK_VERSION = '0.5.1';
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/FS-Forge/RackForge3D/releases/latest';
 const GITHUB_RELEASES_PAGE = 'https://github.com/FS-Forge/RackForge3D/releases';
 
@@ -40,7 +42,6 @@ export async function checkUpdatesUnified(): Promise<UpdateCheckResult> {
     return window.rackforgeDesktop.checkForUpdates();
   }
 
-  // Fallback for browser mode: check GitHub Releases API directly
   try {
     const res = await fetch(GITHUB_RELEASES_API, {
       headers: { Accept: 'application/vnd.github+json' },
@@ -89,6 +90,8 @@ export async function checkUpdatesUnified(): Promise<UpdateCheckResult> {
       status: 'up-to-date',
       currentVersion: FALLBACK_VERSION,
       latestVersion,
+      releaseName: data.name || `RackForge 3D v${latestVersion}`,
+      releaseNotes: String(data.body || '').trim(),
       releaseUrl: data.html_url || GITHUB_RELEASES_PAGE,
       message: `Установлена актуальная версия v${FALLBACK_VERSION}.`,
     };
@@ -122,6 +125,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [installError, setInstallError] = useState<string | null>(null);
 
   const isDesktop = Boolean(window.rackforgeDesktop?.isDesktop);
+  const currentVersion = result?.currentVersion || FALLBACK_VERSION;
 
   useEffect(() => {
     if (!window.rackforgeDesktop) return;
@@ -187,7 +191,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         if (!downloading) onClose();
       }}
     >
-      <div className="update-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="update-modal update-modal-wide" onClick={(e) => e.stopPropagation()}>
         <div className="update-modal-header">
           <div className="update-modal-title">
             <RefreshCw size={16} className={checking ? 'spin-icon' : ''} />
@@ -207,7 +211,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         <div className="update-modal-body">
           <div className="update-meta-row">
             <span>Текущая версия:</span>
-            <strong>v{result?.currentVersion || FALLBACK_VERSION}</strong>
+            <strong>v{currentVersion}</strong>
             <span className="update-env-tag">{isDesktop ? 'Desktop EXE' : 'Web'}</span>
           </div>
 
@@ -236,16 +240,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </div>
 
               {result.status === 'available' && (
-                <div className="update-release-card">
+                <div className="update-release-card highlight">
                   <div className="update-release-head">
-                    <strong>{result.releaseName || `Версия v${result.latestVersion}`}</strong>
+                    <strong>
+                      Что нового в {result.releaseName || `v${result.latestVersion}`}
+                    </strong>
                     {result.assetSize ? (
                       <span className="mono-badge">{formatBytes(result.assetSize)}</span>
                     ) : null}
                   </div>
-                  {result.releaseNotes && (
+                  {result.releaseNotes ? (
                     <pre className="update-release-notes">{result.releaseNotes}</pre>
-                  )}
+                  ) : null}
                 </div>
               )}
             </>
@@ -277,6 +283,39 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <span>{installError}</span>
             </div>
           )}
+
+          {/* Persistent Changelog — always visible even after updating to the latest version */}
+          <div className="changelog-section">
+            <div className="changelog-section-head">
+              <History size={14} />
+              <span>История изменений версий</span>
+            </div>
+            <div className="changelog-scroll">
+              {APP_CHANGELOG.map((entry) => {
+                const isCurrent = entry.version === currentVersion;
+                return (
+                  <div
+                    key={entry.version}
+                    className={`changelog-entry ${isCurrent ? 'current' : ''}`}
+                  >
+                    <div className="changelog-entry-head">
+                      <div className="changelog-ver-group">
+                        <strong>v{entry.version}</strong>
+                        {isCurrent && <span className="changelog-current-tag">Установлена</span>}
+                      </div>
+                      <span className="changelog-date">{entry.date}</span>
+                    </div>
+                    <div className="changelog-entry-title">{entry.title}</div>
+                    <ul className="changelog-list">
+                      {entry.items.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         <div className="update-modal-footer">

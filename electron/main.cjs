@@ -341,6 +341,8 @@ ipcMain.handle('updater:check', async () => {
       status: 'up-to-date',
       currentVersion,
       latestVersion,
+      releaseName: release.name || `RackForge 3D v${latestVersion}`,
+      releaseNotes: String(release.body || '').trim(),
       releaseUrl: release.html_url || RELEASES_PAGE_URL,
       message: `Установлена актуальная версия v${currentVersion}.`,
     };

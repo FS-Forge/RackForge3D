@@ -31,12 +31,15 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run build:exe
 
+      - name: Extract human-readable release notes from CHANGELOG.md
+        run: node build/extract-release-notes.mjs
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: RackForge 3D ${{ github.ref_name }}
-          generate_release_notes: true
+          body_path: release/RELEASE_NOTES.md
           files: |
             release/RackForge3D-app-dist.zip
             release/RackForge3D-*-Portable.exe
