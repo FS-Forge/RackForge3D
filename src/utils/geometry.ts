@@ -845,3 +845,51 @@ export function estimateCableLengthMeters(curve: THREE.Curve<THREE.Vector3>): nu
   if (raw <= 2.0) return 2.0;
   return Math.ceil(raw * 2) / 2;
 }
+
+export interface RackOccupancyStats {
+  frontUsedU: number;
+  rearUsedU: number;
+  shelfDeviceCount: number;
+  totalPowerW: number;
+  totalWeightKg: number;
+}
+
+/**
+ * Accurately computes rack occupancy separately for Front rails, Rear rails,
+ * and non-rackmount devices resting on shelves (prevents Front+Rear > totalUnits bugs).
+ */
+export function computeRackStats(
+  devices: PlacedDevice[],
+  resolveTpl: (dev: PlacedDevice) => DeviceTemplate | null
+): RackOccupancyStats {
+  const frontSet = new Set<number>();
+  const rearSet = new Set<number>();
+  let shelfDeviceCount = 0;
+  let totalPowerW = 0;
+  let totalWeightKg = 0;
+
+  for (const dev of devices) {
+    const tpl = resolveTpl(dev);
+    if (!tpl) continue;
+    totalPowerW += tpl.powerW;
+    totalWeightKg += tpl.weightKg;
+
+    if (dev.shelfId) {
+      shelfDeviceCount += 1;
+      continue;
+    }
+
+    const targetSet = dev.mountSide === 'rear' ? rearSet : frontSet;
+    for (let u = dev.startUnit; u < dev.startUnit + tpl.uHeight; u++) {
+      targetSet.add(u);
+    }
+  }
+
+  return {
+    frontUsedU: frontSet.size,
+    rearUsedU: rearSet.size,
+    shelfDeviceCount,
+    totalPowerW,
+    totalWeightKg,
+  };
+}

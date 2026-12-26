@@ -10,6 +10,7 @@ import {
   Search,
   Sliders,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import {
   CABLE_COLOR_PRESETS,
@@ -22,6 +23,8 @@ import {
 import { useRackStore } from '../store/useRackStore';
 import { CableType, DeviceCategory, FrontDoorType, RearDoorType } from '../types/rack';
 import { getUsableDepthMm } from '../utils/geometry';
+import { BatchPatchModal } from './BatchPatchModal';
+import { CustomDeviceModal } from './CustomDeviceModal';
 import { DeviceThumbnail } from './DeviceThumbnail';
 
 const UNIT_PRESETS = [9, 12, 18, 24, 32, 42, 47];
@@ -61,6 +64,8 @@ export const LeftPanel: React.FC = () => {
   const [search, setSearch] = useState('');
   const [poeFilter, setPoeFilter] = useState<PoeFilter>('all');
   const [layerFilter, setLayerFilter] = useState<LayerFilter>('all');
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [customModalOpen, setCustomModalOpen] = useState(false);
   const [openCategories, setOpenCategories] = useState<Record<DeviceCategory, boolean>>({
     switches: false,
     routers: false,
@@ -80,6 +85,7 @@ export const LeftPanel: React.FC = () => {
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const customTemplates = useRackStore((s) => s.customTemplates);
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
   const selectedCableId = useRackStore((s) => s.selectedCableId);
 
@@ -91,6 +97,7 @@ export const LeftPanel: React.FC = () => {
   const startPlacingDevice = useRackStore((s) => s.startPlacingDevice);
   const setHoveredUnit = useRackStore((s) => s.setHoveredUnit);
   const quickAddDevice = useRackStore((s) => s.quickAddDevice);
+  const removeCustomTemplate = useRackStore((s) => s.removeCustomTemplate);
   const setCableSettings = useRackStore((s) => s.setCableSettings);
   const selectCable = useRackStore((s) => s.selectCable);
   const removeCable = useRackStore((s) => s.removeCable);
@@ -98,10 +105,15 @@ export const LeftPanel: React.FC = () => {
   const loadDemoRack = useRackStore((s) => s.loadDemoRack);
   const loadFull47URack = useRackStore((s) => s.loadFull47URack);
 
+  const allCatalog = useMemo(
+    () => [...DEVICE_CATALOG, ...customTemplates],
+    [customTemplates]
+  );
+
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return DEVICE_CATALOG;
-    return DEVICE_CATALOG.filter(
+    if (!q) return allCatalog;
+    return allCatalog.filter(
       (item) =>
         item.name.toLowerCase().includes(q) ||
         item.shortName.toLowerCase().includes(q) ||
@@ -109,7 +121,7 @@ export const LeftPanel: React.FC = () => {
         (item.networkLayer ?? '').toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q)
     );
-  }, [search]);
+  }, [search, allCatalog]);
 
   const usableDepth = getUsableDepthMm(rack.depthMm);
 
@@ -159,6 +171,16 @@ export const LeftPanel: React.FC = () => {
                 placeholder="Поиск оборудования..."
               />
             </div>
+
+            <button
+              type="button"
+              className="secondary-btn full"
+              onClick={() => setCustomModalOpen(true)}
+            >
+              <Wrench size={14} />
+              + Конструктор своей модели
+              {customTemplates.length > 0 ? ` (${customTemplates.length})` : ''}
+            </button>
 
             <p className="hint-line">
               Перетащите модель на нужный юнит в 3D или кликните по ней для выбора слота. Кнопка «+» — автоустановка.
@@ -240,17 +262,32 @@ export const LeftPanel: React.FC = () => {
                         {item.powerW > 0 && <span>{item.powerW} Вт</span>}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Быстро установить в свободный юнит"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        quickAddDevice(item.id);
-                      }}
-                    >
-                      <Plus size={14} />
-                    </button>
+                    <div className="catalog-item-actions">
+                      {item.isCustom && (
+                        <button
+                          type="button"
+                          className="icon-btn danger-hover"
+                          title="Удалить пользовательскую модель из библиотеки"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeCustomTemplate(item.id);
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Быстро установить в свободный юнит"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          quickAddDevice(item.id);
+                        }}
+                      >
+                        <Plus size={14} />
+                      </button>
+                    </div>
                   </div>
                 );
               };
@@ -572,6 +609,16 @@ export const LeftPanel: React.FC = () => {
               Кликните по любому порту на 3D-модели или в инспекторе справа, затем по второму порту.
             </p>
 
+            <button
+              type="button"
+              className="secondary-btn full"
+              onClick={() => setBatchModalOpen(true)}
+              title="Соединить сразу диапазон портов (например, PP 1–24 → SW 1–24) за один клик"
+            >
+              <Layers size={14} />
+              Массовый патч диапазоном (1–24)
+            </button>
+
             <div className="field">
               <label>Схема укладки в стойке</label>
               <div className="segmented full">
@@ -715,6 +762,16 @@ export const LeftPanel: React.FC = () => {
           </div>
         )}
       </div>
+
+      <BatchPatchModal
+        open={batchModalOpen}
+        onClose={() => setBatchModalOpen(false)}
+      />
+
+      <CustomDeviceModal
+        open={customModalOpen}
+        onClose={() => setCustomModalOpen(false)}
+      />
     </aside>
   );
 };

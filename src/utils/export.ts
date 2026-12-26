@@ -1,6 +1,11 @@
 import { resolveDeviceTemplate } from '../data/catalog';
 import { CableConnection, PlacedDevice, RackConfig, RackProjectFile } from '../types/rack';
-import { buildCableCurve, estimateCableLengthMeters, getPortWorldTransform } from './geometry';
+import {
+  buildCableCurve,
+  computeRackStats,
+  estimateCableLengthMeters,
+  getPortWorldTransform,
+} from './geometry';
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -83,9 +88,6 @@ export function exportSpecCsv(
   );
 
   const sortedDevices = [...devices].sort((a, b) => b.startUnit - a.startUnit);
-  let totalPower = 0;
-  let totalWeight = 0;
-  let totalU = 0;
 
   for (const dev of sortedDevices) {
     const tpl = resolveDeviceTemplate(dev);
@@ -96,9 +98,6 @@ export function exportSpecCsv(
       : tpl.uHeight > 1
         ? `${dev.startUnit}-${endU}U`
         : `${dev.startUnit}U`;
-    totalPower += tpl.powerW;
-    totalWeight += tpl.weightKg;
-    if (!dev.shelfId) totalU += tpl.uHeight;
 
     lines.push(
       [
@@ -116,8 +115,18 @@ export function exportSpecCsv(
     );
   }
 
+  const stats = computeRackStats(devices, resolveDeviceTemplate);
   lines.push(
-    ['ИТОГО', '', '', `Позиций: ${sortedDevices.length}`, totalU, '', totalPower, totalWeight.toFixed(1)]
+    [
+      'ИТОГО',
+      '',
+      '',
+      `Позиций: ${sortedDevices.length} (На полках: ${stats.shelfDeviceCount})`,
+      `Фронт: ${stats.frontUsedU}U / Тыл: ${stats.rearUsedU}U`,
+      '',
+      stats.totalPowerW,
+      stats.totalWeightKg.toFixed(1),
+    ]
       .map(escapeCsvCell)
       .join(';')
   );

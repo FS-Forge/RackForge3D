@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { DEVICE_CATALOG_MAP, resolveDeviceTemplate } from '../data/catalog';
 import { useRackStore } from '../store/useRackStore';
 import { CameraPreset } from '../types/rack';
+import { computeRackStats } from '../utils/geometry';
 
 const VIEW_GIZMO_BUTTONS: {
   id: CameraPreset;
@@ -115,19 +116,10 @@ export const ViewportHud: React.FC = () => {
     return () => clearTimeout(timer);
   }, [statusToast, setToast]);
 
-  const stats = useMemo(() => {
-    let usedU = 0;
-    let totalW = 0;
-    let totalKg = 0;
-    for (const dev of devices) {
-      const tpl = resolveDeviceTemplate(dev);
-      if (!tpl) continue;
-      if (!dev.shelfId) usedU += tpl.uHeight;
-      totalW += tpl.powerW;
-      totalKg += tpl.weightKg;
-    }
-    return { usedU, totalW, totalKg };
-  }, [devices]);
+  const stats = useMemo(
+    () => computeRackStats(devices, resolveDeviceTemplate),
+    [devices]
+  );
 
   const placingTemplate = placingTemplateId ? DEVICE_CATALOG_MAP[placingTemplateId] : null;
   const movingDevice = movingDeviceId
@@ -246,18 +238,30 @@ export const ViewportHud: React.FC = () => {
       {/* Bottom-right telemetry strip */}
       <div className="hud-telemetry">
         <div className="tele-item">
-          <span>Юниты</span>
+          <span>Фронт</span>
           <strong>
-            {stats.usedU} / {rack.units}U
+            {stats.frontUsedU} / {rack.units}U
           </strong>
         </div>
         <div className="tele-item">
+          <span>Тыл</span>
+          <strong>
+            {stats.rearUsedU} / {rack.units}U
+          </strong>
+        </div>
+        {stats.shelfDeviceCount > 0 && (
+          <div className="tele-item">
+            <span>На полках</span>
+            <strong>{stats.shelfDeviceCount} шт.</strong>
+          </div>
+        )}
+        <div className="tele-item">
           <span>Нагрузка</span>
-          <strong>{stats.totalW} Вт</strong>
+          <strong>{stats.totalPowerW} Вт</strong>
         </div>
         <div className="tele-item">
           <span>Вес</span>
-          <strong>{stats.totalKg.toFixed(1)} кг</strong>
+          <strong>{stats.totalWeightKg.toFixed(1)} кг</strong>
         </div>
         <div className="tele-item">
           <span>Кабели</span>

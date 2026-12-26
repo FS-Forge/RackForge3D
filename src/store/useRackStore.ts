@@ -2,8 +2,12 @@ import { create } from 'zustand';
 import {
   checkPortCompatibility,
   DEVICE_CATALOG_MAP,
+  getCustomTemplates,
   getDefaultServerConfig,
+  mergeCustomTemplates,
+  registerCustomTemplate,
   resolveDeviceTemplate,
+  unregisterCustomTemplate,
 } from '../data/catalog';
 import { FULL_47U_CABLES, FULL_47U_DEVICES, FULL_47U_RACK } from '../data/preset47u';
 import {
@@ -12,6 +16,7 @@ import {
   CableType,
   CameraPreset,
   CustomServerConfig,
+  DeviceTemplate,
   GostSettings,
   PlacedDevice,
   RackConfig,
@@ -74,6 +79,7 @@ interface RackStoreState {
   rack: RackConfig;
   devices: PlacedDevice[];
   cables: CableConnection[];
+  customTemplates: DeviceTemplate[];
 
   historyPast: HistorySnapshot[];
   historyFuture: HistorySnapshot[];
@@ -152,6 +158,17 @@ interface RackStoreState {
 
   setCableSettings: (patch: { type?: CableType; color?: string; sag?: number }) => void;
   clickPort: (deviceId: string, portId: string) => void;
+  addCablesBatch: (
+    pairs: {
+      fromDeviceId: string;
+      fromPortId: string;
+      toDeviceId: string;
+      toPortId: string;
+      type: CableType;
+      color: string;
+      label: string;
+    }[]
+  ) => number;
   cancelPendingPort: () => void;
   selectCable: (cableId: string | null) => void;
   updateCable: (
@@ -159,6 +176,10 @@ interface RackStoreState {
     patch: Partial<Pick<CableConnection, 'label' | 'color' | 'sag' | 'route'>>
   ) => void;
   removeCable: (cableId: string) => void;
+
+  saveCustomTemplate: (tpl: DeviceTemplate) => void;
+  removeCustomTemplate: (templateId: string) => void;
+  importCustomTemplatesList: (list: DeviceTemplate[]) => number;
 
   clearRack: () => void;
   loadDemoRack: () => void;
@@ -558,6 +579,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
   rack: { ...DEMO_RACK },
   devices: DEMO_DEVICES.map((d) => ({ ...d })),
   cables: DEMO_CABLES.map((c) => ({ ...c })),
+  customTemplates: getCustomTemplates(),
 
   historyPast: [],
   historyFuture: [],
@@ -1375,6 +1397,78 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
 
   cancelPendingPort: () => set({ pendingPort: null }),
 
+  addCablesBatch: (pairs) => {
+    const state = get();
+    if (state.readOnly || pairs.length === 0) return 0;
+
+    const occupied = new Set<string>();
+    for (const c of state.cables) {
+      occupied.add(`${c.fromDeviceId}:${c.fromPortId}`);
+      occupied.add(`${c.toDeviceId}:${c.toPortId}`);
+    }
+
+    const created: CableConnection[] = [];
+    for (const p of pairs) {
+      const k1 = `${p.fromDeviceId}:${p.fromPortId}`;
+      const k2 = `${p.toDeviceId}:${p.toPortId}`;
+      if (k1 === k2 || occupied.has(k1) || occupied.has(k2)) continue;
+      occupied.add(k1);
+      occupied.add(k2);
+      created.push({
+        id: makeId('cab'),
+        fromDeviceId: p.fromDeviceId,
+        fromPortId: p.fromPortId,
+        toDeviceId: p.toDeviceId,
+        toPortId: p.toPortId,
+        type: p.type,
+        color: p.color,
+        label: p.label,
+        sag: state.activeCableSag,
+      });
+    }
+
+    if (created.length === 0) {
+      set({ statusToast: 'Нет свободных совместимых портов для массовой коммутации' });
+      return 0;
+    }
+
+    set({
+      ...pushHistory(state),
+      cables: [...state.cables, ...created],
+      pendingPort: null,
+      statusToast: `Проложено кабелей диапазоном: ${created.length} шт.`,
+    });
+    return created.length;
+  },
+
+  saveCustomTemplate: (tpl) => {
+    const updated = registerCustomTemplate(tpl);
+    set({
+      customTemplates: updated,
+      statusToast: `Пользовательская модель сохранена: ${tpl.name}`,
+    });
+  },
+
+  removeCustomTemplate: (templateId) => {
+    const updated = unregisterCustomTemplate(templateId);
+    set((state) => ({
+      customTemplates: updated,
+      placingTemplateId: state.placingTemplateId === templateId ? null : state.placingTemplateId,
+      statusToast: 'Пользовательская модель удалена из библиотеки',
+    }));
+  },
+
+  importCustomTemplatesList: (list) => {
+    const before = getCustomTemplates().length;
+    const updated = mergeCustomTemplates(list);
+    const added = Math.max(0, updated.length - before);
+    set({
+      customTemplates: updated,
+      statusToast: `Импортировано пользовательских моделей: ${list.length} (новых: ${added})`,
+    });
+    return list.length;
+  },
+
   selectCable: (cableId) =>
     set({
       selectedCableId: cableId,
@@ -1438,7 +1532,11 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     })),
 
   importProject: (data) =>
-    set(() => {
+    set((state) => {
+      const mergedCustom =
+        Array.isArray(data.customTemplates) && data.customTemplates.length > 0
+          ? mergeCustomTemplates(data.customTemplates)
+          : state.customTemplates;
       const legacy = data.rack as Partial<RackConfig> & {
         showFrontDoor?: boolean;
         showRearDoor?: boolean;
@@ -1457,6 +1555,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
         gost: data.gost ? { ...DEFAULT_GOST, ...data.gost } : DEFAULT_GOST,
         devices: Array.isArray(data.devices) ? data.devices : [],
         cables: Array.isArray(data.cables) ? data.cables : [],
+        customTemplates: mergedCustom,
         selectedDeviceId: null,
         selectedCableId: null,
         pendingPort: null,
@@ -1467,6 +1566,8 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
 
   exportProject: () => {
     const state = get();
+    const usedIds = new Set(state.devices.map((d) => d.templateId));
+    const usedCustom = state.customTemplates.filter((t) => usedIds.has(t.id));
     return {
       version: 1,
       savedAt: new Date().toISOString(),
@@ -1474,6 +1575,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       devices: state.devices,
       cables: state.cables,
       gost: state.gost,
+      ...(usedCustom.length > 0 ? { customTemplates: usedCustom } : {}),
     };
   },
 

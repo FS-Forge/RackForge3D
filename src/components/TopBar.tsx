@@ -2,10 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Cable,
   Camera,
+  ChevronDown,
   Download,
   FileSpreadsheet,
   FolderOpen,
   Globe,
+  HelpCircle,
   LayoutGrid,
   Layers,
   Moon,
@@ -30,6 +32,7 @@ import {
   exportSpecCsv,
   exportStandaloneHtml,
 } from '../utils/export';
+import { HelpGuideModal, InteractiveTourOverlay } from './HelpGuideModal';
 import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 
 interface TopBarProps {
@@ -39,21 +42,30 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgPopoverRef = useRef<HTMLDivElement | null>(null);
+  const fileMenuRef = useRef<HTMLDivElement | null>(null);
+
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
   const [exportingHtml, setExportingHtml] = useState(false);
 
   useEffect(() => {
-    if (!bgMenuOpen) return;
+    if (!bgMenuOpen && !fileMenuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (bgPopoverRef.current && !bgPopoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (bgMenuOpen && bgPopoverRef.current && !bgPopoverRef.current.contains(target)) {
         setBgMenuOpen(false);
+      }
+      if (fileMenuOpen && fileMenuRef.current && !fileMenuRef.current.contains(target)) {
+        setFileMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [bgMenuOpen]);
+  }, [bgMenuOpen, fileMenuOpen]);
 
   useEffect(() => {
     if (!window.rackforgeDesktop) return;
@@ -88,8 +100,9 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const setToast = useRackStore((s) => s.setToast);
 
   const handleSaveJson = () => {
+    setFileMenuOpen(false);
     exportProjectJson(exportProject());
-    setToast('Проект сохранен в JSON');
+    setToast('Проект сохранён в JSON');
   };
 
   const handleLoadJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -112,22 +125,25 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   };
 
   const handleScreenshot = () => {
+    setFileMenuOpen(false);
     const dataUrl = onTakeScreenshot();
     if (!dataUrl) {
-      setToast('Не удалось снять кадр 3D-сцены');
+      setToast('Скриншот доступен в 3D-режиме или Трассировке (X-Ray)');
       return;
     }
     exportScreenshotPng(dataUrl, rack.name);
-    setToast('Скриншот 3D-вида сохранен (PNG)');
+    setToast('Скриншот 3D-вида сохранён (PNG)');
   };
 
   const handleExportCsv = () => {
+    setFileMenuOpen(false);
     exportSpecCsv(rack, devices, cables);
     setToast('Спецификация и кабельный журнал выгружены (CSV)');
   };
 
   const handleExportHtml = async () => {
     if (exportingHtml) return;
+    setFileMenuOpen(false);
     setExportingHtml(true);
     const res = await exportStandaloneHtml(exportProject(), theme, canvasBgColor);
     setExportingHtml(false);
@@ -175,7 +191,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
       </div>
 
       <div className="topbar-center">
-        <div className="segmented" role="tablist" aria-label="Режим работы">
+        <div className="segmented" role="tablist" aria-label="Режим работы" data-tour="mode-tabs">
           <button
             type="button"
             className={`seg-btn ${mode === '2d' ? 'active' : ''}`}
@@ -216,23 +232,37 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
       <div className="topbar-right">
         <button
           type="button"
+          className="icon-btn"
+          onClick={() => setHelpOpen(true)}
+          title="Быстрый старт, шпаргалка клавиш и интерактивный тур"
+        >
+          <HelpCircle size={15} />
+        </button>
+
+        <button
+          type="button"
+          data-tour="update-btn"
           className={`tool-btn ${updateInfo?.status === 'available' ? 'update-ready' : ''}`}
           onClick={() => setUpdateModalOpen(true)}
           title={
             updateInfo?.status === 'available'
               ? `Доступно обновление v${updateInfo.latestVersion}`
-              : 'Проверить обновления с GitHub'
+              : 'Проверить обновления и историю версий'
           }
         >
           <RefreshCw size={14} />
           Обновить
           {updateInfo?.status === 'available' && <span className="update-dot" />}
         </button>
+
         <div className="bg-picker-wrap" ref={bgPopoverRef}>
           <button
             type="button"
             className={`tool-btn ${bgMenuOpen ? 'active' : ''}`}
-            onClick={() => setBgMenuOpen((v) => !v)}
+            onClick={() => {
+              setBgMenuOpen((v) => !v);
+              setFileMenuOpen(false);
+            }}
             title="Изменить цвет фона сцены (независимо от темы)"
           >
             <Palette size={14} />
@@ -284,16 +314,19 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
             </div>
           )}
         </div>
+
         <button
           type="button"
           className="tool-btn"
           onClick={toggleTheme}
-          title={theme === 'dark' ? 'Переключить на светлую тему' : 'Переключить на темную тему'}
+          title={theme === 'dark' ? 'Переключить на светлую тему' : 'Переключить на тёмную тему'}
         >
           {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-          {theme === 'dark' ? 'Светлая' : 'Темная'}
+          {theme === 'dark' ? 'Светлая' : 'Тёмная'}
         </button>
+
         <div className="divider-v" />
+
         <input
           ref={fileInputRef}
           type="file"
@@ -301,34 +334,78 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
           style={{ display: 'none' }}
           onChange={handleLoadJson}
         />
-        <button type="button" className="tool-btn" onClick={() => fileInputRef.current?.click()} title="Открыть проект JSON">
-          <FolderOpen size={14} />
-          Открыть
-        </button>
-        <button type="button" className="tool-btn" onClick={handleSaveJson} title="Сохранить проект JSON">
-          <Download size={14} />
-          JSON
-        </button>
-        <button
-          type="button"
-          className="tool-btn"
-          disabled={exportingHtml}
-          onClick={handleExportHtml}
-          title="Выгрузить автономный оффлайн-HTML просмотрщик для заказчика (3D, X-Ray, 2D, ГОСТ)"
-        >
-          <Globe size={14} />
-          {exportingHtml ? 'HTML…' : 'HTML'}
-        </button>
-        {(mode === 'build' || mode === 'cable') && (
-          <button type="button" className="tool-btn" onClick={handleScreenshot} title="Скачать рендер PNG">
-            <Camera size={14} />
-            PNG
+
+        {/* Compact File / Export dropdown menu (replaces 5 separate buttons) */}
+        <div className="bg-picker-wrap" ref={fileMenuRef} data-tour="file-menu">
+          <button
+            type="button"
+            className="tool-btn primary"
+            onClick={() => {
+              setFileMenuOpen((v) => !v);
+              setBgMenuOpen(false);
+            }}
+            title="Открыть, сохранить или экспортировать проект"
+          >
+            <FolderOpen size={14} />
+            {exportingHtml ? 'Экспорт…' : 'Файл / Экспорт'}
+            <ChevronDown size={13} />
           </button>
-        )}
-        <button type="button" className="tool-btn primary" onClick={handleExportCsv} title="Выгрузить спецификацию и кабельный журнал">
-          <FileSpreadsheet size={14} />
-          BOM / CSV
-        </button>
+
+          {fileMenuOpen && (
+            <div className="file-dropdown-menu">
+              <button
+                type="button"
+                className="ctx-menu-item"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  fileInputRef.current?.click();
+                }}
+              >
+                <FolderOpen size={14} />
+                <div>
+                  <strong>Открыть проект (JSON)</strong>
+                  <span>Загрузить сохранённый файл стойки</span>
+                </div>
+              </button>
+              <button type="button" className="ctx-menu-item" onClick={handleSaveJson}>
+                <Download size={14} />
+                <div>
+                  <strong>Сохранить проект (JSON)</strong>
+                  <span>Файл проекта со всеми кабелями и ГОСТ</span>
+                </div>
+              </button>
+              <div className="ctx-menu-sep" />
+              <button
+                type="button"
+                className="ctx-menu-item primary"
+                disabled={exportingHtml}
+                onClick={handleExportHtml}
+              >
+                <Globe size={14} />
+                <div>
+                  <strong>Экспорт HTML для заказчика</strong>
+                  <span>Один оффлайн-файл: 3D, X-Ray, 2D, ГОСТ</span>
+                </div>
+              </button>
+              {(mode === 'build' || mode === 'cable') && (
+                <button type="button" className="ctx-menu-item" onClick={handleScreenshot}>
+                  <Camera size={14} />
+                  <div>
+                    <strong>Скриншот 3D-вида (PNG)</strong>
+                    <span>Текущий ракурс камеры в высоком качестве</span>
+                  </div>
+                </button>
+              )}
+              <button type="button" className="ctx-menu-item" onClick={handleExportCsv}>
+                <FileSpreadsheet size={14} />
+                <div>
+                  <strong>Спецификация BOM / CSV</strong>
+                  <span>Состав шкафа и кабельный журнал для Excel</span>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <UpdateModal
@@ -336,6 +413,17 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
         onClose={() => setUpdateModalOpen(false)}
         initialResult={updateInfo}
         onResultChange={setUpdateInfo}
+      />
+
+      <HelpGuideModal
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        onStartTour={() => setTourActive(true)}
+      />
+
+      <InteractiveTourOverlay
+        active={tourActive}
+        onFinish={() => setTourActive(false)}
       />
     </header>
   );

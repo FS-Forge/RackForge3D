@@ -101,23 +101,32 @@ export const App: React.FC = () => {
         </main>
       ) : (
         <main className="workspace">
-          <LeftPanel />
-          {mode === '2d' ? (
-            <Rack2DWorkspace />
-          ) : (
-            <section
-              className="viewport-stage"
-              onDragOver={handleViewportDragOver}
-              onDrop={handleViewportDrop}
-            >
-              <RackScene
-                onRegisterScreenshot={registerScreenshot}
-                onRegisterDragDrop={registerDragDrop}
-              />
-              <ViewportHud />
-            </section>
-          )}
-          <InspectorPanel />
+          <div data-tour="left-panel" style={{ display: 'flex', minHeight: 0 }}>
+            <LeftPanel />
+          </div>
+          <div
+            data-tour="viewport-area"
+            style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0 }}
+          >
+            {mode === '2d' ? (
+              <Rack2DWorkspace />
+            ) : (
+              <section
+                className="viewport-stage"
+                onDragOver={handleViewportDragOver}
+                onDrop={handleViewportDrop}
+              >
+                <RackScene
+                  onRegisterScreenshot={registerScreenshot}
+                  onRegisterDragDrop={registerDragDrop}
+                />
+                <ViewportHud />
+              </section>
+            )}
+          </div>
+          <div data-tour="right-panel" style={{ display: 'flex', minHeight: 0 }}>
+            <InspectorPanel />
+          </div>
         </main>
       )}
       <DeviceContextAndSpecs />

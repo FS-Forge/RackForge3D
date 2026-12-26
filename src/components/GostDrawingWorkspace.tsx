@@ -10,6 +10,7 @@ import { resolveDeviceTemplate } from '../data/catalog';
 import { resolveCanvasBgColor, useRackStore } from '../store/useRackStore';
 import { GostSheetFormat, PlacedDevice } from '../types/rack';
 import {
+  computeRackStats,
   FRAME_THICKNESS,
   FRONT_RAIL_INSET,
   getRackTotalHeight,
@@ -322,20 +323,11 @@ export const GostDrawingWorkspace: React.FC = () => {
   const unitTopY = (startUnit: number, uHeight: number) =>
     interiorBottomY - (startUnit - 1 + uHeight) * u_mm * k;
 
-  // Summary metrics
-  const totals = useMemo(() => {
-    let usedU = 0;
-    let powerW = 0;
-    let weightKg = 0;
-    for (const dev of devices) {
-      const tpl = resolveDeviceTemplate(dev);
-      if (!tpl) continue;
-      if (!dev.shelfId) usedU += tpl.uHeight;
-      powerW += tpl.powerW;
-      weightKg += tpl.weightKg;
-    }
-    return { usedU, powerW, weightKg };
-  }, [devices]);
+  // Summary metrics (separate Front / Rear / Shelf counts)
+  const totals = useMemo(
+    () => computeRackStats(devices, resolveDeviceTemplate),
+    [devices]
+  );
 
   // Compute non-overlapping callout shelves along the right edge of Front View (and Rear View)
   const frontCallouts = useMemo(() => {
@@ -1542,8 +1534,8 @@ export const GostDrawingWorkspace: React.FC = () => {
                           stroke="#000"
                           strokeWidth={0.35}
                         />
-                        <text x={tx + 2} y={ty + tableH - 2.3} fontSize={2.4} fontWeight={600} fill="#000">
-                          Итого: занято {totals.usedU} из {rack.units}U | Нагрузка: {totals.powerW} Вт | Вес: {totals.weightKg.toFixed(1)} кг | Кабелей: {cables.length} шт.
+                        <text x={tx + 2} y={ty + tableH - 2.3} fontSize={2.3} fontWeight={600} fill="#000">
+                          Итого: Фронт {totals.frontUsedU}/{rack.units}U, Тыл {totals.rearUsedU}/{rack.units}U{totals.shelfDeviceCount > 0 ? ` (+${totals.shelfDeviceCount} на полках)` : ''} | {totals.totalPowerW} Вт | {totals.totalWeightKg.toFixed(1)} кг | Каб.: {cables.length}
                         </text>
 
                         {/* Technical notes below spec table (when vertical room allows, e.g. A3) */}

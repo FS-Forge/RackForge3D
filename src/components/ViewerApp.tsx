@@ -22,6 +22,7 @@ import { FrontDoorType, RackProjectFile, RearDoorType } from '../types/rack';
 import { exportScreenshotPng, exportSpecCsv } from '../utils/export';
 import {
   buildCableCurve,
+  computeRackStats,
   estimateCableLengthMeters,
   getPortWorldTransform,
 } from '../utils/geometry';
@@ -68,19 +69,10 @@ const ViewerInfoSidebar: React.FC = () => {
     });
   }, [devices]);
 
-  const summary = useMemo(() => {
-    let usedU = 0;
-    let powerW = 0;
-    let weightKg = 0;
-    for (const d of devices) {
-      const tpl = resolveDeviceTemplate(d);
-      if (!tpl) continue;
-      if (!d.shelfId) usedU += tpl.uHeight;
-      powerW += tpl.powerW;
-      weightKg += tpl.weightKg;
-    }
-    return { usedU, powerW, weightKg };
-  }, [devices]);
+  const summary = useMemo(
+    () => computeRackStats(devices, resolveDeviceTemplate),
+    [devices]
+  );
 
   const selectedDevice = devices.find((d) => d.instanceId === selectedDeviceId) ?? null;
   const selectedTemplate = selectedDevice ? resolveDeviceTemplate(selectedDevice) : null;
@@ -301,18 +293,28 @@ const ViewerInfoSidebar: React.FC = () => {
       <div className="panel-body">
         <div className="viewer-summary-grid">
           <div className="viewer-stat-card">
-            <span>Занято</span>
+            <span>Фронт</span>
             <strong>
-              {summary.usedU} / {rack.units}U
+              {summary.frontUsedU} / {rack.units}U
             </strong>
           </div>
           <div className="viewer-stat-card">
+            <span>Тыл</span>
+            <strong>
+              {summary.rearUsedU} / {rack.units}U
+            </strong>
+          </div>
+          <div className="viewer-stat-card">
+            <span>На полках</span>
+            <strong>{summary.shelfDeviceCount} шт.</strong>
+          </div>
+          <div className="viewer-stat-card">
             <span>Мощность</span>
-            <strong>{summary.powerW} Вт</strong>
+            <strong>{summary.totalPowerW} Вт</strong>
           </div>
           <div className="viewer-stat-card">
             <span>Вес оборуд.</span>
-            <strong>{summary.weightKg.toFixed(1)} кг</strong>
+            <strong>{summary.totalWeightKg.toFixed(1)} кг</strong>
           </div>
           <div className="viewer-stat-card">
             <span>Кабели</span>

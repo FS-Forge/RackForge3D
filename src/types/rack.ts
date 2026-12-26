@@ -6,7 +6,7 @@ export type DeviceCategory =
   | 'power'
   | 'accessory';
 
-export type DeviceVendor = 'D-Link' | 'MikroTik' | 'Generic' | 'ЦМО';
+export type DeviceVendor = 'D-Link' | 'MikroTik' | 'Generic' | 'ЦМО' | 'Своя';
 
 export type NetworkLayer = 'L1' | 'L2' | 'L2+' | 'L3';
 
@@ -159,6 +159,7 @@ export interface DeviceTemplate {
   faceplateColor: string;
   accentColor: string;
   defaultMountSide?: 'front' | 'rear';
+  isCustom?: boolean;
   description: string;
   specs?: DeviceTechSpecs;
   ports: PortSpec[];
@@ -220,4 +221,5 @@ export interface RackProjectFile {
   devices: PlacedDevice[];
   cables: CableConnection[];
   gost?: GostSettings;
+  customTemplates?: DeviceTemplate[];
 }
