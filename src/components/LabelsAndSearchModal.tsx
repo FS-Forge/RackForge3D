@@ -138,7 +138,7 @@ export const LabelsAndSearchModal: React.FC<LabelsAndSearchModalProps> = ({
   const gapX = 3;
   const gapY = 3;
   const marginX = (sheetW - (cols * cellW + (cols - 1) * gapX)) / 2;
-  const marginTop = 18;
+  const marginTop = 20;
   const rows = Math.max(1, Math.ceil(labelEntries.length / cols));
   const sheetH = Math.max(297, marginTop + rows * (cellH + gapY) + 14);
 
@@ -384,19 +384,18 @@ ${xml}
                     <rect x={0} y={0} width={sheetW} height={sheetH} fill="#ffffff" />
                     <text
                       x={marginX}
-                      y={10.5}
-                      fontSize={4.2}
+                      y={8.4}
+                      fontSize={3.8}
                       fontWeight={700}
                       fill="#111827"
                       fontFamily="Arial, sans-serif"
                     >
-                      Маркировочные бирки кабелей — {rack.name} ({labelEntries.length} шт.)
+                      Маркировочные бирки кабелей — {trunc(rack.name, 42)} ({labelEntries.length} шт.)
                     </text>
                     <text
-                      x={sheetW - marginX}
-                      y={10.5}
-                      textAnchor="end"
-                      fontSize={3}
+                      x={marginX}
+                      y={13.0}
+                      fontSize={2.7}
                       fill="#64748b"
                       fontFamily="Arial, sans-serif"
                     >
@@ -404,9 +403,9 @@ ${xml}
                     </text>
                     <line
                       x1={marginX}
-                      y1={13.5}
+                      y1={15.5}
                       x2={sheetW - marginX}
-                      y2={13.5}
+                      y2={15.5}
                       stroke="#cbd5e1"
                       strokeWidth={0.35}
                     />

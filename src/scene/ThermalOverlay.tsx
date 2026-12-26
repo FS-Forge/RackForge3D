@@ -221,6 +221,7 @@ export const ThermalOverlay: React.FC = () => {
         <Html
           position={[PANEL_WIDTH / 2 + 0.08, hotspotY, depth / 2 * 0.4]}
           center
+          zIndexRange={[20, 1]}
           style={{ pointerEvents: 'none' }}
         >
           <div className={`thermal-hotspot-tag ${analysis.status}`}>

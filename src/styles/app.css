@@ -898,6 +898,8 @@ input[type='range'] {
 .viewport-stage {
   flex: 1;
   position: relative;
+  z-index: 1;
+  isolation: isolate;
   min-width: 0;
   background: var(--bg-viewport);
 }

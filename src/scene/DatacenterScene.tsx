@@ -150,7 +150,7 @@ const DatacenterCabinetUnit: React.FC<{
               <meshBasicMaterial color="#38bdf8" wireframe transparent opacity={0.85} />
             </mesh>
           )}
-          <Html position={[0, h + 0.12, 0]} center style={{ pointerEvents: 'none' }}>
+          <Html position={[0, h + 0.12, 0]} center zIndexRange={[20, 1]} style={{ pointerEvents: 'none' }}>
             <div className={`dc-rack-tag ${isActive ? 'active' : ''}`} style={{ borderColor: '#38bdf8' }}>
               <strong>{entry.code} (InRow)</strong>
               <span>Холод: {entry.coolingKw ?? 12} кВт</span>
@@ -251,7 +251,7 @@ const DatacenterCabinetUnit: React.FC<{
               />
             </mesh>
           )}
-          <Html position={[0, bodyY + bodyH / 2 + 0.12, 0]} center style={{ pointerEvents: 'none' }}>
+          <Html position={[0, bodyY + bodyH / 2 + 0.12, 0]} center zIndexRange={[20, 1]} style={{ pointerEvents: 'none' }}>
             <div className={`dc-rack-tag ${isActive ? 'active' : ''}`} style={{ borderColor: '#22c55e' }}>
               <strong>{entry.code} (ИБП)</strong>
               <span>{((entry.upsRatedVa ?? 10000) / 1000).toFixed(0)} кВА · На колёсах</span>
@@ -453,7 +453,7 @@ const DatacenterCabinetUnit: React.FC<{
         )}
 
         {/* Overhead Rack Code + Power / Thermal Floating Tag */}
-        <Html position={[0, h + 0.12, 0]} center style={{ pointerEvents: 'none' }}>
+        <Html position={[0, h + 0.12, 0]} center zIndexRange={[20, 1]} style={{ pointerEvents: 'none' }}>
           <div
             className={`dc-rack-tag ${isActive ? 'active' : ''} ${thermal ? `thermal-${thermal.status}` : ''}`}
           >
@@ -705,7 +705,7 @@ const RaisedFloorAndAisles: React.FC<{
 
       {/* Cold Aisle floor label */}
       {layout.hasRowB && (
-        <Html position={[centerX, 0.04, 0]} center style={{ pointerEvents: 'none' }}>
+        <Html position={[centerX, 0.04, 0]} center zIndexRange={[20, 1]} style={{ pointerEvents: 'none' }}>
           <div className={`dc-aisle-pill ${thermalMode ? 'cold-active' : ''}`}>
             Холодный коридор · {Math.round(aisleWidthM * 1000)} мм
           </div>

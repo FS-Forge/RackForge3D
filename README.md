@@ -9,8 +9,8 @@
 
 ### Быстрое скачивание (Windows 10/11 x64)
 
-[![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.1.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
-[![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.1.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
+[![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.1.1-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
+[![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.1.1-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
 [![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 
 > После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд (`~890 КБ`) по кнопке **«Обновить»** в верхней панели. Переустанавливать EXE каждый раз не нужно.
@@ -80,6 +80,7 @@ RackForge 3D появился из желания закрыть эту проб
 ## Последние обновления
 Полная история версий — в [CHANGELOG.md](./CHANGELOG.md). План развития — в [ROADMAP.md](./ROADMAP.md).
 
+- **v1.1.1 (2026-12-26):** исправлено перекрытие 3D-бейджей поверх модальных окон (`zIndexRange` + изоляция слоя) и наложение заголовка на листе маркировочных бирок А4.
 - **v1.1.0 (2026-12-26):** режим **«Машинный зал ЦОД»** (пресет 2×2, холодный коридор, 2-уровневый верхний кабельрост, подрежим редактирования каждого шкафа, рядный кондиционер InRow 12 кВт, передвижные шкафы ИБП на колёсах, расчёт 380В/Холод/Фальшпол, соединение стоек кликом, сводный Excel), 9 моделей ИБП **APC / Ippon / Бастион** (в т.ч. башенные на колёсах рядом со шкафом), размещение на дне/крыше/устройстве и шаблон 32U + Башенный ИБП.
 - **v1.0.1 (2026-12-26):** исправлено включение 3D-теплокарты (порядок React-хуков в `ThermalOverlay` и `InstancedPorts`).
 - **v1.0.0 (2026-12-26):** ускорение 3D на тяжёлых стойках 47U+ (GPU Instancing портов, единая текстура нумерации рельсов, `ContactShadows frames={1}`, рендер по требованию `demand`, облегчённые кабели и приоритет дискретной видеокарты).

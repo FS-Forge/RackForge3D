@@ -335,6 +335,7 @@ export const InstancedPorts: React.FC<InstancedPortsProps> = React.memo(
             <Html
               position={[tooltipPort.x, tooltipPort.y + h + 0.014, localZ + fSign * 0.015]}
               center
+              zIndexRange={[20, 1]}
               style={{ pointerEvents: 'none' }}
             >
               <div className="port-tooltip">
