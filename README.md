@@ -19,7 +19,7 @@
 
 ## Скриншоты интерфейса
 
-| Менеджер проектов (в стиле DaVinci Resolve) | Машинный зал ЦОД (2×2) + InRow + Теплокарта |
+| Менеджер проектов | Машинный зал ЦОД (2×2) + InRow + Теплокарта |
 | :---: | :---: |
 | ![Менеджер проектов](./docs/screenshots/10_project_manager.png) | ![Зал ЦОД и теплокарта](./docs/screenshots/05_datacenter_thermal_inrow_ups.png) |
 
