@@ -1,16 +1,24 @@
 # RackForge 3D
 
 [![Последний релиз](https://img.shields.io/github/v/release/FS-Forge/RackForge3D?style=flat-square&color=2563eb&label=%D0%92%D0%B5%D1%80%D1%81%D0%B8%D1%8F)](https://github.com/FS-Forge/RackForge3D/releases/latest)
-[![Платформа](https://img.shields.io/badge/Windows-x64-0f172a?style=flat-square)](https://github.com/FS-Forge/RackForge3D/releases/latest)
+[![Платформы](https://img.shields.io/badge/Windows_%7C_Linux_%7C_Android-0f172a?style=flat-square)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 [![Скачивания](https://img.shields.io/github/downloads/FS-Forge/RackForge3D/total?style=flat-square&color=10b981&label=%D0%A1%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9)](https://github.com/FS-Forge/RackForge3D/releases)
 [![Цена](https://img.shields.io/badge/%D0%A6%D0%B5%D0%BD%D0%B0-%D0%91%D0%B5%D1%81%D0%BF%D0%BB%D0%B0%D1%82%D0%BD%D0%BE-16a34a?style=flat-square)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 
 **RackForge 3D** — настольное приложение для инженеров СКС, сетевых специалистов, системных администраторов и монтажников. Позволяет собрать 19-дюймовый серверный или настенный шкаф в 2D и 3D, проложить реальные кабели по портам, проверить питание и охлаждение, а затем в один клик выгрузить чертёж ГОСТ, кабельный журнал, бирки на кабели, смету в Excel и интерактивный 3D-файл для заказчика.
 
-### Быстрое скачивание (Windows 10/11 x64)
+### Быстрое скачивание
 
-[![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.2.2-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
-[![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.2.2-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
+**Windows 10/11 (x64):**
+
+[![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.3.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
+[![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.3.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
+
+**Linux (x64) и Android:**
+
+[![Скачать Linux AppImage](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Linux_AppImage-v1.3.0-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.AppImage)
+[![Скачать Linux DEB](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Linux_DEB_(Ubuntu%2FDebian)-v1.3.0-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.deb)
+[![Скачать Android APK](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Android_APK-v1.3.0-10b981?style=for-the-badge&logo=android&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Android.apk)
 [![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 
 > После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд (`~890 КБ`) по кнопке **«Обновить»** в верхней панели. Переустанавливать EXE каждый раз не нужно.
@@ -80,6 +88,7 @@ RackForge 3D появился из желания закрыть эту проб
 ## Последние обновления
 Полная история версий — в [CHANGELOG.md](./CHANGELOG.md). План развития — в [ROADMAP.md](./ROADMAP.md).
 
+- **v1.3.0 (2026-12-26):** порты на **Linux** (`AppImage` и `.deb` с горячими обновлениями) и **Android** (`.apk` на базе Capacitor с адаптивными сенсорными шторками `Каталог / Инспектор` для телефонов и планшетов).
 - **v1.2.2 (2026-12-26):** критический фикс — нажатие «Зал ЦОД» больше не затирает нарисованный шкаф демо-пресетом 2×2 (ваш шкаф переносится в зал как `R1-A` и полностью сохраняется при возврате в 2D/3D/ГОСТ), добавлено подтверждение сброса для кнопки пресета.
 - **v1.2.1 (2026-12-26):** прокладка внешних кабелей через верхний/нижний кабельный ввод без пробивания задней стенки и оборудования (+ переключатель ввода в Инспекторе), глухая задняя стенка / открытый тыл для настенных шкафов, копирование устройств `Ctrl + Drag` на 2D-плане и быстрый батч-патчинг `Shift/Ctrl + клик` прямо по портам.
 - **v1.2.0 (2026-12-26):** **Менеджер проектов в стиле DaVinci Resolve** — стартовый экран с локальной базой проектов (`IndexedDB`), категориями и папками, автосохранением каждые 1.5 сек, `Ctrl+S`, живыми 3D-миниатюрами карточек, режимами Плитки/Список, поиском, импортом/экспортом и диалогом создания из 6 шаблонов.

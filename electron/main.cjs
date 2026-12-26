@@ -59,24 +59,39 @@ function getEffectiveVersion() {
   return hot ? hot.version : app.getVersion();
 }
 
-function extractZipWindows(zipPath, destDir) {
+function extractZipArchive(zipPath, destDir) {
   return new Promise((resolve, reject) => {
     fs.mkdirSync(destDir, { recursive: true });
-    execFile(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
-      ],
-      { windowsHide: true },
-      (err) => {
-        if (err) reject(err);
-        else resolve();
+    if (process.platform === 'win32') {
+      execFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+        ],
+        { windowsHide: true },
+        (err) => {
+          if (err) reject(err);
+          else resolve();
+        }
+      );
+      return;
+    }
+
+    // Linux / macOS: use unzip, fallback to python3 -m zipfile
+    execFile('unzip', ['-o', '-q', zipPath, '-d', destDir], (err) => {
+      if (!err) {
+        resolve();
+        return;
       }
-    );
+      execFile('python3', ['-m', 'zipfile', '-e', zipPath, destDir], (pyErr) => {
+        if (pyErr) reject(pyErr);
+        else resolve();
+      });
+    });
   });
 }
 
@@ -183,8 +198,19 @@ function downloadFile(url, destPath, onProgress, maxRedirects = 6) {
   });
 }
 
-function pickBestExeAsset(assets, isPortable) {
+function pickBestBinaryAsset(assets, isPortable) {
   if (!Array.isArray(assets)) return null;
+
+  if (process.platform === 'linux') {
+    const appImage = assets.find(
+      (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.appimage')
+    );
+    const deb = assets.find(
+      (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.deb')
+    );
+    return process.env.APPIMAGE ? appImage || deb || null : deb || appImage || null;
+  }
+
   const exeAssets = assets.filter(
     (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.exe')
   );
@@ -232,7 +258,8 @@ function loadAppEntry(win) {
 }
 
 function createWindow() {
-  const iconPath = path.join(__dirname, '..', 'build', 'icon.ico');
+  const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const iconPath = path.join(__dirname, '..', 'build', iconFile);
 
   mainWindow = new BrowserWindow({
     width: 1460,
@@ -316,7 +343,7 @@ ipcMain.handle('updater:check', async () => {
     const latestTag = String(release.tag_name || '').trim();
     const latestVersion = latestTag.replace(/^v/i, '') || currentVersion;
     const hotAsset = pickHotBundleAsset(release.assets);
-    const exeAsset = pickBestExeAsset(release.assets, isPortable);
+    const exeAsset = pickBestBinaryAsset(release.assets, isPortable);
     const preferredAsset = hotAsset || exeAsset;
     const updateKind = hotAsset ? 'hot' : 'exe';
 
@@ -388,7 +415,7 @@ ipcMain.handle('updater:download-and-install', async (_event, payload) => {
       if (fs.existsSync(extractDir)) {
         fs.rmSync(extractDir, { recursive: true, force: true });
       }
-      await extractZipWindows(targetFile, extractDir);
+      await extractZipArchive(targetFile, extractDir);
       fs.unlink(targetFile, () => {});
 
       const newIndex = path.join(extractDir, 'index.html');
@@ -450,7 +477,22 @@ ipcMain.handle('updater:download-and-install', async (_event, payload) => {
       return { ok: true, hotApplied: true, message: `Обновлено до v${resolvedVer}!` };
     }
 
-    // === FULL EXE FALLBACK (Silent /S for Setup, self-replace for Portable) ===
+    // === FULL BINARY FALLBACK ===
+    if (process.platform !== 'win32') {
+      if (safeName.toLowerCase().endsWith('.appimage')) {
+        try {
+          fs.chmodSync(targetFile, 0o755);
+        } catch {
+          // ignore
+        }
+      }
+      shell.showItemInFolder(targetFile);
+      return {
+        ok: true,
+        message: `Файл обновления скачан: ${targetFile}. Откройте его для завершения обновления.`,
+      };
+    }
+
     const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
     const isDownloadedPortable = safeName.toLowerCase().includes('portable');
 

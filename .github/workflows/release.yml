@@ -1,4 +1,4 @@
-name: Build and Publish Windows Release
+name: Build and Publish Multi-Platform Release (Windows, Linux, Android)
 
 on:
   push:
@@ -26,7 +26,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build Windows Portable and Setup EXE
+      - name: Build Windows Portable and Setup EXE + hot-update ZIP
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run build:exe
@@ -34,7 +34,7 @@ jobs:
       - name: Extract human-readable release notes from CHANGELOG.md
         run: node build/extract-release-notes.mjs
 
-      - name: Create versionless latest-download aliases
+      - name: Create versionless latest-download aliases (Windows)
         shell: pwsh
         run: |
           $portable = Get-ChildItem release\RackForge3D-*-Portable.exe | Select-Object -First 1
@@ -42,15 +42,133 @@ jobs:
           if ($portable) { Copy-Item $portable.FullName release\RackForge3D-Portable.exe -Force }
           if ($setup) { Copy-Item $setup.FullName release\RackForge3D-Setup.exe -Force }
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: RackForge 3D ${{ github.ref_name }}
-          body_path: release/RELEASE_NOTES.md
-          files: |
+          name: artifacts-windows
+          path: |
+            release/RELEASE_NOTES.md
             release/RackForge3D-app-dist.zip
             release/RackForge3D-*-Portable.exe
             release/RackForge3D-*-Setup.exe
             release/RackForge3D-Portable.exe
             release/RackForge3D-Setup.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Linux AppImage and DEB
+        run: npm run build:linux
+
+      - name: Create versionless latest-download aliases (Linux)
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for f in release/RackForge3D-*-Linux.AppImage; do cp -f "$f" release/RackForge3D-Linux.AppImage; break; done
+          for f in release/RackForge3D-*-Linux.deb; do cp -f "$f" release/RackForge3D-Linux.deb; break; done
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-linux
+          path: |
+            release/RackForge3D-*-Linux.AppImage
+            release/RackForge3D-*-Linux.deb
+            release/RackForge3D-Linux.AppImage
+            release/RackForge3D-Linux.deb
+
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Java 17 (required by Android Gradle Plugin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets and icons
+        run: npm run build:icon && npm run build
+
+      - name: Generate and sync Capacitor Android project
+        run: |
+          npx cap add android
+          node build/sync-android-icons.mjs
+          npx cap sync android
+
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Collect Android APK artifacts
+        shell: bash
+        run: |
+          mkdir -p release
+          VER=$(node -p "require('./package.json').version")
+          cp -f android/app/build/outputs/apk/debug/app-debug.apk "release/RackForge3D-${VER}-Android.apk"
+          cp -f android/app/build/outputs/apk/debug/app-debug.apk "release/RackForge3D-Android.apk"
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-android
+          path: |
+            release/RackForge3D-*-Android.apk
+            release/RackForge3D-Android.apk
+
+  publish-release:
+    needs: [build-windows, build-linux, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: RackForge 3D ${{ github.ref_name }}
+          body_path: all-artifacts/RELEASE_NOTES.md
+          files: |
+            all-artifacts/RackForge3D-app-dist.zip
+            all-artifacts/RackForge3D-*-Portable.exe
+            all-artifacts/RackForge3D-*-Setup.exe
+            all-artifacts/RackForge3D-Portable.exe
+            all-artifacts/RackForge3D-Setup.exe
+            all-artifacts/RackForge3D-*-Linux.AppImage
+            all-artifacts/RackForge3D-*-Linux.deb
+            all-artifacts/RackForge3D-Linux.AppImage
+            all-artifacts/RackForge3D-Linux.deb
+            all-artifacts/RackForge3D-*-Android.apk
+            all-artifacts/RackForge3D-Android.apk

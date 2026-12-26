@@ -295,7 +295,7 @@ export const RackScene: React.FC<RackSceneProps> = ({
     <Canvas
       frameloop={thermalMode ? 'always' : 'demand'}
       shadows
-      dpr={[1, 1.5]}
+      dpr={typeof window !== 'undefined' && window.innerWidth < 900 ? [1, 1.2] : [1, 1.5]}
       gl={{
         alpha: true,
         powerPreference: 'high-performance',

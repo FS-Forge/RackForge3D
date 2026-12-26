@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.0',
+    date: '2026-12-26',
+    title: 'Порты на Linux (AppImage / .deb) и Android (.apk) + адаптивный touch-интерфейс',
+    items: [
+      'Добавлены сборки для Linux: универсальный RackForge3D-Linux.AppImage и пакет RackForge3D-Linux.deb (Ubuntu/Debian/Astra/Mint) с поддержкой быстрых горячих обновлений.',
+      'Добавлена сборка для Android (RackForge3D-Android.apk на базе Capacitor) с оффлайн-базой проектов IndexedDB и оптимизацией WebGL под мобильные GPU.',
+      'Добавлен адаптивный сенсорный режим для планшетов и смартфонов (<= 1040px): выдвижные шторки «Каталог / Шкаф» и «Инспектор», 2-колоночная сетка проектов.',
+    ],
+  },
+  {
     version: '1.2.2',
     date: '2026-12-26',
     title: 'Критическое исправление: переход в «Зал ЦОД» больше не затирает нарисованный шкаф',

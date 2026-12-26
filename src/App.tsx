@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Package, SlidersHorizontal } from 'lucide-react';
 import './styles/project-manager.css';
+import './styles/mobile.css';
 import { DatacenterWorkspace } from './components/DatacenterWorkspace';
 import { DeviceContextAndSpecs } from './components/DeviceContextAndSpecs';
 import { GostDrawingWorkspace } from './components/GostDrawingWorkspace';
@@ -25,6 +27,7 @@ export const App: React.FC = () => {
   const dragDropRef = useRef<DragDropHandlers | null>(null);
   const skipNextAutosaveRef = useRef(true);
   const autosaveTimerRef = useRef<number | null>(null);
+  const [mobileDrawer, setMobileDrawer] = useState<'none' | 'left' | 'right'>('none');
 
   const theme = useRackStore((s) => s.theme);
   const mode = useRackStore((s) => s.mode);
@@ -267,7 +270,15 @@ export const App: React.FC = () => {
         </main>
       ) : (
         <main className="workspace">
-          <div data-tour="left-panel" style={{ display: 'flex', minHeight: 0 }}>
+          <div
+            className={`mobile-drawer-backdrop ${mobileDrawer !== 'none' ? 'open' : ''}`}
+            onClick={() => setMobileDrawer('none')}
+          />
+          <div
+            data-tour="left-panel"
+            className={`mobile-drawer-slot left ${mobileDrawer === 'left' ? 'open' : ''}`}
+            style={{ display: 'flex', minHeight: 0 }}
+          >
             <LeftPanel />
           </div>
           <div
@@ -290,8 +301,31 @@ export const App: React.FC = () => {
               </section>
             )}
           </div>
-          <div data-tour="right-panel" style={{ display: 'flex', minHeight: 0 }}>
+          <div
+            data-tour="right-panel"
+            className={`mobile-drawer-slot right ${mobileDrawer === 'right' ? 'open' : ''}`}
+            style={{ display: 'flex', minHeight: 0 }}
+          >
             <InspectorPanel />
+          </div>
+
+          <div className="mobile-drawer-bar" role="toolbar" aria-label="Панели мобильного режима">
+            <button
+              type="button"
+              className={`mobile-drawer-btn ${mobileDrawer === 'left' ? 'active' : ''}`}
+              onClick={() => setMobileDrawer((v) => (v === 'left' ? 'none' : 'left'))}
+            >
+              <Package size={14} />
+              Каталог / Шкаф
+            </button>
+            <button
+              type="button"
+              className={`mobile-drawer-btn ${mobileDrawer === 'right' ? 'active' : ''}`}
+              onClick={() => setMobileDrawer((v) => (v === 'right' ? 'none' : 'right'))}
+            >
+              <SlidersHorizontal size={14} />
+              Инспектор
+            </button>
           </div>
         </main>
       )}

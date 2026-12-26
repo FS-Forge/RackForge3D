@@ -3,5 +3,6 @@ dist/
 dist-viewer/
 public/viewer-template.html
 release/
+android/
 .vite/
 *.local
