@@ -74,7 +74,11 @@ export function exportSpecCsv(
       'Глубина (мм)',
       rack.depthMm,
       'Тип',
-      rack.structure === 'cabinet' ? 'Шкаф' : 'Открытая рама',
+      rack.structure === 'wall-cabinet'
+        ? 'Настенный шкаф'
+        : rack.structure === 'cabinet'
+          ? 'Напольный шкаф'
+          : 'Открытая рама',
     ]
       .map(escapeCsvCell)
       .join(';')
@@ -135,7 +139,20 @@ export function exportSpecCsv(
 
   lines.push('2. КАБЕЛЬНЫЙ ЖУРНАЛ');
   lines.push(
-    ['№', 'Тип', 'Цвет', 'Устройство А', 'Порт А', 'Устройство Б', 'Порт Б', 'Реком. длина (м)', 'Маркировка']
+    [
+      '№',
+      'Тип',
+      'Цвет',
+      'Устройство А',
+      'Порт А',
+      'Устройство Б',
+      'Порт Б',
+      'Реком. длина (м)',
+      'Маркировка',
+      'VLAN',
+      'IP-адрес',
+      'Конечное устройство',
+    ]
       .map(escapeCsvCell)
       .join(';')
   );
@@ -178,6 +195,9 @@ export function exportSpecCsv(
         toPort?.label ?? cab.toPortId,
         lengthStr,
         cab.label,
+        cab.vlan ?? '',
+        cab.ipAddress ?? '',
+        cab.endpoint ?? '',
       ]
         .map(escapeCsvCell)
         .join(';')

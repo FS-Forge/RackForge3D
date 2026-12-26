@@ -200,7 +200,7 @@ export const ThermalOverlay: React.FC = () => {
       })}
 
       {/* 5. Top roof fan vertical exhaust arrows */}
-      {rack.structure === 'cabinet' && roofFansEnabled && (
+      {(rack.structure === 'cabinet' || rack.structure === 'wall-cabinet') && roofFansEnabled && (
         <>
           {[-0.08, 0.08].map((x, idx) => (
             <AirflowArrow

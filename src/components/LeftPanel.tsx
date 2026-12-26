@@ -27,8 +27,8 @@ import { BatchPatchModal } from './BatchPatchModal';
 import { CustomDeviceModal } from './CustomDeviceModal';
 import { DeviceThumbnail } from './DeviceThumbnail';
 
-const UNIT_PRESETS = [9, 12, 18, 24, 32, 42, 47];
-const DEPTH_PRESETS = [450, 600, 800, 1000, 1200];
+const UNIT_PRESETS = [6, 9, 12, 15, 18, 24, 32, 42, 47];
+const DEPTH_PRESETS = [350, 450, 600, 800, 1000, 1200];
 const RACK_COLOR_PRESETS = [
   { hex: '#cfd4d8', name: 'Светло-серый (RAL 7035, по умолчанию)' },
   { hex: '#262b33', name: 'Темно-серый графит (RAL 7021)' },
@@ -498,19 +498,39 @@ export const LeftPanel: React.FC = () => {
                   className={`seg-btn ${rack.structure === 'cabinet' ? 'active' : ''}`}
                   onClick={() => updateRack({ structure: 'cabinet' })}
                 >
-                  Шкаф
+                  Напольный
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.structure === 'wall-cabinet' ? 'active' : ''}`}
+                  onClick={() =>
+                    updateRack({
+                      structure: 'wall-cabinet',
+                      units: Math.max(6, Math.min(18, rack.units)),
+                      widthMm: 600,
+                      depthMm: Math.min(600, Math.max(350, rack.depthMm)),
+                      rearDoorType: 'solid',
+                    })
+                  }
+                >
+                  Настенный
                 </button>
                 <button
                   type="button"
                   className={`seg-btn ${rack.structure === 'open-frame' ? 'active' : ''}`}
                   onClick={() => updateRack({ structure: 'open-frame' })}
                 >
-                  Открытая рама
+                  Рама
                 </button>
               </div>
+              {rack.structure === 'wall-cabinet' && (
+                <span className="field-note">
+                  Настенный шкаф 19": 6–18U, глубина 350–600 мм, анкерное крепление к стене (до 80 кг).
+                </span>
+              )}
             </div>
 
-            {rack.structure === 'cabinet' && (
+            {(rack.structure === 'cabinet' || rack.structure === 'wall-cabinet') && (
               <>
                 <div className="field">
                   <label>Передняя дверь</label>
@@ -549,7 +569,7 @@ export const LeftPanel: React.FC = () => {
             <div className="field">
               <label>Отображение элементов</label>
               <div className="checkbox-stack">
-                {rack.structure === 'cabinet' && (
+                {(rack.structure === 'cabinet' || rack.structure === 'wall-cabinet') && (
                   <label className="check-row">
                     <input
                       type="checkbox"

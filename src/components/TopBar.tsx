@@ -16,10 +16,12 @@ import {
   Redo2,
   RefreshCw,
   Ruler,
+  Search,
   Server,
   ShieldAlert,
   ShieldCheck,
   Sun,
+  Tag,
   Undo2,
 } from 'lucide-react';
 import {
@@ -36,7 +38,9 @@ import {
   exportSpecCsv,
   exportStandaloneHtml,
 } from '../utils/export';
+import { ExcelEstimateModal } from './ExcelEstimateModal';
 import { HelpGuideModal, InteractiveTourOverlay } from './HelpGuideModal';
+import { LabelsAndSearchModal } from './LabelsAndSearchModal';
 import { ProjectAuditModal } from './ProjectAuditModal';
 import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 
@@ -55,6 +59,11 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [searchLabelsModal, setSearchLabelsModal] = useState<{
+    open: boolean;
+    tab: 'search' | 'labels';
+  }>({ open: false, tab: 'search' });
   const [tourActive, setTourActive] = useState(false);
   const [exportingHtml, setExportingHtml] = useState(false);
 
@@ -277,6 +286,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
         <button
           type="button"
           className="icon-btn"
+          onClick={() => setSearchLabelsModal({ open: true, tab: 'search' })}
+          title="Сквозной поиск по IP / VLAN / устройствам и печать бирок"
+        >
+          <Search size={15} />
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn"
           onClick={() => setHelpOpen(true)}
           title="Быстрый старт, шпаргалка клавиш и интерактивный тур"
         >
@@ -440,11 +458,39 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
                   </div>
                 </button>
               )}
+              <button
+                type="button"
+                className="ctx-menu-item"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  setExcelModalOpen(true);
+                }}
+              >
+                <FileSpreadsheet size={14} />
+                <div>
+                  <strong>Смета Excel (.xlsx) с ценами</strong>
+                  <span>3 листа с формулами SUM, кабельный журнал и M6</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="ctx-menu-item"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  setSearchLabelsModal({ open: true, tab: 'labels' });
+                }}
+              >
+                <Tag size={14} />
+                <div>
+                  <strong>Печать бирок кабелей (PDF / PNG)</strong>
+                  <span>Готовый лист А4 наклеек с цветами и VLAN/IP</span>
+                </div>
+              </button>
               <button type="button" className="ctx-menu-item" onClick={handleExportCsv}>
                 <FileSpreadsheet size={14} />
                 <div>
                   <strong>Спецификация BOM / CSV</strong>
-                  <span>Состав шкафа и кабельный журнал для Excel</span>
+                  <span>Состав шкафа, патч-корды и M6 в CSV</span>
                 </div>
               </button>
             </div>
@@ -468,6 +514,17 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
       <ProjectAuditModal
         open={auditOpen}
         onClose={() => setAuditOpen(false)}
+      />
+
+      <ExcelEstimateModal
+        open={excelModalOpen}
+        onClose={() => setExcelModalOpen(false)}
+      />
+
+      <LabelsAndSearchModal
+        open={searchLabelsModal.open}
+        initialTab={searchLabelsModal.tab}
+        onClose={() => setSearchLabelsModal((s) => ({ ...s, open: false }))}
       />
 
       <InteractiveTourOverlay

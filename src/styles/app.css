@@ -3177,3 +3177,122 @@ input[type='range'] {
   color: var(--text-muted);
   font-weight: 600;
 }
+
+/* === Port Passport, NetBox Search & Printable Cable Labels === */
+.passport-box {
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.passport-box-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.netbox-search-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.netbox-search-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.netbox-search-row:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.netbox-search-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.netbox-search-main strong {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.netbox-search-main span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.netbox-pills {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.netbox-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+}
+
+.netbox-pill.ip {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+}
+
+.netbox-pill.vlan {
+  background: rgba(168, 85, 247, 0.18);
+  color: #c084fc;
+}
+
+[data-theme='light'] .netbox-pill.ip {
+  color: #1d4ed8;
+}
+
+[data-theme='light'] .netbox-pill.vlan {
+  color: #7e22ce;
+}
+
+.labels-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.labels-sheet-preview {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+  max-height: 46vh;
+  overflow-y: auto;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}

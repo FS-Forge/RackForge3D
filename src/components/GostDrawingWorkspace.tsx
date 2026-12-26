@@ -10,15 +10,19 @@ import { resolveDeviceTemplate } from '../data/catalog';
 import { resolveCanvasBgColor, useRackStore } from '../store/useRackStore';
 import { GostSheetFormat, PlacedDevice } from '../types/rack';
 import {
+  buildCableCurve,
   computeRackStats,
+  estimateCableLengthMeters,
   FRAME_THICKNESS,
   FRONT_RAIL_INSET,
+  getPortWorldTransform,
   getRackTotalHeight,
   PANEL_WIDTH,
   PLINTH_HEIGHT,
   REAR_RAIL_INSET,
   U_HEIGHT,
 } from '../utils/geometry';
+import { runProjectAudit } from '../utils/audit';
 import {
   exportGostPng,
   exportGostSvg,
@@ -148,6 +152,7 @@ export const GostDrawingWorkspace: React.FC = () => {
     st: 0,
   });
   const [zoom, setZoom] = useState(1.1);
+  const [activeSheet, setActiveSheet] = useState<'layout' | 'cables'>('layout');
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const zoomAnchorRef = useRef<{
@@ -228,6 +233,52 @@ export const GostDrawingWorkspace: React.FC = () => {
     });
     return sorted.map((device, i) => ({ pos: i + 1, device }));
   }, [devices]);
+
+  const cableScheduleRows = useMemo(() => {
+    const typeRu: Record<string, string> = {
+      utp: 'UTP',
+      fiber: 'Оптика',
+      power: '220В',
+    };
+    return cables.map((cab, idx) => {
+      const fromDev = devices.find((d) => d.instanceId === cab.fromDeviceId);
+      const toDev = devices.find((d) => d.instanceId === cab.toDeviceId);
+      const fromTpl = fromDev ? resolveDeviceTemplate(fromDev) : null;
+      const toTpl = toDev ? resolveDeviceTemplate(toDev) : null;
+      const fromPort = fromTpl?.ports.find((p) => p.id === cab.fromPortId);
+      const toPort = toTpl?.ports.find((p) => p.id === cab.toPortId);
+
+      let lenStr = '—';
+      if (fromDev && toDev && fromTpl && toTpl && fromPort && toPort) {
+        const curve = buildCableCurve(
+          getPortWorldTransform(fromDev, fromTpl, fromPort, rack, devices),
+          getPortWorldTransform(toDev, toTpl, toPort, rack, devices),
+          rack,
+          devices,
+          cab,
+          idx
+        );
+        lenStr = estimateCableLengthMeters(curve).toFixed(1);
+      }
+
+      const noteParts = [cab.vlan, cab.ipAddress, cab.endpoint].filter(Boolean);
+      return {
+        num: idx + 1,
+        label: cab.label || `C-${String(idx + 1).padStart(2, '0')}`,
+        fromText: `${fromDev?.label ?? cab.fromDeviceId} / ${fromPort?.label ?? cab.fromPortId}`,
+        toText: `${toDev?.label ?? cab.toDeviceId} / ${toPort?.label ?? cab.toPortId}`,
+        typeText: typeRu[cab.type] ?? cab.type,
+        color: cab.color,
+        lenStr,
+        note: noteParts.join(' · ') || '—',
+      };
+    });
+  }, [cables, devices, rack]);
+
+  const sheet2Audit = useMemo(
+    () => (activeSheet === 'cables' ? runProjectAudit(rack, devices, cables) : null),
+    [activeSheet, rack, devices, cables]
+  );
 
   // Real physical rack dimensions in mm
   const rackH_mm = Math.round(getRackTotalHeight(rack.units) * 1000);
@@ -904,6 +955,22 @@ export const GostDrawingWorkspace: React.FC = () => {
       {/* Main Sheet Preview Canvas */}
       <section className="gost-canvas-stage" style={{ backgroundColor: effectiveBgColor }}>
         <div className="gost-zoom-bar">
+          <div className="segmented" style={{ marginRight: 8 }}>
+            <button
+              type="button"
+              className={`seg-btn ${activeSheet === 'layout' ? 'active' : ''}`}
+              onClick={() => setActiveSheet('layout')}
+            >
+              Лист 1: Компоновка
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${activeSheet === 'cables' ? 'active' : ''}`}
+              onClick={() => setActiveSheet('cables')}
+            >
+              Лист 2: Кабельный журнал ({cables.length})
+            </button>
+          </div>
           <button
             type="button"
             className="icon-btn"
@@ -1028,6 +1095,141 @@ export const GostDrawingWorkspace: React.FC = () => {
                 <text x={127.5} y={-7.5} textAnchor="middle" fontSize={2.2} fill="#000">Подп. и дата</text>
               </g>
 
+              {/* ================= SHEET 2: CABLE SCHEDULE TABLE (ЛИСТ 2 — КАБЕЛЬНЫЙ ЖУРНАЛ) ================= */}
+              {activeSheet === 'cables' && (() => {
+                const startX = frameX + 6;
+                const startY = frameY + 7;
+                const availW = frameW - 12;
+                const rowH = 5.0;
+                const headerH = 7.0;
+                // Maximum vertical space above stamp block on right vs full height on left
+                const maxBottomFull = frameY + frameH - 8;
+                const maxBottomAboveStamp = stampY - 8;
+
+                // Use 2-column split on landscape A3 if more than 32 cables
+                const useTwoCols = gost.format === 'A3-landscape' && cableScheduleRows.length > 32;
+                const colGap = 6;
+                const tableW = useTwoCols ? (availW - colGap) / 2 : availW;
+
+                const renderScheduleBlock = (
+                  rowsSlice: typeof cableScheduleRows,
+                  bx: number,
+                  by: number,
+                  bw: number,
+                  keyPrefix: string
+                ) => {
+                  const cNum = 9;
+                  const cLbl = bw * 0.14;
+                  const cFrom = bw * 0.22;
+                  const cTo = bw * 0.22;
+                  const cType = bw * 0.1;
+                  const cLen = 13;
+                  const cNote = Math.max(18, bw - cNum - cLbl - cFrom - cTo - cType - cLen);
+                  const xs = [
+                    bx,
+                    bx + cNum,
+                    bx + cNum + cLbl,
+                    bx + cNum + cLbl + cFrom,
+                    bx + cNum + cLbl + cFrom + cTo,
+                    bx + cNum + cLbl + cFrom + cTo + cType,
+                    bx + cNum + cLbl + cFrom + cTo + cType + cLen,
+                    bx + bw,
+                  ];
+                  const totalH = headerH + Math.max(1, rowsSlice.length) * rowH;
+
+                  return (
+                    <g key={keyPrefix}>
+                      <rect x={bx} y={by} width={bw} height={totalH} fill="#fff" stroke="#000" strokeWidth={0.45} />
+                      <line x1={bx} y1={by + headerH} x2={bx + bw} y2={by + headerH} stroke="#000" strokeWidth={0.4} />
+                      {xs.slice(1, -1).map((cx, i) => (
+                        <line key={`${keyPrefix}-c-${i}`} x1={cx} y1={by} x2={cx} y2={by + totalH} stroke="#000" strokeWidth={0.22} />
+                      ))}
+                      <text x={xs[0] + cNum / 2} y={by + 4.5} textAnchor="middle" fontSize={2.3} fontWeight={600} fill="#000">№</text>
+                      <text x={xs[1] + cLbl / 2} y={by + 4.5} textAnchor="middle" fontSize={2.3} fontWeight={600} fill="#000">Маркировка</text>
+                      <text x={xs[2] + cFrom / 2} y={by + 4.5} textAnchor="middle" fontSize={2.3} fontWeight={600} fill="#000">Откуда (Устр. / Порт)</text>
+                      <text x={xs[3] + cTo / 2} y={by + 4.5} textAnchor="middle" fontSize={2.3} fontWeight={600} fill="#000">Куда (Устр. / Порт)</text>
+                      <text x={xs[4] + cType / 2} y={by + 4.5} textAnchor="middle" fontSize={2.3} fontWeight={600} fill="#000">Тип</text>
+                      <text x={xs[5] + cLen / 2} y={by + 4.5} textAnchor="middle" fontSize={2.2} fontWeight={600} fill="#000">L, м</text>
+                      <text x={xs[6] + cNote / 2} y={by + 4.5} textAnchor="middle" fontSize={2.2} fontWeight={600} fill="#000">VLAN / IP / Прим.</text>
+
+                      {rowsSlice.length === 0 ? (
+                        <text x={bx + bw / 2} y={by + headerH + 3.5} textAnchor="middle" fontSize={2.4} fill="#555">
+                          Кабельные соединения в проекте отсутствуют
+                        </text>
+                      ) : (
+                        rowsSlice.map((r, rIdx) => {
+                          const ry = by + headerH + rIdx * rowH;
+                          return (
+                            <g key={`${keyPrefix}-r-${r.num}`}>
+                              {rIdx > 0 && (
+                                <line x1={bx} y1={ry} x2={bx + bw} y2={ry} stroke="#000" strokeWidth={0.16} />
+                              )}
+                              <text x={xs[0] + cNum / 2} y={ry + 3.4} textAnchor="middle" fontSize={2.15} fill="#000">{r.num}</text>
+                              <text x={xs[1] + 1.2} y={ry + 3.4} fontSize={2.1} fill="#000">{truncate(r.label, useTwoCols ? 14 : 20)}</text>
+                              <text x={xs[2] + 1.2} y={ry + 3.4} fontSize={2.05} fill="#000">{truncate(r.fromText, useTwoCols ? 22 : 34)}</text>
+                              <text x={xs[3] + 1.2} y={ry + 3.4} fontSize={2.05} fill="#000">{truncate(r.toText, useTwoCols ? 22 : 34)}</text>
+                              {gost.colorCables && (
+                                <rect x={xs[4] + 1.2} y={ry + 1.4} width={2.2} height={2.2} fill={r.color} stroke="#000" strokeWidth={0.15} />
+                              )}
+                              <text x={xs[4] + (gost.colorCables ? 4.4 : 1.5)} y={ry + 3.4} fontSize={2.05} fill="#000">{r.typeText}</text>
+                              <text x={xs[5] + cLen / 2} y={ry + 3.4} textAnchor="middle" fontSize={2.1} fill="#000">{r.lenStr}</text>
+                              <text x={xs[6] + 1.2} y={ry + 3.4} fontSize={2.0} fill="#000">{truncate(r.note, useTwoCols ? 18 : 34)}</text>
+                            </g>
+                          );
+                        })
+                      )}
+                    </g>
+                  );
+                };
+
+                const leftMaxRows = Math.max(1, Math.floor((maxBottomFull - (startY + 8) - headerH) / rowH));
+                const rightMaxRows = Math.max(1, Math.floor((maxBottomAboveStamp - (startY + 8) - headerH) / rowH));
+                const singleMaxRows = rightMaxRows;
+
+                const col1Rows = useTwoCols
+                  ? cableScheduleRows.slice(0, leftMaxRows)
+                  : cableScheduleRows.slice(0, singleMaxRows);
+                const col2Rows = useTwoCols
+                  ? cableScheduleRows.slice(leftMaxRows, leftMaxRows + rightMaxRows)
+                  : [];
+                const shownTotal = col1Rows.length + col2Rows.length;
+                const overflowCount = Math.max(0, cableScheduleRows.length - shownTotal);
+
+                return (
+                  <g name="gost-sheet-2-cables">
+                    <text x={startX} y={startY + 3.5} fontSize={3.8} fontWeight={600} fill="#000">
+                      Кабельный журнал и таблица соединений — {rack.name}
+                    </text>
+                    <text x={frameX + frameW - 6} y={startY + 3.5} textAnchor="end" fontSize={2.5} fill="#333">
+                      Всего кабелей: {cables.length} шт.
+                      {sheet2Audit
+                        ? ` · Крепёж M6: ${sheet2Audit.mountingHardware.m6SetsWithSpare} компл. (${sheet2Audit.mountingHardware.packsOf50} уп.)`
+                        : ''}
+                    </text>
+
+                    {renderScheduleBlock(col1Rows, startX, startY + 7, tableW, 's2-left')}
+                    {useTwoCols &&
+                      col2Rows.length > 0 &&
+                      renderScheduleBlock(col2Rows, startX + tableW + colGap, startY + 7, tableW, 's2-right')}
+
+                    {overflowCount > 0 && (
+                      <text
+                        x={startX}
+                        y={stampY - 3}
+                        fontSize={2.3}
+                        fontStyle="italic"
+                        fill="#333"
+                      >
+                        …не поместилось на лист: {overflowCount} строк (полный журнал доступен в выгрузке Excel .xlsx / CSV)
+                      </text>
+                    )}
+                  </g>
+                );
+              })()}
+
+              {/* ================= SHEET 1: FRONT / SIDE / REAR VIEWS + SPEC ================= */}
+              {activeSheet === 'layout' && (
+                <g name="gost-sheet-1-layout">
               {/* ================= FRONT VIEW (ВИД СПЕРЕДИ) ================= */}
               {gost.showFrontView && (
                 <g>
@@ -1545,7 +1747,7 @@ export const GostDrawingWorkspace: React.FC = () => {
                               Технические данные шкафа:
                             </text>
                             <text x={0} y={7.2} fontSize={2.35} fill="#000">
-                              1. Исполнение: {rack.structure === 'cabinet' ? 'шкаф напольный 19"' : 'открытая рама 19"'}, {rack.units}U, {rack.widthMm}×{rack.depthMm}×{rackH_mm} мм.
+                              1. Исполнение: {rack.structure === 'wall-cabinet' ? 'шкаф настенный 19"' : rack.structure === 'cabinet' ? 'шкаф напольный 19"' : 'открытая рама 19"'}, {rack.units}U, {rack.widthMm}×{rack.depthMm}×{rackH_mm} мм.
                             </text>
                             <text x={0} y={11} fontSize={2.35} fill="#000">
                               2. Окраска: {rack.color.toUpperCase()} (порошковое покрытие). Передняя дверь: {DOOR_RU[rack.frontDoorType]}, задняя: {DOOR_RU[rack.rearDoorType]}.
@@ -1558,6 +1760,8 @@ export const GostDrawingWorkspace: React.FC = () => {
                       </g>
                     );
                   })()}
+                </g>
+              )}
                 </g>
               )}
 
@@ -1631,10 +1835,10 @@ export const GostDrawingWorkspace: React.FC = () => {
                     {gost.stage}
                   </text>
                   <text x={158.5} y={36.8} textAnchor="middle" fontSize={3.6} fontStyle="normal" fontWeight={600}>
-                    {gost.sheetNumber}
+                    {activeSheet === 'cables' ? '2' : gost.sheetNumber}
                   </text>
                   <text x={176} y={36.8} textAnchor="middle" fontSize={3.6} fontStyle="normal" fontWeight={600}>
-                    {gost.sheetCount}
+                    {activeSheet === 'cables' ? '2' : Math.max(Number(gost.sheetCount) || 1, cables.length > 0 ? 2 : 1)}
                   </text>
 
                   {/* Document Code */}
@@ -1649,10 +1853,14 @@ export const GostDrawingWorkspace: React.FC = () => {
 
                   {/* Drawing Title */}
                   <text x={100} y={31.8} textAnchor="middle" fontSize={3.1} fontStyle="normal" fontWeight={500}>
-                    {truncate(gost.drawingTitle, 32)}
+                    {activeSheet === 'cables'
+                      ? 'Кабельный журнал и таблица соединений'
+                      : truncate(gost.drawingTitle, 32)}
                   </text>
                   <text x={100} y={36.8} textAnchor="middle" fontSize={2.7} fontStyle="normal">
-                    {rack.units}U ({rack.widthMm}×{rack.depthMm} мм) — М 1:{scaleDenom}
+                    {activeSheet === 'cables'
+                      ? `${rack.units}U (${rack.widthMm}×${rack.depthMm} мм) — Кабелей: ${cables.length}`
+                      : `${rack.units}U (${rack.widthMm}×${rack.depthMm} мм) — М 1:${scaleDenom}`}
                   </text>
 
                   {/* Rack Name / Bottom-middle cell */}

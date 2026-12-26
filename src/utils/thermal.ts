@@ -165,7 +165,7 @@ export function computeRackThermalAnalysis(
   }
 
   // Airflow restriction based on enclosure, doors, side panels & roof fans
-  const isCabinet = rack.structure === 'cabinet';
+  const isCabinet = rack.structure === 'cabinet' || rack.structure === 'wall-cabinet';
   let frontFactor = 1.0;
   let rearFactor = 1.0;
   let sideFactor = 0.85;

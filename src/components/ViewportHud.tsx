@@ -293,7 +293,7 @@ export const ViewportHud: React.FC = () => {
                   />
                 </label>
 
-                {rack.structure === 'cabinet' && (
+                {(rack.structure === 'cabinet' || rack.structure === 'wall-cabinet') && (
                   <button
                     type="button"
                     className={`thermal-fan-btn ${roofFansEnabled ? 'active' : ''}`}

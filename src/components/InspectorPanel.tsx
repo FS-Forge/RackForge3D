@@ -45,6 +45,7 @@ export const InspectorPanel: React.FC = () => {
   const setAllServerDrives = useRackStore((s) => s.setAllServerDrives);
   const flipDeviceMountSide = useRackStore((s) => s.flipDeviceMountSide);
   const renameDevice = useRackStore((s) => s.renameDevice);
+  const updateDeviceMeta = useRackStore((s) => s.updateDeviceMeta);
   const removeDevice = useRackStore((s) => s.removeDevice);
   const clickPort = useRackStore((s) => s.clickPort);
   const updateCable = useRackStore((s) => s.updateCable);
@@ -117,6 +118,34 @@ export const InspectorPanel: React.FC = () => {
               className="text-input"
               value={selectedDevice.label}
               onChange={(e) => renameDevice(selectedDevice.instanceId, e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="dev-ip">IP управления (Mgmt / Паспорт)</label>
+            <input
+              id="dev-ip"
+              type="text"
+              className="text-input"
+              placeholder="напр. 192.168.10.2"
+              value={selectedDevice.mgmtIp ?? ''}
+              onChange={(e) =>
+                updateDeviceMeta(selectedDevice.instanceId, { mgmtIp: e.target.value })
+              }
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="dev-notes">Назначение / Примечание</label>
+            <input
+              id="dev-notes"
+              type="text"
+              className="text-input"
+              placeholder="напр. Ядро 2 этажа, доступ СКУД"
+              value={selectedDevice.notes ?? ''}
+              onChange={(e) =>
+                updateDeviceMeta(selectedDevice.instanceId, { notes: e.target.value })
+              }
             />
           </div>
 
@@ -562,6 +591,43 @@ export const InspectorPanel: React.FC = () => {
               value={selectedCable.label}
               onChange={(e) => updateCable(selectedCable.id, { label: e.target.value })}
             />
+          </div>
+
+          <div className="passport-box">
+            <div className="passport-box-title">Паспорт линии (IP / VLAN / Точка)</div>
+            <div className="field">
+              <label htmlFor="cab-vlan">VLAN</label>
+              <input
+                id="cab-vlan"
+                type="text"
+                className="text-input"
+                placeholder="напр. VLAN 20 / Trunk 10,20"
+                value={selectedCable.vlan ?? ''}
+                onChange={(e) => updateCable(selectedCable.id, { vlan: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="cab-ip">IP-адрес / Подсеть</label>
+              <input
+                id="cab-ip"
+                type="text"
+                className="text-input"
+                placeholder="напр. 10.10.20.14 /24"
+                value={selectedCable.ipAddress ?? ''}
+                onChange={(e) => updateCable(selectedCable.id, { ipAddress: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="cab-endpoint">Конечное устройство / Помещение</label>
+              <input
+                id="cab-endpoint"
+                type="text"
+                className="text-input"
+                placeholder="напр. Каб. 304, Камера Вход-1"
+                value={selectedCable.endpoint ?? ''}
+                onChange={(e) => updateCable(selectedCable.id, { endpoint: e.target.value })}
+              />
+            </div>
           </div>
 
           <div className="endpoint-card">

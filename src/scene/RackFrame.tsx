@@ -99,6 +99,8 @@ export const RackFrame: React.FC = () => {
   const thermalMode = useRackStore((s) => s.thermalMode);
   const devices = useRackStore((s) => s.devices);
   const isXray = mode === 'cable';
+  const isEnclosed = rack.structure === 'cabinet' || rack.structure === 'wall-cabinet';
+  const isWallCabinet = rack.structure === 'wall-cabinet';
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
   const movingDeviceId = useRackStore((s) => s.movingDeviceId);
   const hoveredUnit = useRackStore((s) => s.hoveredUnit);
@@ -246,8 +248,29 @@ export const RackFrame: React.FC = () => {
 
   return (
     <group name="rack-frame">
-      {/* 4 Adjustable Leveling Feet with Rubber Pads, Threaded Stems & Hex Lock Nuts */}
-      {[
+      {/* Wall-mount rear anchor brackets (for wall-cabinet only) */}
+      {isWallCabinet && !isXray && (
+        <group name="wall-mount-brackets" position={[0, interiorCenterY, -depth / 2 - 0.006]}>
+          {/* Top & bottom steel wall-mounting cleat bars */}
+          {[interiorHeight / 2 - 0.035, -interiorHeight / 2 + 0.035].map((by, idx) => (
+            <group key={`wall-bar-${idx}`} position={[0, by, 0]}>
+              <mesh castShadow receiveShadow>
+                <boxGeometry args={[cabinetWidth - 0.05, 0.036, 0.008]} />
+                <meshStandardMaterial color={darkTrimColor} roughness={0.45} metalness={0.5} />
+              </mesh>
+              {[-cabinetWidth / 2 + 0.06, cabinetWidth / 2 - 0.06].map((ax, aIdx) => (
+                <mesh key={`anchor-${aIdx}`} position={[ax, 0, -0.005]} rotation={[Math.PI / 2, 0, 0]}>
+                  <cylinderGeometry args={[0.007, 0.007, 0.008, 10]} />
+                  <meshStandardMaterial color="#cbd5e1" roughness={0.25} metalness={0.9} />
+                </mesh>
+              ))}
+            </group>
+          ))}
+        </group>
+      )}
+
+      {/* 4 Adjustable Leveling Feet with Rubber Pads, Threaded Stems & Hex Lock Nuts (floor racks only) */}
+      {!isWallCabinet && [
         [-postX, -postZ],
         [postX, -postZ],
         [-postX, postZ],
@@ -293,8 +316,8 @@ export const RackFrame: React.FC = () => {
         </group>
       ))}
 
-      {/* Recessed Plinth / Bottom Base with Corner Columns & Cooling Louvers */}
-      <group name="rack-plinth">
+      {/* Recessed Plinth / Bottom Base with Corner Columns & Cooling Louvers (floor racks only) */}
+      {!isWallCabinet && <group name="rack-plinth">
         {/* Recessed plinth core */}
         <mesh position={[0, PLINTH_HEIGHT / 2 + 0.012, 0]} castShadow={!isXray} receiveShadow>
           <boxGeometry args={[cabinetWidth - 0.016, PLINTH_HEIGHT - 0.012, depth - 0.016]} />
@@ -348,7 +371,7 @@ export const RackFrame: React.FC = () => {
               })}
             </group>
           ))}
-      </group>
+      </group>}
 
       {/* Bottom Structural Frame with Chamfer Trim */}
       <mesh position={[0, PLINTH_HEIGHT + FRAME_THICKNESS / 2, 0]} castShadow={!isXray} receiveShadow>
@@ -395,7 +418,7 @@ export const RackFrame: React.FC = () => {
       )}
 
       {/* Detailed Cabinet Roof: Fan Tray Unit + Brush Cable Entry Grommets + Corner Lifting Caps */}
-      {rack.structure === 'cabinet' && !isXray && (
+      {isEnclosed && !isXray && (
         <group name="roof-details">
           {/* Raised fan tray housing plate */}
           <mesh position={[0, totalHeight + 0.003, 0.04]} castShadow receiveShadow>
@@ -752,7 +775,7 @@ export const RackFrame: React.FC = () => {
       )}
 
       {/* Detailed Cabinet Side Panels with Quarter-Turn Locks & Recessed Stiffener Panel */}
-      {rack.structure === 'cabinet' && rack.showSidePanels && !isXray && (
+      {isEnclosed && rack.showSidePanels && !isXray && (
         <>
           {([-1, 1] as const).map((side) => {
             const px = side * (cabinetWidth / 2 - 0.004);
@@ -814,7 +837,7 @@ export const RackFrame: React.FC = () => {
       )}
 
       {/* Detailed Front Door (Glass with Silkscreen & Side Vents / Hex Mesh / Solid) */}
-      {rack.structure === 'cabinet' && rack.frontDoorType !== 'none' && !isXray && (
+      {isEnclosed && rack.frontDoorType !== 'none' && !isXray && (
         <group position={[0, interiorCenterY, depth / 2 - 0.008]}>
           {/* Metal perimeter frame stiles & rails */}
           <mesh position={[-cabinetWidth / 2 + 0.028, 0, 0]} castShadow>
@@ -969,7 +992,7 @@ export const RackFrame: React.FC = () => {
       )}
 
       {/* Detailed Rear Door (Hex Mesh / Solid + Hinges + Swing-Handle) */}
-      {rack.structure === 'cabinet' && rack.rearDoorType !== 'none' && !isXray && (
+      {isEnclosed && rack.rearDoorType !== 'none' && !isXray && (
         <group position={[0, interiorCenterY, -depth / 2 + 0.008]}>
           <mesh position={[-cabinetWidth / 2 + 0.026, 0, 0]} castShadow>
             <boxGeometry args={[0.052, interiorHeight, 0.016]} />

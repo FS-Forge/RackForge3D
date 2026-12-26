@@ -324,7 +324,12 @@ export function runProjectAudit(
     });
   }
 
-  const maxRackLoadKg = rack.widthMm >= 800 || rack.depthMm >= 1000 ? 1000 : 600;
+  const maxRackLoadKg =
+    rack.structure === 'wall-cabinet'
+      ? 80
+      : rack.widthMm >= 800 || rack.depthMm >= 1000
+        ? 1000
+        : 600;
   if (stats.totalWeightKg > maxRackLoadKg) {
     findings.push({
       id: 'weight-over',
@@ -345,7 +350,11 @@ export function runProjectAudit(
     }
   }
   const openEmptyFront = Math.max(0, rack.units - frontOcc.size);
-  if (rack.structure === 'cabinet' && openEmptyFront >= 4 && stats.totalPowerW >= 400) {
+  if (
+    (rack.structure === 'cabinet' || rack.structure === 'wall-cabinet') &&
+    openEmptyFront >= 4 &&
+    stats.totalPowerW >= 400
+  ) {
     findings.push({
       id: 'missing-blanks',
       severity: 'info',

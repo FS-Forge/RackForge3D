@@ -160,6 +160,10 @@ interface RackStoreState {
   setAllServerDrives: (instanceId: string, gb: number) => void;
   flipDeviceMountSide: (instanceId: string) => boolean;
   renameDevice: (instanceId: string, label: string) => void;
+  updateDeviceMeta: (
+    instanceId: string,
+    patch: { mgmtIp?: string; notes?: string }
+  ) => void;
   removeDevice: (instanceId: string) => void;
   selectDevice: (instanceId: string | null) => void;
 
@@ -180,7 +184,9 @@ interface RackStoreState {
   selectCable: (cableId: string | null) => void;
   updateCable: (
     cableId: string,
-    patch: Partial<Pick<CableConnection, 'label' | 'color' | 'sag' | 'route'>>
+    patch: Partial<
+      Pick<CableConnection, 'label' | 'color' | 'sag' | 'route' | 'vlan' | 'ipAddress' | 'endpoint'>
+    >
   ) => void;
   removeCable: (cableId: string) => void;
 
@@ -1277,6 +1283,13 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     set((state) => ({
       ...pushHistory(state),
       devices: state.devices.map((d) => (d.instanceId === instanceId ? { ...d, label } : d)),
+    })),
+
+  updateDeviceMeta: (instanceId, patch) =>
+    set((state) => ({
+      devices: state.devices.map((d) =>
+        d.instanceId === instanceId ? { ...d, ...patch } : d
+      ),
     })),
 
   removeDevice: (instanceId) =>

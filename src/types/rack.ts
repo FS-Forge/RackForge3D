@@ -6,7 +6,20 @@ export type DeviceCategory =
   | 'power'
   | 'accessory';
 
-export type DeviceVendor = 'D-Link' | 'MikroTik' | 'Generic' | 'ЦМО' | 'Своя';
+export type DeviceVendor =
+  | 'D-Link'
+  | 'MikroTik'
+  | 'Eltex'
+  | 'Cisco'
+  | 'Huawei'
+  | 'TP-Link'
+  | 'Hikvision'
+  | 'Dahua'
+  | 'Dell'
+  | 'HPE'
+  | 'Generic'
+  | 'ЦМО'
+  | 'Своя';
 
 export type NetworkLayer = 'L1' | 'L2' | 'L2+' | 'L3';
 
@@ -26,7 +39,7 @@ export type CableRouteOverride = 'auto' | 'left' | 'right' | 'direct';
 
 export type RackCableRoutingMode = 'tia-942' | 'nearest' | 'direct';
 
-export type RackStructure = 'cabinet' | 'open-frame';
+export type RackStructure = 'cabinet' | 'wall-cabinet' | 'open-frame';
 
 export type FrontDoorType = 'none' | 'glass' | 'mesh' | 'solid';
 
@@ -181,6 +194,12 @@ export interface PlacedDevice {
   shelfOffsetZ?: number;
   /** Per-instance configuration for configurable 1U-6U servers */
   serverConfig?: CustomServerConfig;
+  /** Optional management IP address (NetBox-style device passport) */
+  mgmtIp?: string;
+  /** Optional device engineering notes */
+  notes?: string;
+  /** Optional per-port passport metadata keyed by portId */
+  portMeta?: Record<string, { ip?: string; vlan?: string; endpoint?: string }>;
 }
 
 export interface CableConnection {
@@ -196,6 +215,12 @@ export interface CableConnection {
   sag: number;
   /** Optional manual routing side override */
   route?: CableRouteOverride;
+  /** Optional VLAN tag / ID (e.g. VLAN 10, Trunk 10,20) */
+  vlan?: string;
+  /** Optional IP / subnet associated with this link */
+  ipAddress?: string;
+  /** Optional remote endpoint / room / camera / workstation note */
+  endpoint?: string;
 }
 
 export interface RackConfig {
