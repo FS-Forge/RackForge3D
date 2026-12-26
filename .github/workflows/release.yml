@@ -34,14 +34,6 @@ jobs:
       - name: Extract human-readable release notes from CHANGELOG.md
         run: node build/extract-release-notes.mjs
 
-      - name: Create versionless latest-download aliases (Windows)
-        shell: pwsh
-        run: |
-          $portable = Get-ChildItem release\RackForge3D-*-Portable.exe | Select-Object -First 1
-          $setup = Get-ChildItem release\RackForge3D-*-Setup.exe | Select-Object -First 1
-          if ($portable) { Copy-Item $portable.FullName release\RackForge3D-Portable.exe -Force }
-          if ($setup) { Copy-Item $setup.FullName release\RackForge3D-Setup.exe -Force }
-
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -51,8 +43,6 @@ jobs:
             release/RackForge3D-app-dist.zip
             release/RackForge3D-*-Portable.exe
             release/RackForge3D-*-Setup.exe
-            release/RackForge3D-Portable.exe
-            release/RackForge3D-Setup.exe
 
   build-linux:
     runs-on: ubuntu-latest
@@ -73,22 +63,13 @@ jobs:
       - name: Build Linux AppImage and DEB
         run: npm run build:linux
 
-      - name: Create versionless latest-download aliases (Linux)
-        shell: bash
-        run: |
-          shopt -s nullglob
-          for f in release/RackForge3D-*-Linux.AppImage; do cp -f "$f" release/RackForge3D-Linux.AppImage; break; done
-          for f in release/RackForge3D-*-Linux.deb; do cp -f "$f" release/RackForge3D-Linux.deb; break; done
-
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-linux
           path: |
-            release/RackForge3D-*-Linux.AppImage
-            release/RackForge3D-*-Linux.deb
-            release/RackForge3D-Linux.AppImage
-            release/RackForge3D-Linux.deb
+            release/*.AppImage
+            release/*.deb
 
   build-android:
     runs-on: ubuntu-latest
@@ -127,21 +108,19 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Collect Android APK artifacts
+      - name: Collect Android APK
         shell: bash
         run: |
           mkdir -p release
           VER=$(node -p "require('./package.json').version")
           cp -f android/app/build/outputs/apk/debug/app-debug.apk "release/RackForge3D-${VER}-Android.apk"
-          cp -f android/app/build/outputs/apk/debug/app-debug.apk "release/RackForge3D-Android.apk"
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-android
           path: |
-            release/RackForge3D-*-Android.apk
-            release/RackForge3D-Android.apk
+            release/*.apk
 
   publish-release:
     needs: [build-windows, build-linux, build-android]
@@ -155,20 +134,33 @@ jobs:
           path: all-artifacts
           merge-multiple: true
 
+      - name: Flatten files and create versionless latest-download aliases
+        shell: bash
+        run: |
+          shopt -s nullglob
+          mkdir -p dist-release
+          find all-artifacts -type f -exec cp -f {} dist-release/ \;
+
+          for f in dist-release/RackForge3D-*-Portable.exe; do cp -f "$f" dist-release/RackForge3D-Portable.exe; break; done
+          for f in dist-release/RackForge3D-*-Setup.exe; do cp -f "$f" dist-release/RackForge3D-Setup.exe; break; done
+          for f in dist-release/RackForge3D-*.AppImage; do cp -f "$f" dist-release/RackForge3D-Linux.AppImage; break; done
+          for f in dist-release/RackForge3D-*.deb; do cp -f "$f" dist-release/RackForge3D-Linux.deb; break; done
+          for f in dist-release/RackForge3D-*-Android.apk; do cp -f "$f" dist-release/RackForge3D-Android.apk; break; done
+
+          if [ ! -f dist-release/RELEASE_NOTES.md ]; then
+            echo "RackForge 3D ${GITHUB_REF_NAME}" > dist-release/RELEASE_NOTES.md
+          fi
+          ls -lh dist-release/
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: RackForge 3D ${{ github.ref_name }}
-          body_path: all-artifacts/RELEASE_NOTES.md
+          body_path: dist-release/RELEASE_NOTES.md
+          fail_on_unmatched_files: false
           files: |
-            all-artifacts/RackForge3D-app-dist.zip
-            all-artifacts/RackForge3D-*-Portable.exe
-            all-artifacts/RackForge3D-*-Setup.exe
-            all-artifacts/RackForge3D-Portable.exe
-            all-artifacts/RackForge3D-Setup.exe
-            all-artifacts/RackForge3D-*-Linux.AppImage
-            all-artifacts/RackForge3D-*-Linux.deb
-            all-artifacts/RackForge3D-Linux.AppImage
-            all-artifacts/RackForge3D-Linux.deb
-            all-artifacts/RackForge3D-*-Android.apk
-            all-artifacts/RackForge3D-Android.apk
+            dist-release/*.zip
+            dist-release/*.exe
+            dist-release/*.AppImage
+            dist-release/*.deb
+            dist-release/*.apk
