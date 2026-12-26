@@ -39,11 +39,19 @@ interface CameraRigProps {
 
 const CameraRig: React.FC<CameraRigProps> = ({ onRegisterScreenshot, onRegisterDragDrop }) => {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
-  const { camera, gl, scene } = useThree();
+  const { camera, gl, scene, invalidate } = useThree();
   const rackUnits = useRackStore((s) => s.rack.units);
   const rackDepthMm = useRackStore((s) => s.rack.depthMm);
   const cameraPreset = useRackStore((s) => s.cameraPreset);
   const cameraTrigger = useRackStore((s) => s.cameraTrigger);
+
+  // Trigger on-demand render whenever store state visible in 3D changes
+  useEffect(() => {
+    const unsub = useRackStore.subscribe(() => {
+      invalidate();
+    });
+    return unsub;
+  }, [invalidate]);
 
   const targetPosRef = useRef<THREE.Vector3 | null>(null);
   const targetLookRef = useRef<THREE.Vector3 | null>(null);
@@ -200,7 +208,8 @@ const CameraRig: React.FC<CameraRigProps> = ({ onRegisterScreenshot, onRegisterD
 
     targetPosRef.current = pos;
     targetLookRef.current = lookAt;
-  }, [cameraPreset, cameraTrigger, rackUnits, rackDepthMm]);
+    invalidate();
+  }, [cameraPreset, cameraTrigger, rackUnits, rackDepthMm, invalidate]);
 
   useFrame((_, delta) => {
     if (!targetPosRef.current || !targetLookRef.current || !controlsRef.current) return;
@@ -215,6 +224,8 @@ const CameraRig: React.FC<CameraRigProps> = ({ onRegisterScreenshot, onRegisterD
     ) {
       targetPosRef.current = null;
       targetLookRef.current = null;
+    } else {
+      invalidate();
     }
   });
 
@@ -246,20 +257,25 @@ export const RackScene: React.FC<RackSceneProps> = ({
   onRegisterScreenshot,
   onRegisterDragDrop,
 }) => {
+  const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const theme = useRackStore((s) => s.theme);
+  const thermalMode = useRackStore((s) => s.thermalMode);
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
   const selectDevice = useRackStore((s) => s.selectDevice);
   const selectCable = useRackStore((s) => s.selectCable);
 
   const bgColor = resolveCanvasBgColor(theme, canvasBgColor);
   const isLight = isLightHexColor(bgColor);
+  const shadowBakeKey = `${rack.units}-${rack.widthMm}-${rack.depthMm}-${rack.structure}-${devices.length}-${isLight}`;
 
   return (
     <Canvas
+      frameloop={thermalMode ? 'always' : 'demand'}
       shadows
-      dpr={[1, 2]}
+      dpr={[1, 1.5]}
       gl={{
+        powerPreference: 'high-performance',
         preserveDrawingBuffer: true,
         antialias: true,
         toneMapping: THREE.ACESFilmicToneMapping,
@@ -316,8 +332,8 @@ export const RackScene: React.FC<RackSceneProps> = ({
         position={[2.8, 4.5, 3.2]}
         intensity={isLight ? 1.55 : 1.35}
         castShadow
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
         shadow-bias={-0.0003}
         shadow-camera-near={0.5}
         shadow-camera-far={12}
@@ -371,6 +387,9 @@ export const RackScene: React.FC<RackSceneProps> = ({
       />
 
       <ContactShadows
+        key={shadowBakeKey}
+        frames={1}
+        resolution={512}
         position={[0, 0.002, 0]}
         opacity={isLight ? 0.35 : 0.55}
         scale={4.5}

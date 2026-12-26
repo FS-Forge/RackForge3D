@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Html, Text } from '@react-three/drei';
+import { Text } from '@react-three/drei';
 import {
   checkPortCompatibility,
   DEVICE_CATALOG_MAP,
@@ -14,7 +14,8 @@ import {
   SHELF_REAR_MARGIN,
   useRackStore,
 } from '../store/useRackStore';
-import { DeviceTemplate, PlacedDevice, PortSpec } from '../types/rack';
+import { PlacedDevice, PortSpec } from '../types/rack';
+import { InstancedPorts } from './InstancedPorts';
 import {
   CHASSIS_WIDTH,
   getDeviceWorldCenter,
@@ -113,245 +114,7 @@ const HotSwapPsuBay: React.FC<{
   </group>
 );
 
-const PortMesh: React.FC<{
-  device: PlacedDevice;
-  template: DeviceTemplate;
-  port: PortSpec;
-  isConnected: boolean;
-  isPending: boolean;
-  isXray: boolean;
-  isCompatibleTarget: boolean;
-}> = ({ device, template, port, isConnected, isPending, isXray, isCompatibleTarget }) => {
-  const [hovered, setHovered] = useState(false);
-  const mode = useRackStore((s) => s.mode);
-  const clickPort = useRackStore((s) => s.clickPort);
-
-  const halfDepth = template.depthMm / 2000;
-  const fSign = port.face === 'front' ? 1 : -1;
-  const localZ = fSign * (halfDepth + 0.0025);
-  const isPowerPort = port.kind === 'power-c13' || port.kind === 'power-c14';
-
-  const [w, h, d] = useMemo<[number, number, number]>(() => {
-    const scale = isXray ? 1.15 : 1;
-    switch (port.kind) {
-      case 'rj45':
-      case 'console':
-        return [0.0115 * scale, 0.0095 * scale, 0.0048];
-      case 'sfp':
-        return [0.014 * scale, 0.01 * scale, 0.0052];
-      case 'fiber-lc':
-        return [0.0145 * scale, 0.0102 * scale, 0.0052];
-      case 'power-c13':
-      case 'power-c14':
-        return [0.023 * scale, 0.016 * scale, 0.0058];
-    }
-  }, [port.kind, isXray]);
-
-  const baseColor = useMemo(() => {
-    if (isPending) return '#f59e0b';
-    if (hovered) return '#38bdf8';
-    if (isXray) {
-      if (isPowerPort) return isCompatibleTarget ? '#f59e0b' : '#475569';
-      if (port.kind === 'sfp' || port.kind === 'fiber-lc')
-        return isCompatibleTarget ? '#22d3ee' : '#475569';
-      return isCompatibleTarget ? (isConnected ? '#34d399' : '#60a5fa') : '#475569';
-    }
-    switch (port.kind) {
-      case 'rj45':
-        return isConnected ? '#e5ecf4' : '#d2dbe6';
-      case 'console':
-        return '#38bdf8';
-      case 'sfp':
-        return '#aeb9c7';
-      case 'fiber-lc':
-        return '#06b6d4';
-      case 'power-c13':
-      case 'power-c14':
-        return '#1b2029';
-    }
-  }, [port.kind, hovered, isPending, isConnected, isXray, isPowerPort, isCompatibleTarget]);
-
-  const isMetallicJack = !isXray && (port.kind === 'rj45' || port.kind === 'sfp');
-  const xrayGlowColor = isPowerPort
-    ? '#f59e0b'
-    : port.kind === 'sfp' || port.kind === 'fiber-lc'
-      ? '#06b6d4'
-      : '#38bdf8';
-  const emissiveCol = isPending
-    ? '#f59e0b'
-    : hovered
-      ? '#38bdf8'
-      : isXray && isCompatibleTarget
-        ? xrayGlowColor
-        : '#000000';
-  const emissiveInt = isPending
-    ? 1.0
-    : hovered
-      ? 0.8
-      : isXray && isCompatibleTarget
-        ? isConnected
-          ? 0.35
-          : 0.65
-        : 0;
-
-  return (
-    <group position={[port.x, port.y, localZ]}>
-      {/* Main port housing (shielded metal cage for RJ45/SFP, molded polymer for IEC/LC) */}
-      <mesh
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          setHovered(true);
-          document.body.style.cursor = 'pointer';
-        }}
-        onPointerOut={(e) => {
-          e.stopPropagation();
-          setHovered(false);
-          document.body.style.cursor = 'auto';
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          clickPort(device.instanceId, port.id);
-        }}
-      >
-        <boxGeometry args={[w, h, d]} />
-        <meshStandardMaterial
-          color={baseColor}
-          roughness={isMetallicJack ? 0.2 : 0.42}
-          metalness={isMetallicJack ? 0.78 : 0.25}
-          emissive={emissiveCol}
-          emissiveIntensity={emissiveInt}
-        />
-      </mesh>
-
-      {/* Inner socket cavity */}
-      <mesh position={[0, -0.0004, fSign * (d / 2 - 0.0001)]}>
-        <boxGeometry args={[w * 0.72, h * 0.62, 0.001]} />
-        <meshBasicMaterial
-          color={
-            isPowerPort
-              ? '#0b0e14'
-              : port.kind === 'fiber-lc'
-                ? '#0e7490'
-                : '#070a0f'
-          }
-        />
-      </mesh>
-
-      {/* RJ45 / Console T-notch top latch recess + gold contacts + dual Link/Act LEDs */}
-      {(port.kind === 'rj45' || port.kind === 'console') && (
-        <>
-          {/* T-shaped top clip notch */}
-          <mesh position={[0, h * 0.28, fSign * (d / 2 + 0.0001)]}>
-            <boxGeometry args={[w * 0.34, h * 0.24, 0.001]} />
-            <meshBasicMaterial color="#070a0f" />
-          </mesh>
-          {/* Gold contact pins inside bottom edge */}
-          {!isXray &&
-            [-0.0026, -0.0009, 0.0009, 0.0026].map((px, i) => (
-              <mesh key={`pin-${i}`} position={[px, -h * 0.2, fSign * (d / 2 + 0.0003)]}>
-                <boxGeometry args={[0.0008, h * 0.22, 0.0006]} />
-                <meshStandardMaterial color="#facc15" roughness={0.22} metalness={0.9} />
-              </mesh>
-            ))}
-          {/* Dual Link (left green) & Activity (right amber) LEDs */}
-          <mesh position={[-w * 0.34, h * 0.64, fSign * 0.0015]}>
-            <boxGeometry args={[0.0022, 0.0018, 0.001]} />
-            <meshBasicMaterial color={isConnected ? '#22c55e' : '#475569'} />
-          </mesh>
-          <mesh position={[w * 0.34, h * 0.64, fSign * 0.0015]}>
-            <boxGeometry args={[0.0022, 0.0018, 0.001]} />
-            <meshBasicMaterial color={isConnected ? '#f59e0b' : '#334155'} />
-          </mesh>
-        </>
-      )}
-
-      {/* SFP / SFP+ Cage + Inserted Transceiver Module with Bail Latch when connected */}
-      {port.kind === 'sfp' && (
-        <>
-          {/* Link LED */}
-          <mesh position={[w * 0.34, h * 0.64, fSign * 0.0015]}>
-            <boxGeometry args={[0.0024, 0.0018, 0.001]} />
-            <meshBasicMaterial color={isConnected ? '#22c55e' : '#475569'} />
-          </mesh>
-          {/* Inserted optical SFP transceiver when cable is plugged in */}
-          {isConnected && !isXray && (
-            <group position={[0, 0, fSign * 0.0038]}>
-              <mesh>
-                <boxGeometry args={[w * 0.82, h * 0.78, 0.006]} />
-                <meshStandardMaterial color="#cbd5e1" roughness={0.24} metalness={0.85} />
-              </mesh>
-              {/* Colored bail extraction latch (blue for 10G SR / yellow for LR) */}
-              <mesh position={[0, -h * 0.32, fSign * 0.0032]}>
-                <boxGeometry args={[w * 0.74, 0.0018, 0.0016]} />
-                <meshStandardMaterial color="#0ea5e9" roughness={0.35} metalness={0.2} />
-              </mesh>
-              {/* Twin optical LC receiver bores */}
-              {[-0.0026, 0.0026].map((bx, i) => (
-                <mesh key={i} position={[bx, 0.0005, fSign * 0.0032]}>
-                  <boxGeometry args={[0.0032, 0.0036, 0.0008]} />
-                  <meshBasicMaterial color="#090c11" />
-                </mesh>
-              ))}
-            </group>
-          )}
-        </>
-      )}
-
-      {/* Fiber LC Duplex adapter with white center divider & twin ceramic ferrules */}
-      {port.kind === 'fiber-lc' && !isXray && (
-        <>
-          <mesh position={[0, 0, fSign * (d / 2 + 0.0003)]}>
-            <boxGeometry args={[0.0012, h * 0.76, 0.001]} />
-            <meshBasicMaterial color="#e2e8f0" />
-          </mesh>
-          {[-0.0031, 0.0031].map((fx, i) => (
-            <mesh key={i} position={[fx, 0, fSign * (d / 2 + 0.0004)]}>
-              <boxGeometry args={[0.0028, 0.0034, 0.0008]} />
-              <meshBasicMaterial color="#082f49" />
-            </mesh>
-          ))}
-        </>
-      )}
-
-      {/* IEC C13 / C14 Power Connector 3-Pin Detail (L, N, PE ground center-top) */}
-      {isPowerPort && !isXray && (
-        <group position={[0, 0, fSign * (d / 2 + 0.0003)]}>
-          {/* 3 pins (brass prongs for C14 inlet, dark slots for C13 outlet) */}
-          {[
-            [-0.0055, -0.0018],
-            [0.0055, -0.0018],
-            [0, 0.0024],
-          ].map(([px, py], i) => (
-            <mesh key={`iec-${i}`} position={[px, py, 0]}>
-              <boxGeometry args={[0.002, 0.0042, port.kind === 'power-c14' ? 0.0032 : 0.0012]} />
-              <meshStandardMaterial
-                color={port.kind === 'power-c14' ? '#d4af37' : '#334155'}
-                roughness={port.kind === 'power-c14' ? 0.25 : 0.7}
-                metalness={port.kind === 'power-c14' ? 0.88 : 0.2}
-              />
-            </mesh>
-          ))}
-        </group>
-      )}
-
-      {/* Hover tooltip */}
-      {(hovered || (isPending && mode === 'cable')) && (
-        <Html
-          position={[0, h + 0.014, fSign * 0.015]}
-          center
-          style={{ pointerEvents: 'none' }}
-        >
-          <div className="port-tooltip">
-            <strong>{port.label}</strong>
-            <span>{device.label}</span>
-          </div>
-        </Html>
-      )}
-    </group>
-  );
-};
-
-export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
+export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => {
   const [shelfHoverPos, setShelfHoverPos] = useState<{ x: number; z: number } | null>(null);
   const rmbDownRef = useRef<{ x: number; y: number } | null>(null);
   const rack = useRackStore((s) => s.rack);
@@ -382,13 +145,36 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
     return pTpl?.ports.find((p) => p.id === pendingPort.portId)?.kind ?? null;
   }, [pendingPort, devices]);
 
-  const isPortCompatible = (kind: PortSpec['kind'], portId: string) => {
-    if (!pendingPortKind) return true;
-    if (connectedPortIds.has(portId)) return false;
-    return checkPortCompatibility(pendingPortKind, kind).ok;
-  };
+  const connectedPortIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of cables) {
+      if (c.fromDeviceId === device.instanceId) set.add(c.fromPortId);
+      if (c.toDeviceId === device.instanceId) set.add(c.toPortId);
+    }
+    return set;
+  }, [cables, device.instanceId]);
+
+  const isPortCompatible = useCallback(
+    (kind: PortSpec['kind'], portId: string) => {
+      if (!pendingPortKind) return true;
+      if (connectedPortIds.has(portId)) return false;
+      return checkPortCompatibility(pendingPortKind, kind).ok;
+    },
+    [pendingPortKind, connectedPortIds]
+  );
 
   const template = resolveDeviceTemplate(device);
+  const blankAlphaMap = useMemo(() => {
+    if (!template || template.visualStyle !== 'blank') return null;
+    return createBlankPerforationTexture(template.uHeight);
+  }, [template]);
+
+  useEffect(() => {
+    return () => {
+      blankAlphaMap?.dispose();
+    };
+  }, [blankAlphaMap]);
+
   if (!template) return null;
 
   const isSelected = selectedDeviceId === device.instanceId;
@@ -425,26 +211,6 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
         : null;
   const isShelfInteractive =
     template.visualStyle === 'shelf' && activeShelfTargetTpl !== null;
-
-  const connectedPortIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const c of cables) {
-      if (c.fromDeviceId === device.instanceId) set.add(c.fromPortId);
-      if (c.toDeviceId === device.instanceId) set.add(c.toPortId);
-    }
-    return set;
-  }, [cables, device.instanceId]);
-
-  const blankAlphaMap = useMemo(() => {
-    if (template.visualStyle !== 'blank') return null;
-    return createBlankPerforationTexture(template.uHeight);
-  }, [template.visualStyle, template.uHeight]);
-
-  useEffect(() => {
-    return () => {
-      blankAlphaMap?.dispose();
-    };
-  }, [blankAlphaMap]);
 
   const handleSelect = (e: { stopPropagation: () => void }) => {
     e.stopPropagation();
@@ -1019,20 +785,16 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
           </mesh>
         )}
 
-        {template.ports.map((port) => (
-          <PortMesh
-            key={port.id}
-            device={device}
-            template={template}
-            port={port}
-            isConnected={connectedPortIds.has(port.id)}
-            isPending={
-              pendingPort?.deviceId === device.instanceId && pendingPort?.portId === port.id
-            }
-            isXray={isXray}
-            isCompatibleTarget={isPortCompatible(port.kind, port.id)}
-          />
-        ))}
+        <InstancedPorts
+          device={device}
+          template={template}
+          connectedPortIds={connectedPortIds}
+          pendingPortId={
+            pendingPort?.deviceId === device.instanceId ? pendingPort.portId : null
+          }
+          isXray={isXray}
+          isPortCompatible={isPortCompatible}
+        />
       </group>
     );
   }
@@ -1923,21 +1685,17 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = ({ device }) => {
         </mesh>
       )}
 
-      {/* Clickable 3D Ports (Front and Rear) */}
-      {template.ports.map((port) => (
-        <PortMesh
-          key={port.id}
-          device={device}
-          template={template}
-          port={port}
-          isConnected={connectedPortIds.has(port.id)}
-          isPending={
-            pendingPort?.deviceId === device.instanceId && pendingPort?.portId === port.id
-          }
-          isXray={isXray}
-          isCompatibleTarget={isPortCompatible(port.kind, port.id)}
-        />
-      ))}
+      {/* GPU-Instanced Clickable 3D Ports (Front and Rear) */}
+      <InstancedPorts
+        device={device}
+        template={template}
+        connectedPortIds={connectedPortIds}
+        pendingPortId={
+          pendingPort?.deviceId === device.instanceId ? pendingPort.portId : null
+        }
+        isXray={isXray}
+        isPortCompatible={isPortCompatible}
+      />
     </group>
   );
-};
+});

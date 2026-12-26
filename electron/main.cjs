@@ -5,6 +5,10 @@ const os = require('node:os');
 const https = require('node:https');
 const { spawn, execFile } = require('node:child_process');
 
+// Prefer discrete high-performance GPU for smooth 3D WebGL rendering on 47U+ racks
+app.commandLine.appendSwitch('force_high_performance_gpu');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+
 const GITHUB_OWNER = 'FS-Forge';
 const GITHUB_REPO = 'RackForge3D';
 const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;

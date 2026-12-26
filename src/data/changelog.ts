@@ -7,6 +7,17 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.0',
+    date: '2026-12-26',
+    title: 'Ускорение 3D-рендера на тяжёлых стойках 47U+ (GPU Instancing, demand, тени)',
+    items: [
+      'Внедрён GPU Instancing для всех портов (48-портовый коммутатор: ~430 draw calls → 4 draw calls) с сохранением hover-тултипов и кликов.',
+      'Нумерация юнитов и риски на направляющих переведены со 188+ отдельных 3D-текстов на 4 высокочёткие Canvas-текстуры.',
+      'Включены ContactShadows frames={1}, рендер по требованию (frameloop="demand", 0% GPU в покое) и React.memo для устройств и кабелей.',
+      'Облегчены 3D-кабели (48×6 сегментов, без shadow pass, автоочистка VRAM) и включён приоритет дискретной видеокарты (high-performance GPU).',
+    ],
+  },
+  {
     version: '0.9.0',
     date: '2026-12-26',
     title: 'ГОСТ Лист 2, паспорта IP/VLAN, печать бирок, смета Excel .xlsx, настенные шкафы и новые вендоры',

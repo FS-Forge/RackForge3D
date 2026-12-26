@@ -300,3 +300,57 @@ export function createRailSquareHolesTexture(units: number): THREE.CanvasTexture
   tex.needsUpdate = true;
   return tex;
 }
+
+/**
+ * Single high-DPI transparent CanvasTexture replacing up to 188+ individual <Text> and tick meshes
+ * on 19" rails (reduces rail markings from ~380 draw calls down to 4 draw calls).
+ */
+export function createRailUnitMarkingsTexture(
+  units: number,
+  showLabels: boolean,
+  isRear: boolean
+): THREE.CanvasTexture {
+  const pxPerU = units > 30 ? 40 : 48;
+  const w = 80;
+  const h = Math.max(64, units * pxPerU);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, w, h);
+
+  const tickColor = isRear ? '#94a3b8' : '#cbd5e1';
+  const textColor = isRear ? '#cbd5e1' : '#f8fafc';
+
+  // Top closing divider tick
+  ctx.fillStyle = tickColor;
+  ctx.fillRect(6, 0, w - 12, 3);
+
+  ctx.font = `700 ${Math.round(pxPerU * 0.44)}px "JetBrains Mono", Consolas, Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Canvas Y=0 is TOP (unit = units), Y=h is BOTTOM (unit = 1)
+  for (let u = 1; u <= units; u++) {
+    const slotTop = (units - u) * pxPerU;
+    const slotBot = slotTop + pxPerU;
+
+    // Divider tick at bottom boundary of unit u
+    ctx.fillStyle = tickColor;
+    ctx.fillRect(6, Math.min(h - 3, slotBot - 2), w - 12, 3);
+
+    if (showLabels) {
+      const cy = slotTop + pxPerU / 2;
+      ctx.fillStyle = textColor;
+      ctx.fillText(`${u}U`, w / 2 + 4, cy);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}

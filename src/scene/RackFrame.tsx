@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
-import { Text } from '@react-three/drei';
 import { DEVICE_CATALOG_MAP, resolveDeviceTemplate } from '../data/catalog';
 import { canPlaceDevice, useRackStore } from '../store/useRackStore';
 import {
   createMeshDoorAlphaTexture,
   createRailSquareHolesTexture,
+  createRailUnitMarkingsTexture,
   getBrushGrommetTexture,
   getPowderCoatBumpTexture,
   getVentGrilleTexture,
@@ -195,6 +195,14 @@ export const RackFrame: React.FC = () => {
   }, [cabinetWidth, interiorHeight]);
 
   const railPerfTex = useMemo(() => createRailSquareHolesTexture(rack.units), [rack.units]);
+  const railFrontMarkTex = useMemo(
+    () => createRailUnitMarkingsTexture(rack.units, rack.showUnitLabels, false),
+    [rack.units, rack.showUnitLabels]
+  );
+  const railRearMarkTex = useMemo(
+    () => createRailUnitMarkingsTexture(rack.units, rack.showUnitLabels, true),
+    [rack.units, rack.showUnitLabels]
+  );
 
   useEffect(() => {
     return () => {
@@ -207,6 +215,18 @@ export const RackFrame: React.FC = () => {
       railPerfTex.dispose();
     };
   }, [railPerfTex]);
+
+  useEffect(() => {
+    return () => {
+      railFrontMarkTex.dispose();
+    };
+  }, [railFrontMarkTex]);
+
+  useEffect(() => {
+    return () => {
+      railRearMarkTex.dispose();
+    };
+  }, [railRearMarkTex]);
 
   const railColor = '#46505e';
   const frameOpacity = isXray ? 0.22 : 1;
@@ -630,94 +650,29 @@ export const RackFrame: React.FC = () => {
         </group>
       )}
 
-      {/* Unit tick marks and U-numbers directly on the 19" rails between ticks */}
-      {unitIndices.map((u) => {
-        const y = getUnitCenterY(u, 1);
-        const tickY = y - U_HEIGHT / 2;
-        return (
-          <group key={`u-mark-${u}`}>
-            {/* Unit divider ticks on front rails */}
-            <mesh position={[-railX, tickY, frontRailZ + 0.0028]}>
-              <boxGeometry args={[0.016, 0.0014, 0.0008]} />
-              <meshBasicMaterial color="#cbd5e1" />
-            </mesh>
-            <mesh position={[railX, tickY, frontRailZ + 0.0028]}>
-              <boxGeometry args={[0.016, 0.0014, 0.0008]} />
-              <meshBasicMaterial color="#cbd5e1" />
-            </mesh>
-
-            {/* Unit divider ticks on rear rails */}
-            <mesh position={[-railX, tickY, rearRailZ - 0.0028]}>
-              <boxGeometry args={[0.016, 0.0014, 0.0008]} />
-              <meshBasicMaterial color="#94a3b8" />
-            </mesh>
-            <mesh position={[railX, tickY, rearRailZ - 0.0028]}>
-              <boxGeometry args={[0.016, 0.0014, 0.0008]} />
-              <meshBasicMaterial color="#94a3b8" />
-            </mesh>
-
-            {rack.showUnitLabels && (
-              <>
-                <Text
-                  position={[-railX + 0.002, y, frontRailZ + 0.0033]}
-                  fontSize={0.0085}
-                  color="#f1f5f9"
-                  anchorX="center"
-                  anchorY="middle"
-                >
-                  {`${u}U`}
-                </Text>
-                <Text
-                  position={[railX + 0.002, y, frontRailZ + 0.0033]}
-                  fontSize={0.0085}
-                  color="#f1f5f9"
-                  anchorX="center"
-                  anchorY="middle"
-                >
-                  {`${u}U`}
-                </Text>
-
-                <Text
-                  position={[-railX + 0.002, y, rearRailZ - 0.0033]}
-                  rotation={[0, Math.PI, 0]}
-                  fontSize={0.0085}
-                  color="#cbd5e1"
-                  anchorX="center"
-                  anchorY="middle"
-                >
-                  {`${u}U`}
-                </Text>
-                <Text
-                  position={[railX + 0.002, y, rearRailZ - 0.0033]}
-                  rotation={[0, Math.PI, 0]}
-                  fontSize={0.0085}
-                  color="#cbd5e1"
-                  anchorX="center"
-                  anchorY="middle"
-                >
-                  {`${u}U`}
-                </Text>
-              </>
-            )}
-          </group>
-        );
-      })}
-
-      {/* Closing top divider ticks above the highest unit */}
-      {[
-        [-railX, frontRailZ + 0.0028, '#cbd5e1'],
-        [railX, frontRailZ + 0.0028, '#cbd5e1'],
-        [-railX, rearRailZ - 0.0028, '#94a3b8'],
-        [railX, rearRailZ - 0.0028, '#94a3b8'],
-      ].map(([x, z, col], idx) => (
-        <mesh
-          key={`top-tick-${idx}`}
-          position={[x as number, interiorBottom + interiorHeight, z as number]}
-        >
-          <boxGeometry args={[0.016, 0.0014, 0.0008]} />
-          <meshBasicMaterial color={col as string} />
-        </mesh>
-      ))}
+      {/* Single textured strips for unit divider ticks and U-numbers (4 draw calls total vs ~380) */}
+      <mesh position={[-railX, interiorCenterY, frontRailZ + 0.0029]}>
+        <planeGeometry args={[0.02, interiorHeight]} />
+        <meshBasicMaterial map={railFrontMarkTex} transparent depthWrite={false} />
+      </mesh>
+      <mesh position={[railX, interiorCenterY, frontRailZ + 0.0029]}>
+        <planeGeometry args={[0.02, interiorHeight]} />
+        <meshBasicMaterial map={railFrontMarkTex} transparent depthWrite={false} />
+      </mesh>
+      <mesh
+        position={[-railX, interiorCenterY, rearRailZ - 0.0029]}
+        rotation={[0, Math.PI, 0]}
+      >
+        <planeGeometry args={[0.02, interiorHeight]} />
+        <meshBasicMaterial map={railRearMarkTex} transparent depthWrite={false} />
+      </mesh>
+      <mesh
+        position={[railX, interiorCenterY, rearRailZ - 0.0029]}
+        rotation={[0, Math.PI, 0]}
+      >
+        <planeGeometry args={[0.02, interiorHeight]} />
+        <meshBasicMaterial map={railRearMarkTex} transparent depthWrite={false} />
+      </mesh>
 
       {/* Zero-U Vertical Cable Managers (left = Data, right = Power) */}
       {rack.showVerticalManagers && rack.widthMm === 800 && (
