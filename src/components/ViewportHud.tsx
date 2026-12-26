@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Fan, Flame, X } from 'lucide-react';
 import { DEVICE_CATALOG_MAP, resolveDeviceTemplate } from '../data/catalog';
 import { useRackStore } from '../store/useRackStore';
 import { CameraPreset } from '../types/rack';
 import { computeRackStats } from '../utils/geometry';
+import { computeRackThermalAnalysis } from '../utils/thermal';
 
 const VIEW_GIZMO_BUTTONS: {
   id: CameraPreset;
@@ -102,6 +103,10 @@ export const ViewportHud: React.FC = () => {
   const pendingPort = useRackStore((s) => s.pendingPort);
   const statusToast = useRackStore((s) => s.statusToast);
   const cameraPreset = useRackStore((s) => s.cameraPreset);
+  const thermalMode = useRackStore((s) => s.thermalMode);
+  const ambientTempC = useRackStore((s) => s.ambientTempC);
+  const roofFansEnabled = useRackStore((s) => s.roofFansEnabled);
+  const [thermalExpanded, setThermalExpanded] = useState(true);
 
   const setMode = useRackStore((s) => s.setMode);
   const triggerCamera = useRackStore((s) => s.triggerCamera);
@@ -109,6 +114,14 @@ export const ViewportHud: React.FC = () => {
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const cancelPendingPort = useRackStore((s) => s.cancelPendingPort);
   const setToast = useRackStore((s) => s.setToast);
+  const setThermalMode = useRackStore((s) => s.setThermalMode);
+  const setAmbientTempC = useRackStore((s) => s.setAmbientTempC);
+  const setRoofFansEnabled = useRackStore((s) => s.setRoofFansEnabled);
+
+  const thermalAnalysis = useMemo(() => {
+    if (!thermalMode) return null;
+    return computeRackThermalAnalysis(rack, devices, ambientTempC, roofFansEnabled);
+  }, [thermalMode, rack, devices, ambientTempC, roofFansEnabled]);
 
   useEffect(() => {
     if (!statusToast) return;
@@ -205,6 +218,113 @@ export const ViewportHud: React.FC = () => {
           <button type="button" onClick={() => setMode('build')}>
             {readOnly ? 'Обычный 3D-вид' : 'Выйти в сборку'}
           </button>
+        </div>
+      )}
+
+      {/* Thermal Heatmap Floating HUD + Scale Legend */}
+      {thermalMode && thermalAnalysis && (
+        <div className="thermal-hud-panel">
+          <div className="thermal-hud-head">
+            <div className="thermal-hud-title">
+              <Flame size={15} />
+              <span>3D-теплокарта</span>
+              <span className={`thermal-status-pill ${thermalAnalysis.status}`}>
+                {thermalAnalysis.status === 'critical'
+                  ? 'Перегрев'
+                  : thermalAnalysis.status === 'warning'
+                    ? 'Внимание'
+                    : 'Норма'}
+              </span>
+            </div>
+            <div className="thermal-hud-actions">
+              <button
+                type="button"
+                className="thermal-mini-btn"
+                onClick={() => setThermalExpanded((v) => !v)}
+              >
+                {thermalExpanded ? 'Свернуть' : 'Детали'}
+              </button>
+              <button
+                type="button"
+                className="thermal-mini-btn"
+                onClick={() => setThermalMode(false)}
+                title="Закрыть теплокарту"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          <div className="thermal-kpi-grid">
+            <div className="thermal-kpi">
+              <span>T макс ({thermalAnalysis.hotspotUnit}U)</span>
+              <strong className={`thermal-val-${thermalAnalysis.status}`}>
+                {thermalAnalysis.tMaxC.toFixed(1)} °C
+              </strong>
+            </div>
+            <div className="thermal-kpi">
+              <span>T средняя</span>
+              <strong>{thermalAnalysis.tAvgC.toFixed(1)} °C</strong>
+            </div>
+            <div className="thermal-kpi">
+              <span>Тепловыделение</span>
+              <strong>
+                {thermalAnalysis.heatKw} кВт ({thermalAnalysis.heatBtuH.toLocaleString('ru-RU')} БТЕ/ч)
+              </strong>
+            </div>
+            <div className="thermal-kpi">
+              <span>Треб. расход воздуха</span>
+              <strong>{thermalAnalysis.requiredAirflowM3h} м³/ч</strong>
+            </div>
+          </div>
+
+          {thermalExpanded && (
+            <>
+              <div className="thermal-controls">
+                <label className="thermal-slider-row">
+                  <span>В помещении: <strong>{ambientTempC}°C</strong></span>
+                  <input
+                    type="range"
+                    min={15}
+                    max={35}
+                    step={1}
+                    value={ambientTempC}
+                    onChange={(e) => setAmbientTempC(Number(e.target.value))}
+                  />
+                </label>
+
+                {rack.structure === 'cabinet' && (
+                  <button
+                    type="button"
+                    className={`thermal-fan-btn ${roofFansEnabled ? 'active' : ''}`}
+                    onClick={() => setRoofFansEnabled(!roofFansEnabled)}
+                  >
+                    <Fan size={13} />
+                    Крышные вентиляторы: {roofFansEnabled ? 'ВКЛ' : 'ВЫКЛ'}
+                  </button>
+                )}
+              </div>
+
+              <div className="thermal-scale-wrap">
+                <div className="thermal-scale-bar" />
+                <div className="thermal-scale-labels">
+                  <span>20°C</span>
+                  <span>30°C</span>
+                  <span>40°C</span>
+                  <span>50°C</span>
+                  <span>62°C+</span>
+                </div>
+              </div>
+
+              <div className="thermal-recs">
+                {thermalAnalysis.recommendations.slice(0, 3).map((rec, i) => (
+                  <div key={i} className={`thermal-rec-item ${rec.severity}`}>
+                    {rec.text}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
 

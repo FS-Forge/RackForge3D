@@ -96,6 +96,7 @@ const DoorSwingHandle: React.FC<{
 export const RackFrame: React.FC = () => {
   const rack = useRackStore((s) => s.rack);
   const mode = useRackStore((s) => s.mode);
+  const thermalMode = useRackStore((s) => s.thermalMode);
   const devices = useRackStore((s) => s.devices);
   const isXray = mode === 'cable';
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
@@ -940,7 +941,7 @@ export const RackFrame: React.FC = () => {
           {/* Solid Steel Door with Recessed Stamp */}
           {rack.frontDoorType === 'solid' && (
             <group>
-              <mesh castShadow receiveShadow>
+              <mesh castShadow={!thermalMode} receiveShadow>
                 <boxGeometry args={[cabinetWidth - 0.112, interiorHeight - 0.072, 0.012]} />
                 <meshStandardMaterial
                   color={doorColor}
@@ -948,12 +949,17 @@ export const RackFrame: React.FC = () => {
                   metalness={0.25}
                   bumpMap={powderBump}
                   bumpScale={0.0012}
+                  transparent={thermalMode}
+                  opacity={thermalMode ? 0.2 : 1}
+                  depthWrite={!thermalMode}
                 />
               </mesh>
-              <mesh position={[0, 0, 0.0068]}>
-                <boxGeometry args={[cabinetWidth - 0.15, interiorHeight - 0.13, 0.0012]} />
-                <meshStandardMaterial color={panelColor} roughness={0.5} metalness={0.24} />
-              </mesh>
+              {!thermalMode && (
+                <mesh position={[0, 0, 0.0068]}>
+                  <boxGeometry args={[cabinetWidth - 0.15, interiorHeight - 0.13, 0.0012]} />
+                  <meshStandardMaterial color={panelColor} roughness={0.5} metalness={0.24} />
+                </mesh>
+              )}
             </group>
           )}
 

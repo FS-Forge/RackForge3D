@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cable,
   Camera,
   ChevronDown,
   Download,
   FileSpreadsheet,
+  Flame,
   FolderOpen,
   Globe,
   HelpCircle,
@@ -16,6 +17,8 @@ import {
   RefreshCw,
   Ruler,
   Server,
+  ShieldAlert,
+  ShieldCheck,
   Sun,
   Undo2,
 } from 'lucide-react';
@@ -26,6 +29,7 @@ import {
 } from '../store/useRackStore';
 import { RackProjectFile } from '../types/rack';
 import type { UpdateCheckResult } from '../types/desktop';
+import { runProjectAudit } from '../utils/audit';
 import {
   exportProjectJson,
   exportScreenshotPng,
@@ -33,6 +37,7 @@ import {
   exportStandaloneHtml,
 } from '../utils/export';
 import { HelpGuideModal, InteractiveTourOverlay } from './HelpGuideModal';
+import { ProjectAuditModal } from './ProjectAuditModal';
 import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 
 interface TopBarProps {
@@ -49,6 +54,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
   const [tourActive, setTourActive] = useState(false);
   const [exportingHtml, setExportingHtml] = useState(false);
 
@@ -86,6 +92,8 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const cables = useRackStore((s) => s.cables);
   const mode = useRackStore((s) => s.mode);
   const theme = useRackStore((s) => s.theme);
+  const thermalMode = useRackStore((s) => s.thermalMode);
+  const toggleThermalMode = useRackStore((s) => s.toggleThermalMode);
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
   const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
   const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
@@ -98,6 +106,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const exportProject = useRackStore((s) => s.exportProject);
   const importProject = useRackStore((s) => s.importProject);
   const setToast = useRackStore((s) => s.setToast);
+
+  const auditSummary = useMemo(() => {
+    const rep = runProjectAudit(rack, devices, cables);
+    return {
+      errors: rep.errorCount,
+      warnings: rep.warningCount,
+      status: rep.status,
+    };
+  }, [rack, devices, cables]);
 
   const handleSaveJson = () => {
     setFileMenuOpen(false);
@@ -230,6 +247,33 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
       </div>
 
       <div className="topbar-right">
+        <button
+          type="button"
+          className={`tool-btn ${thermalMode ? 'thermal-active' : ''}`}
+          onClick={toggleThermalMode}
+          title="Включить 3D-теплокарту шкафа, расчёт охлаждения и потоки воздуха"
+        >
+          <Flame size={14} />
+          Теплокарта
+        </button>
+
+        <button
+          type="button"
+          className={`tool-btn ${auditSummary.errors > 0 ? 'audit-has-errors' : auditSummary.warnings > 0 ? 'audit-has-warns' : ''}`}
+          onClick={() => setAuditOpen(true)}
+          title="Инженерный аудит проекта: питание, A+B, PDU, ИБП, центр тяжести, патч-корды и M6"
+        >
+          {auditSummary.errors > 0 ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
+          Аудит
+          {(auditSummary.errors > 0 || auditSummary.warnings > 0) && (
+            <span
+              className={`audit-badge ${auditSummary.errors > 0 ? 'error' : 'warning'}`}
+            >
+              {auditSummary.errors > 0 ? auditSummary.errors : auditSummary.warnings}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           className="icon-btn"
@@ -419,6 +463,11 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
         open={helpOpen}
         onClose={() => setHelpOpen(false)}
         onStartTour={() => setTourActive(true)}
+      />
+
+      <ProjectAuditModal
+        open={auditOpen}
+        onClose={() => setAuditOpen(false)}
       />
 
       <InteractiveTourOverlay

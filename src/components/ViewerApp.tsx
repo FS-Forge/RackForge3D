@@ -7,6 +7,7 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Flame,
   Layers,
   LayoutGrid,
   Moon,
@@ -366,9 +367,11 @@ export const ViewerApp: React.FC = () => {
   const cables = useRackStore((s) => s.cables);
   const mode = useRackStore((s) => s.mode);
   const theme = useRackStore((s) => s.theme);
+  const thermalMode = useRackStore((s) => s.thermalMode);
 
   const setMode = useRackStore((s) => s.setMode);
   const toggleTheme = useRackStore((s) => s.toggleTheme);
+  const toggleThermalMode = useRackStore((s) => s.toggleThermalMode);
   const updateRack = useRackStore((s) => s.updateRack);
   const setToast = useRackStore((s) => s.setToast);
 
@@ -508,6 +511,15 @@ export const ViewerApp: React.FC = () => {
         <div className="topbar-right">
           {(mode === 'build' || mode === 'cable') && (
             <>
+              <button
+                type="button"
+                className={`tool-btn ${thermalMode ? 'thermal-active' : ''}`}
+                onClick={toggleThermalMode}
+                title="Включить 3D-теплокарту шкафа и потоки воздуха"
+              >
+                <Flame size={14} />
+                Теплокарта
+              </button>
               <button
                 type="button"
                 className={`tool-btn ${!doorsHidden ? 'active' : ''}`}

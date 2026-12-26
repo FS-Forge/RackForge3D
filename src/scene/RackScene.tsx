@@ -25,6 +25,7 @@ import {
 import { CableBundle } from './CableBundle';
 import { DeviceMesh } from './DeviceMesh';
 import { RackFrame } from './RackFrame';
+import { ThermalOverlay } from './ThermalOverlay';
 
 export interface DragDropHandlers {
   onDragOverPoint: (clientX: number, clientY: number, templateId: string) => void;
@@ -352,6 +353,8 @@ export const RackScene: React.FC<RackSceneProps> = ({
       </group>
 
       <CableBundle />
+
+      <ThermalOverlay />
 
       {/* Calibrated datacenter floor grid */}
       <Grid

@@ -1,5 +1,6 @@
 import { resolveDeviceTemplate } from '../data/catalog';
 import { CableConnection, PlacedDevice, RackConfig, RackProjectFile } from '../types/rack';
+import { runProjectAudit } from './audit';
 import {
   buildCableCurve,
   computeRackStats,
@@ -182,6 +183,35 @@ export function exportSpecCsv(
         .join(';')
     );
   });
+
+  const audit = runProjectAudit(rack, devices, cables);
+  lines.push('');
+  lines.push('3. ЗАВОДСКИЕ ПАТЧ-КОРДЫ (ПО СТАНДАРТНЫМ ДЛИНАМ)');
+  lines.push(['Тип кабеля', 'Цвет', 'Стандарт. длина (м)', 'Количество (шт.)'].map(escapeCsvCell).join(';'));
+  for (const row of audit.patchCords) {
+    lines.push(
+      [row.typeLabel, row.color, row.standardLengthM.toFixed(1), row.quantity]
+        .map(escapeCsvCell)
+        .join(';')
+    );
+  }
+  lines.push('');
+  lines.push('4. КРЕПЁЖ 19" (ВИНТ M6 + ШАЙБА + ЗАКЛАДНАЯ ГАЙКА)');
+  lines.push(
+    ['Стоечных модулей', 'Точная потребность (компл.)', 'С запасом +10% (компл.)', 'Упаковок по 50 шт.']
+      .map(escapeCsvCell)
+      .join(';')
+  );
+  lines.push(
+    [
+      audit.mountingHardware.rackDevicesCount,
+      audit.mountingHardware.m6SetsRequired,
+      audit.mountingHardware.m6SetsWithSpare,
+      audit.mountingHardware.packsOf50,
+    ]
+      .map(escapeCsvCell)
+      .join(';')
+  );
 
   const csvContent = '\uFEFF' + lines.join('\r\n');
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });

@@ -101,6 +101,9 @@ interface RackStoreState {
 
   theme: 'dark' | 'light';
   canvasBgColor: string | null;
+  thermalMode: boolean;
+  ambientTempC: number;
+  roofFansEnabled: boolean;
   readOnly: boolean;
   specsDeviceId: string | null;
   contextMenu: DeviceContextMenuState | null;
@@ -112,6 +115,10 @@ interface RackStoreState {
   redo: () => void;
   toggleTheme: () => void;
   setCanvasBgColor: (color: string | null) => void;
+  toggleThermalMode: () => void;
+  setThermalMode: (active: boolean) => void;
+  setAmbientTempC: (tempC: number) => void;
+  setRoofFansEnabled: (enabled: boolean) => void;
   setReadOnly: (readOnly: boolean) => void;
   openDeviceSpecs: (deviceId: string | null) => void;
   openDeviceContextMenu: (deviceId: string, x: number, y: number) => void;
@@ -607,6 +614,9 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     (typeof window !== 'undefined' &&
       window.localStorage.getItem('rackforge-bg-color')) ||
     null,
+  thermalMode: false,
+  ambientTempC: 22,
+  roofFansEnabled: true,
   readOnly: false,
   specsDeviceId: null,
   contextMenu: null,
@@ -695,6 +705,27 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     }),
 
   setReadOnly: (readOnly) => set({ readOnly }),
+
+  toggleThermalMode: () =>
+    set((state) => {
+      const next = !state.thermalMode;
+      const nextMode =
+        next && state.mode !== 'build' && state.mode !== 'cable' ? 'build' : state.mode;
+      return {
+        thermalMode: next,
+        mode: nextMode,
+        statusToast: next
+          ? '3D-теплокарта включена — показаны зоны нагрева и потоки воздуха'
+          : '3D-теплокарта отключена',
+      };
+    }),
+
+  setThermalMode: (active) => set({ thermalMode: active }),
+
+  setAmbientTempC: (tempC) =>
+    set({ ambientTempC: Math.max(15, Math.min(35, Math.round(tempC))) }),
+
+  setRoofFansEnabled: (enabled) => set({ roofFansEnabled: enabled }),
 
   openDeviceSpecs: (deviceId) =>
     set({
