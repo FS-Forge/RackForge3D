@@ -489,7 +489,18 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
               <button
                 type="button"
                 className="secondary-btn full"
-                onClick={loadDatacenter2x2Preset}
+                onClick={() => {
+                  const hasUserWork = dcRacks.some((r) => r.devices.length > 0);
+                  if (
+                    hasUserWork &&
+                    !window.confirm(
+                      'Заменить текущий проект демонстрационным пресетом ЦОД 2×2 (4 стойки)? Текущие стойки в этом проекте будут заменены.'
+                    )
+                  ) {
+                    return;
+                  }
+                  loadDatacenter2x2Preset();
+                }}
                 title="Загрузить готовый зал ЦОД в 2 ряда: 2 стойки в ряду A + 2 стойки в ряду B"
               >
                 <Server size={14} />
