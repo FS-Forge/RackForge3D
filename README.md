@@ -9,8 +9,8 @@
 
 ### Быстрое скачивание (Windows 10/11 x64)
 
-[![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.1.1-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
-[![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.1.1-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
+[![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.2.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
+[![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.2.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
 [![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 
 > После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд (`~890 КБ`) по кнопке **«Обновить»** в верхней панели. Переустанавливать EXE каждый раз не нужно.
@@ -19,15 +19,15 @@
 
 ## Скриншоты интерфейса
 
-| Машинный зал ЦОД (2×2) + Кондиционер InRow + Теплокарта | Шкаф 32U + Башенный ИБП на колёсах + Крыша и Стек |
+| Менеджер проектов (в стиле DaVinci Resolve) | Машинный зал ЦОД (2×2) + InRow + Теплокарта |
 | :---: | :---: |
-| ![Зал ЦОД и теплокарта](./docs/screenshots/05_datacenter_thermal_inrow_ups.png) | ![Шкаф 32U и башенный ИБП](./docs/screenshots/02_3d_tower_ups_roof_stack.png) |
+| ![Менеджер проектов](./docs/screenshots/10_project_manager.png) | ![Зал ЦОД и теплокарта](./docs/screenshots/05_datacenter_thermal_inrow_ups.png) |
 
-| 2D-сборка (Front / Rear) и каталог вендоров | Чертёж ГОСТ Р 21.101-2020 (Лист 1 + Лист 2) |
+| Шкаф 32U + Башенный ИБП на колёсах + Крыша и Стек | Чертёж ГОСТ Р 21.101-2020 (Лист 1 + Лист 2) |
 | :---: | :---: |
-| ![2D-сборка](./docs/screenshots/01_2d_workspace.png) | ![Чертёж ГОСТ](./docs/screenshots/08_gost_sheet1_layout.png) |
+| ![Шкаф 32U и башенный ИБП](./docs/screenshots/02_3d_tower_ups_roof_stack.png) | ![Чертёж ГОСТ](./docs/screenshots/08_gost_sheet1_layout.png) |
 
-Все 9 скриншотов для инструкций лежат в папке [`docs/screenshots/`](./docs/screenshots/).
+Все 11 скриншотов для инструкций лежат в папке [`docs/screenshots/`](./docs/screenshots/).
 
 ---
 
@@ -80,6 +80,7 @@ RackForge 3D появился из желания закрыть эту проб
 ## Последние обновления
 Полная история версий — в [CHANGELOG.md](./CHANGELOG.md). План развития — в [ROADMAP.md](./ROADMAP.md).
 
+- **v1.2.0 (2026-12-26):** **Менеджер проектов в стиле DaVinci Resolve** — стартовый экран с локальной базой проектов (`IndexedDB`), категориями и папками, автосохранением каждые 1.5 сек, `Ctrl+S`, живыми 3D-миниатюрами карточек, режимами Плитки/Список, поиском, импортом/экспортом и диалогом создания из 6 шаблонов.
 - **v1.1.1 (2026-12-26):** исправлено перекрытие 3D-бейджей поверх модальных окон (`zIndexRange` + изоляция слоя) и наложение заголовка на листе маркировочных бирок А4.
 - **v1.1.0 (2026-12-26):** режим **«Машинный зал ЦОД»** (пресет 2×2, холодный коридор, 2-уровневый верхний кабельрост, подрежим редактирования каждого шкафа, рядный кондиционер InRow 12 кВт, передвижные шкафы ИБП на колёсах, расчёт 380В/Холод/Фальшпол, соединение стоек кликом, сводный Excel), 9 моделей ИБП **APC / Ippon / Бастион** (в т.ч. башенные на колёсах рядом со шкафом), размещение на дне/крыше/устройстве и шаблон 32U + Башенный ИБП.
 - **v1.0.1 (2026-12-26):** исправлено включение 3D-теплокарты (порядок React-хуков в `ThermalOverlay` и `InstancedPorts`).

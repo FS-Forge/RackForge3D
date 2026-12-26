@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { CABLE_COLOR_PRESETS, resolveDeviceTemplate } from '../data/catalog';
 import { DatacenterScene, DcCameraPreset } from '../scene/DatacenterScene';
-import { DragDropHandlers, RackScene } from '../scene/RackScene';
+import { DragDropHandlers, RackScene, ScreenshotCaptureFn } from '../scene/RackScene';
 import { useRackStore } from '../store/useRackStore';
 import { CableType } from '../types/rack';
 import {
@@ -38,7 +38,7 @@ import { Rack2DWorkspace } from './Rack2DWorkspace';
 import { ViewportHud } from './ViewportHud';
 
 interface DatacenterWorkspaceProps {
-  onRegisterScreenshot: (fn: () => string) => void;
+  onRegisterScreenshot: (fn: ScreenshotCaptureFn) => void;
   onRegisterDragDrop: (handlers: DragDropHandlers) => void;
   onViewportDragOver: (e: React.DragEvent<HTMLElement>) => void;
   onViewportDrop: (e: React.DragEvent<HTMLElement>) => void;

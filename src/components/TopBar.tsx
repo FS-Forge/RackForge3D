@@ -7,6 +7,7 @@ import {
   Download,
   FileSpreadsheet,
   Flame,
+  FolderKanban,
   FolderOpen,
   Globe,
   HelpCircle,
@@ -17,6 +18,7 @@ import {
   Redo2,
   RefreshCw,
   Ruler,
+  Save,
   Search,
   Server,
   ShieldAlert,
@@ -47,9 +49,15 @@ import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 
 interface TopBarProps {
   onTakeScreenshot: () => string | null;
+  onOpenProjectManager?: () => void;
+  onManualSave?: () => void;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
+export const TopBar: React.FC<TopBarProps> = ({
+  onTakeScreenshot,
+  onOpenProjectManager,
+  onManualSave,
+}) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgPopoverRef = useRef<HTMLDivElement | null>(null);
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -116,6 +124,8 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const exportProject = useRackStore((s) => s.exportProject);
   const importProject = useRackStore((s) => s.importProject);
   const setToast = useRackStore((s) => s.setToast);
+  const currentProjectName = useRackStore((s) => s.currentProjectName);
+  const projectSaveStatus = useRackStore((s) => s.projectSaveStatus);
 
   const auditSummary = useMemo(() => {
     const rep = runProjectAudit(rack, devices, cables);
@@ -184,10 +194,37 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   return (
     <header className="topbar">
       <div className="topbar-left">
+        {onOpenProjectManager && (
+          <button
+            type="button"
+            className="topbar-projects-btn"
+            onClick={onOpenProjectManager}
+            title="Открыть Менеджер проектов (сохраняет текущий проект и превью)"
+          >
+            <FolderKanban size={14} />
+            Проекты
+          </button>
+        )}
         <div className="brand">
           <Server size={18} className="brand-icon" />
           <span className="brand-title">RackForge 3D</span>
         </div>
+        {onManualSave && (
+          <button
+            type="button"
+            className="topbar-project-save-pill"
+            onClick={onManualSave}
+            title={
+              projectSaveStatus === 'saving'
+                ? 'Сохранение изменений...'
+                : `Сохранено в библиотеке · Нажмите или Ctrl+S для сохранения (${currentProjectName})`
+            }
+          >
+            <span className={`save-dot ${projectSaveStatus === 'saving' ? 'saving' : ''}`} />
+            <span className="proj-name">{currentProjectName}</span>
+            <Save size={12} />
+          </button>
+        )}
         <div className="rack-pill-group">
           <span className="mono-badge">{rack.units}U</span>
           <span className="mono-badge">

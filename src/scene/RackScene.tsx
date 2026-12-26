@@ -27,13 +27,15 @@ import { DeviceMesh } from './DeviceMesh';
 import { RackFrame } from './RackFrame';
 import { ThermalOverlay } from './ThermalOverlay';
 
+export type ScreenshotCaptureFn = (opts?: { transparent?: boolean }) => string;
+
 export interface DragDropHandlers {
   onDragOverPoint: (clientX: number, clientY: number, templateId: string) => void;
   onDropPoint: (clientX: number, clientY: number, templateId: string) => void;
 }
 
 interface CameraRigProps {
-  onRegisterScreenshot: (fn: () => string) => void;
+  onRegisterScreenshot: (fn: ScreenshotCaptureFn) => void;
   onRegisterDragDrop: (handlers: DragDropHandlers) => void;
 }
 
@@ -57,7 +59,27 @@ const CameraRig: React.FC<CameraRigProps> = ({ onRegisterScreenshot, onRegisterD
   const targetLookRef = useRef<THREE.Vector3 | null>(null);
 
   useEffect(() => {
-    onRegisterScreenshot(() => {
+    onRegisterScreenshot((opts) => {
+      if (opts?.transparent) {
+        const prevBg = scene.background;
+        const prevFog = scene.fog;
+        const prevClearColor = new THREE.Color();
+        gl.getClearColor(prevClearColor);
+        const prevClearAlpha = gl.getClearAlpha();
+
+        scene.background = null;
+        scene.fog = null;
+        gl.setClearColor(0x000000, 0);
+        gl.clear();
+        gl.render(scene, camera);
+        const dataUrl = gl.domElement.toDataURL('image/png');
+
+        scene.background = prevBg;
+        scene.fog = prevFog;
+        gl.setClearColor(prevClearColor, prevClearAlpha);
+        gl.render(scene, camera);
+        return dataUrl;
+      }
       gl.render(scene, camera);
       return gl.domElement.toDataURL('image/png');
     });
@@ -249,7 +271,7 @@ const CameraRig: React.FC<CameraRigProps> = ({ onRegisterScreenshot, onRegisterD
 };
 
 interface RackSceneProps {
-  onRegisterScreenshot: (fn: () => string) => void;
+  onRegisterScreenshot: (fn: ScreenshotCaptureFn) => void;
   onRegisterDragDrop: (handlers: DragDropHandlers) => void;
 }
 
@@ -275,6 +297,7 @@ export const RackScene: React.FC<RackSceneProps> = ({
       shadows
       dpr={[1, 1.5]}
       gl={{
+        alpha: true,
         powerPreference: 'high-performance',
         preserveDrawingBuffer: true,
         antialias: true,

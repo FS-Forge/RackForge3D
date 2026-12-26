@@ -35,6 +35,8 @@ import {
 import { computeRackThermalAnalysis } from '../utils/thermal';
 import { getPowderCoatBumpTexture } from '../utils/textures';
 
+import type { ScreenshotCaptureFn } from './RackScene';
+
 export type DcCameraPreset = 'iso' | 'top' | 'aisle' | 'side';
 
 /** Lightweight LOD 3D cabinet inside the Datacenter Hall (fast 60 FPS even with 10 racks) */
@@ -719,7 +721,7 @@ const DcCameraRig: React.FC<{
   layout: DatacenterLayoutGeometry;
   preset: DcCameraPreset;
   trigger: number;
-  onRegisterScreenshot: (fn: () => string) => void;
+  onRegisterScreenshot: (fn: ScreenshotCaptureFn) => void;
 }> = ({ layout, preset, trigger, onRegisterScreenshot }) => {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const { camera, gl, scene, invalidate } = useThree();
@@ -727,7 +729,27 @@ const DcCameraRig: React.FC<{
   const targetLookRef = useRef<THREE.Vector3 | null>(null);
 
   useEffect(() => {
-    onRegisterScreenshot(() => {
+    onRegisterScreenshot((opts) => {
+      if (opts?.transparent) {
+        const prevBg = scene.background;
+        const prevFog = scene.fog;
+        const prevClearColor = new THREE.Color();
+        gl.getClearColor(prevClearColor);
+        const prevClearAlpha = gl.getClearAlpha();
+
+        scene.background = null;
+        scene.fog = null;
+        gl.setClearColor(0x000000, 0);
+        gl.clear();
+        gl.render(scene, camera);
+        const dataUrl = gl.domElement.toDataURL('image/png');
+
+        scene.background = prevBg;
+        scene.fog = prevFog;
+        gl.setClearColor(prevClearColor, prevClearAlpha);
+        gl.render(scene, camera);
+        return dataUrl;
+      }
       gl.render(scene, camera);
       return gl.domElement.toDataURL('image/png');
     });
@@ -806,7 +828,7 @@ interface DatacenterSceneProps {
   connectMode?: boolean;
   pendingLinkRackId?: string | null;
   onRackClick?: (rackId: string) => void;
-  onRegisterScreenshot: (fn: () => string) => void;
+  onRegisterScreenshot: (fn: ScreenshotCaptureFn) => void;
 }
 
 export const DatacenterScene: React.FC<DatacenterSceneProps> = ({
@@ -856,6 +878,7 @@ export const DatacenterScene: React.FC<DatacenterSceneProps> = ({
       shadows
       dpr={[1, 1.5]}
       gl={{
+        alpha: true,
         powerPreference: 'high-performance',
         preserveDrawingBuffer: true,
         antialias: true,

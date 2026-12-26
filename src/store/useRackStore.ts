@@ -126,7 +126,18 @@ interface RackStoreState {
   activeRackId: string | null;
   selectedDcLinkId: string | null;
 
+  // Project Manager (DaVinci Resolve-style workspace library)
+  currentProjectId: string | null;
+  currentProjectName: string;
+  projectManagerOpen: boolean;
+  lastSavedAt: string | null;
+  projectSaveStatus: 'saved' | 'saving' | 'unsaved';
+
   // Actions
+  setProjectManagerOpen: (open: boolean) => void;
+  setCurrentProjectMeta: (id: string | null, name: string) => void;
+  setProjectSaveStatus: (status: 'saved' | 'saving' | 'unsaved', savedAt?: string) => void;
+  openStoredProject: (id: string, name: string, data: RackProjectFile) => void;
   enterDatacenterMode: () => void;
   loadDatacenter2x2Preset: () => void;
   updateDcConfig: (patch: Partial<DatacenterConfig>) => void;
@@ -629,6 +640,205 @@ export function isLightHexColor(hex: string): boolean {
   return 0.299 * r + 0.587 * g + 0.114 * b > 148;
 }
 
+export type ProjectTemplateId =
+  | 'empty-42u'
+  | 'wall-12u'
+  | 'demo-24u'
+  | 'tower-ups-32u'
+  | 'full-47u'
+  | 'datacenter-2x2';
+
+function buildTowerUpsData(): { rack: RackConfig; devices: PlacedDevice[]; cables: CableConnection[] } {
+  const rack: RackConfig = {
+    name: 'Шкаф 32U + Башенный ИБП (на колёсах)',
+    units: 32,
+    widthMm: 600,
+    depthMm: 800,
+    color: '#cfd4d8',
+    structure: 'cabinet',
+    cableRoutingMode: 'tia-942',
+    showVerticalManagers: true,
+    frontDoorType: 'glass',
+    rearDoorType: 'mesh',
+    showSidePanels: false,
+    showUnitLabels: true,
+    showCables: true,
+  };
+  const devices: PlacedDevice[] = [
+    { instanceId: 'tw-odf-1', templateId: 'odf-1u', label: 'ODF-01', startUnit: 32, mountSide: 'front' },
+    { instanceId: 'tw-org-1', templateId: 'organizer-1u', label: 'Орг. 1U #1', startUnit: 31, mountSide: 'front' },
+    { instanceId: 'tw-pp-1', templateId: 'patch-24', label: 'PP-01 (24p)', startUnit: 30, mountSide: 'front' },
+    { instanceId: 'tw-org-2', templateId: 'organizer-1u', label: 'Орг. 1U #2', startUnit: 29, mountSide: 'front' },
+    { instanceId: 'tw-sw-1', templateId: 'eltex-mes2324p', label: 'SW-POE-01', startUnit: 28, mountSide: 'front', mgmtIp: '192.168.10.2' },
+    { instanceId: 'tw-sw-2', templateId: 'dlink-dgs-1210-28', label: 'SW-LAN-02', startUnit: 27, mountSide: 'front', mgmtIp: '192.168.10.3' },
+    { instanceId: 'tw-rtr-1', templateId: 'mt-ccr2004-16g', label: 'GW-CCR-01', startUnit: 25, mountSide: 'front', mgmtIp: '192.168.10.1' },
+    { instanceId: 'tw-nvr-1', templateId: 'hikvision-ds7732ni', label: 'NVR-32CH', startUnit: 12, mountSide: 'front', mgmtIp: '192.168.10.20' },
+    { instanceId: 'tw-srv-1', templateId: 'dell-r650', label: 'SRV-MAIN-01', startUnit: 8, mountSide: 'front', mgmtIp: '192.168.10.10' },
+    { instanceId: 'tw-srv-2', templateId: 'server-2u', label: 'SRV-ARCH-02', startUnit: 5, mountSide: 'front', mgmtIp: '192.168.10.11' },
+    { instanceId: 'tw-pdu-a', templateId: 'pdu-1u', label: 'PDU-A (Тыл)', startUnit: 16, mountSide: 'rear' },
+    { instanceId: 'tw-pdu-b', templateId: 'pdu-1u', label: 'PDU-B (Тыл)', startUnit: 14, mountSide: 'rear' },
+    {
+      instanceId: 'tw-ups-tower',
+      templateId: 'apc-srt-6000-tower',
+      label: 'APC SRT 6000 (Пол)',
+      startUnit: 1,
+      mountSide: 'front',
+      surface: 'floor-side',
+      shelfOffsetX: 1,
+      shelfOffsetZ: 0.06,
+      mgmtIp: '192.168.10.250',
+    },
+    {
+      instanceId: 'tw-roof-rtr',
+      templateId: 'mt-hex-s',
+      label: 'MikroTik hEX (Крыша)',
+      startUnit: 32,
+      mountSide: 'front',
+      surface: 'rack-roof',
+      shelfOffsetX: -0.1,
+      shelfOffsetZ: 0.04,
+      mgmtIp: '192.168.10.254',
+    },
+    {
+      instanceId: 'tw-stack-mc',
+      templateId: 'media-conv-1g',
+      label: 'Медиаконв. (На SRV)',
+      startUnit: 5,
+      mountSide: 'front',
+      surface: 'on-device',
+      parentDeviceId: 'tw-srv-2',
+      shelfOffsetX: -0.12,
+      shelfOffsetZ: 0.02,
+    },
+  ];
+  const cables: CableConnection[] = [
+    { id: 'tw-c1', fromDeviceId: 'tw-ups-tower', fromPortId: 'out-1', toDeviceId: 'tw-pdu-a', toPortId: 'pdu-in', type: 'power', color: '#1e293b', label: 'UPS-TO-PDU-A', sag: 0.08 },
+    { id: 'tw-c2', fromDeviceId: 'tw-ups-tower', fromPortId: 'out-2', toDeviceId: 'tw-pdu-b', toPortId: 'pdu-in', type: 'power', color: '#dc2626', label: 'UPS-TO-PDU-B', sag: 0.08 },
+    { id: 'tw-c3', fromDeviceId: 'tw-pdu-a', fromPortId: 'c13-1', toDeviceId: 'tw-srv-1', toPortId: 'pwr-1', type: 'power', color: '#1e293b', label: 'PWR-SRV1-A', sag: 0.08 },
+    { id: 'tw-c4', fromDeviceId: 'tw-pdu-b', fromPortId: 'c13-1', toDeviceId: 'tw-srv-1', toPortId: 'pwr-2', type: 'power', color: '#dc2626', label: 'PWR-SRV1-B', sag: 0.08 },
+    { id: 'tw-c5', fromDeviceId: 'tw-pdu-a', fromPortId: 'c13-2', toDeviceId: 'tw-sw-1', toPortId: 'pwr-in', type: 'power', color: '#1e293b', label: 'PWR-SW1', sag: 0.08 },
+    { id: 'tw-c6', fromDeviceId: 'tw-pdu-b', fromPortId: 'c13-2', toDeviceId: 'tw-nvr-1', toPortId: 'pwr-in', type: 'power', color: '#dc2626', label: 'PWR-NVR', sag: 0.08 },
+    { id: 'tw-c7', fromDeviceId: 'tw-odf-1', fromPortId: 'lc-1', toDeviceId: 'tw-sw-1', toPortId: 'te1/0/-1', type: 'fiber', color: '#06b6d4', label: 'OPT-UPLINK', sag: 0.1 },
+    { id: 'tw-c8', fromDeviceId: 'tw-pp-1', fromPortId: 'pp-1', toDeviceId: 'tw-sw-1', toPortId: 'gi1/0/-1', type: 'utp', color: '#38bdf8', label: 'LAN-01', sag: 0.1 },
+    { id: 'tw-c9', fromDeviceId: 'tw-pp-1', fromPortId: 'pp-2', toDeviceId: 'tw-sw-1', toPortId: 'gi1/0/-2', type: 'utp', color: '#22c55e', label: 'CAM-01', sag: 0.1 },
+    { id: 'tw-c10', fromDeviceId: 'tw-rtr-1', fromPortId: 'sfp+-1', toDeviceId: 'tw-sw-1', toPortId: 'te1/0/-2', type: 'fiber', color: '#facc15', label: 'GW-10G', sag: 0.1 },
+  ];
+  return { rack, devices, cables };
+}
+
+export function createTemplateProjectFile(
+  template: ProjectTemplateId,
+  customName?: string
+): RackProjectFile {
+  const savedAt = new Date().toISOString();
+  const title = customName?.trim();
+
+  if (template === 'datacenter-2x2') {
+    const preset = createDatacenter2x2Preset();
+    const first = preset.racks[0];
+    const dcName = title || preset.config.name;
+    return {
+      version: 1,
+      savedAt,
+      rack: { ...first.rack },
+      devices: first.devices.map((d) => ({ ...d })),
+      cables: first.cables.map((c) => ({ ...c })),
+      gost: { ...first.gost },
+      datacenter: {
+        config: { ...preset.config, name: dcName },
+        racks: preset.racks,
+        links: preset.links,
+        activeRackId: first.id,
+      },
+    };
+  }
+
+  if (template === 'full-47u') {
+    const rackName = title || FULL_47U_RACK.name;
+    return {
+      version: 1,
+      savedAt,
+      rack: { ...FULL_47U_RACK, name: rackName },
+      devices: FULL_47U_DEVICES.map((d) => ({
+        ...d,
+        ...(d.serverConfig
+          ? { serverConfig: { ...d.serverConfig, drivesGb: [...d.serverConfig.drivesGb] } }
+          : {}),
+      })),
+      cables: FULL_47U_CABLES.map((c) => ({ ...c })),
+      gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${rackName}` },
+    };
+  }
+
+  if (template === 'tower-ups-32u') {
+    const tw = buildTowerUpsData();
+    const rackName = title || tw.rack.name;
+    return {
+      version: 1,
+      savedAt,
+      rack: { ...tw.rack, name: rackName },
+      devices: tw.devices,
+      cables: tw.cables,
+      gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${rackName}` },
+    };
+  }
+
+  if (template === 'demo-24u') {
+    const rackName = title || DEMO_RACK.name;
+    return {
+      version: 1,
+      savedAt,
+      rack: { ...DEMO_RACK, name: rackName },
+      devices: DEMO_DEVICES.map((d) => ({ ...d })),
+      cables: DEMO_CABLES.map((c) => ({ ...c })),
+      gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${rackName}` },
+    };
+  }
+
+  if (template === 'wall-12u') {
+    const rackName = title || 'Настенный шкаф ШТК-12U';
+    return {
+      version: 1,
+      savedAt,
+      rack: {
+        ...DEMO_RACK,
+        name: rackName,
+        units: 12,
+        widthMm: 600,
+        depthMm: 450,
+        structure: 'wall-cabinet',
+        frontDoorType: 'glass',
+        rearDoorType: 'solid',
+        showSidePanels: false,
+      },
+      devices: [],
+      cables: [],
+      gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${rackName}` },
+    };
+  }
+
+  // empty-42u
+  const rackName = title || 'Серверный шкаф 42U';
+  return {
+    version: 1,
+    savedAt,
+    rack: {
+      ...DEMO_RACK,
+      name: rackName,
+      units: 42,
+      widthMm: 600,
+      depthMm: 1000,
+      structure: 'cabinet',
+      frontDoorType: 'none',
+      rearDoorType: 'none',
+      showSidePanels: false,
+    },
+    devices: [],
+    cables: [],
+    gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${rackName}` },
+  };
+}
+
 export const useRackStore = create<RackStoreState>((set, get) => ({
   rack: { ...DEMO_RACK },
   devices: DEMO_DEVICES.map((d) => ({ ...d })),
@@ -684,6 +894,43 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
   dcLinks: [],
   activeRackId: null,
   selectedDcLinkId: null,
+
+  currentProjectId: null,
+  currentProjectName: DEMO_RACK.name,
+  projectManagerOpen: true,
+  lastSavedAt: null,
+  projectSaveStatus: 'saved',
+
+  setProjectManagerOpen: (open) => set({ projectManagerOpen: open }),
+
+  setCurrentProjectMeta: (id, name) =>
+    set({
+      currentProjectId: id,
+      currentProjectName: name,
+    }),
+
+  setProjectSaveStatus: (status, savedAt) =>
+    set((state) => ({
+      projectSaveStatus: status,
+      lastSavedAt: savedAt ?? state.lastSavedAt,
+    })),
+
+  openStoredProject: (id, name, data) => {
+    get().importProject(data);
+    const hasDc = Boolean(data.datacenter && Array.isArray(data.datacenter.racks) && data.datacenter.racks.length > 0);
+    set({
+      currentProjectId: id,
+      currentProjectName: name,
+      projectManagerOpen: false,
+      mode: hasDc ? 'dc' : 'build',
+      dcSubMode: 'hall',
+      historyPast: [],
+      historyFuture: [],
+      projectSaveStatus: 'saved',
+      lastSavedAt: data.savedAt || new Date().toISOString(),
+      statusToast: `Открыт проект: ${name}`,
+    });
+  },
 
   undo: () =>
     set((state) => {
@@ -1993,6 +2240,9 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       devices: DEMO_DEVICES.map((d) => ({ ...d })),
       cables: DEMO_CABLES.map((c) => ({ ...c })),
       gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${DEMO_RACK.name}` },
+      dcRacks: [],
+      dcLinks: [],
+      activeRackId: null,
       selectedDeviceId: null,
       selectedCableId: null,
       pendingPort: null,
@@ -2081,6 +2331,9 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       })),
       cables: FULL_47U_CABLES.map((c) => ({ ...c })),
       gost: { ...DEFAULT_GOST, drawingTitle: `Компоновка шкафа ${FULL_47U_RACK.name}` },
+      dcRacks: [],
+      dcLinks: [],
+      activeRackId: null,
       selectedDeviceId: null,
       selectedCableId: null,
       pendingPort: null,
@@ -2090,90 +2343,17 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
 
   loadTowerUpsDemoRack: () =>
     set((state) => {
-      const rack32: RackConfig = {
-        name: 'Шкаф 32U + Башенный ИБП (на колёсах)',
-        units: 32,
-        widthMm: 600,
-        depthMm: 800,
-        color: '#cfd4d8',
-        structure: 'cabinet',
-        cableRoutingMode: 'tia-942',
-        showVerticalManagers: true,
-        frontDoorType: 'glass',
-        rearDoorType: 'mesh',
-        showSidePanels: false,
-        showUnitLabels: true,
-        showCables: true,
-      };
-      const devs: PlacedDevice[] = [
-        { instanceId: 'tw-odf-1', templateId: 'odf-1u', label: 'ODF-01', startUnit: 32, mountSide: 'front' },
-        { instanceId: 'tw-org-1', templateId: 'organizer-1u', label: 'Орг. 1U #1', startUnit: 31, mountSide: 'front' },
-        { instanceId: 'tw-pp-1', templateId: 'patch-24', label: 'PP-01 (24p)', startUnit: 30, mountSide: 'front' },
-        { instanceId: 'tw-org-2', templateId: 'organizer-1u', label: 'Орг. 1U #2', startUnit: 29, mountSide: 'front' },
-        { instanceId: 'tw-sw-1', templateId: 'eltex-mes2324p', label: 'SW-POE-01', startUnit: 28, mountSide: 'front', mgmtIp: '192.168.10.2' },
-        { instanceId: 'tw-sw-2', templateId: 'dlink-dgs-1210-28', label: 'SW-LAN-02', startUnit: 27, mountSide: 'front', mgmtIp: '192.168.10.3' },
-        { instanceId: 'tw-rtr-1', templateId: 'mt-ccr2004-16g', label: 'GW-CCR-01', startUnit: 25, mountSide: 'front', mgmtIp: '192.168.10.1' },
-        { instanceId: 'tw-nvr-1', templateId: 'hikvision-ds7732ni', label: 'NVR-32CH', startUnit: 12, mountSide: 'front', mgmtIp: '192.168.10.20' },
-        { instanceId: 'tw-srv-1', templateId: 'dell-r650', label: 'SRV-MAIN-01', startUnit: 8, mountSide: 'front', mgmtIp: '192.168.10.10' },
-        { instanceId: 'tw-srv-2', templateId: 'server-2u', label: 'SRV-ARCH-02', startUnit: 5, mountSide: 'front', mgmtIp: '192.168.10.11' },
-        { instanceId: 'tw-pdu-a', templateId: 'pdu-1u', label: 'PDU-A (Тыл)', startUnit: 16, mountSide: 'rear' },
-        { instanceId: 'tw-pdu-b', templateId: 'pdu-1u', label: 'PDU-B (Тыл)', startUnit: 14, mountSide: 'rear' },
-        // Floor-standing Tower UPS on wheels beside the cabinet!
-        {
-          instanceId: 'tw-ups-tower',
-          templateId: 'apc-srt-6000-tower',
-          label: 'APC SRT 6000 (Пол)',
-          startUnit: 1,
-          mountSide: 'front',
-          surface: 'floor-side',
-          shelfOffsetX: 1,
-          shelfOffsetZ: 0.06,
-          mgmtIp: '192.168.10.250',
-        },
-        // Compact desktop router placed on top of the cabinet roof!
-        {
-          instanceId: 'tw-roof-rtr',
-          templateId: 'mt-hex-s',
-          label: 'MikroTik hEX (Крыша)',
-          startUnit: 32,
-          mountSide: 'front',
-          surface: 'rack-roof',
-          shelfOffsetX: -0.1,
-          shelfOffsetZ: 0.04,
-          mgmtIp: '192.168.10.254',
-        },
-        // Compact desktop media converter stacked directly on top of the 2U server!
-        {
-          instanceId: 'tw-stack-mc',
-          templateId: 'media-conv-1g',
-          label: 'Медиаконв. (На SRV)',
-          startUnit: 5,
-          mountSide: 'front',
-          surface: 'on-device',
-          parentDeviceId: 'tw-srv-2',
-          shelfOffsetX: -0.12,
-          shelfOffsetZ: 0.02,
-        },
-      ];
-      const cabs: CableConnection[] = [
-        { id: 'tw-c1', fromDeviceId: 'tw-ups-tower', fromPortId: 'out-1', toDeviceId: 'tw-pdu-a', toPortId: 'pdu-in', type: 'power', color: '#1e293b', label: 'UPS-TO-PDU-A', sag: 0.08 },
-        { id: 'tw-c2', fromDeviceId: 'tw-ups-tower', fromPortId: 'out-2', toDeviceId: 'tw-pdu-b', toPortId: 'pdu-in', type: 'power', color: '#dc2626', label: 'UPS-TO-PDU-B', sag: 0.08 },
-        { id: 'tw-c3', fromDeviceId: 'tw-pdu-a', fromPortId: 'c13-1', toDeviceId: 'tw-srv-1', toPortId: 'pwr-1', type: 'power', color: '#1e293b', label: 'PWR-SRV1-A', sag: 0.08 },
-        { id: 'tw-c4', fromDeviceId: 'tw-pdu-b', fromPortId: 'c13-1', toDeviceId: 'tw-srv-1', toPortId: 'pwr-2', type: 'power', color: '#dc2626', label: 'PWR-SRV1-B', sag: 0.08 },
-        { id: 'tw-c5', fromDeviceId: 'tw-pdu-a', fromPortId: 'c13-2', toDeviceId: 'tw-sw-1', toPortId: 'pwr-in', type: 'power', color: '#1e293b', label: 'PWR-SW1', sag: 0.08 },
-        { id: 'tw-c6', fromDeviceId: 'tw-pdu-b', fromPortId: 'c13-2', toDeviceId: 'tw-nvr-1', toPortId: 'pwr-in', type: 'power', color: '#dc2626', label: 'PWR-NVR', sag: 0.08 },
-        { id: 'tw-c7', fromDeviceId: 'tw-odf-1', fromPortId: 'lc-1', toDeviceId: 'tw-sw-1', toPortId: 'te1/0/-1', type: 'fiber', color: '#06b6d4', label: 'OPT-UPLINK', sag: 0.1 },
-        { id: 'tw-c8', fromDeviceId: 'tw-pp-1', fromPortId: 'pp-1', toDeviceId: 'tw-sw-1', toPortId: 'gi1/0/-1', type: 'utp', color: '#38bdf8', label: 'LAN-01', sag: 0.1 },
-        { id: 'tw-c9', fromDeviceId: 'tw-pp-1', fromPortId: 'pp-2', toDeviceId: 'tw-sw-1', toPortId: 'gi1/0/-2', type: 'utp', color: '#22c55e', label: 'CAM-01', sag: 0.1 },
-        { id: 'tw-c10', fromDeviceId: 'tw-rtr-1', fromPortId: 'sfp+-1', toDeviceId: 'tw-sw-1', toPortId: 'te1/0/-2', type: 'fiber', color: '#facc15', label: 'GW-10G', sag: 0.1 },
-      ];
+      const tw = buildTowerUpsData();
       return {
         ...pushHistory(state),
         mode: 'build',
-        rack: rack32,
-        devices: devs,
-        cables: cabs,
+        rack: tw.rack,
+        devices: tw.devices,
+        cables: tw.cables,
         gost: { ...DEFAULT_GOST, drawingTitle: 'Шкаф 32U + Башенный ИБП' },
+        dcRacks: [],
+        dcLinks: [],
+        activeRackId: null,
         selectedDeviceId: 'tw-ups-tower',
         selectedCableId: null,
         pendingPort: null,
@@ -2196,6 +2376,9 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
         legacy?.frontDoorType ?? (legacy?.showFrontDoor ? 'glass' : 'none');
       const migratedRear =
         legacy?.rearDoorType ?? (legacy?.showRearDoor ? 'mesh' : 'none');
+      const hasDc = Boolean(
+        data.datacenter && Array.isArray(data.datacenter.racks) && data.datacenter.racks.length > 0
+      );
       return {
         rack: {
           ...DEMO_RACK,
@@ -2207,7 +2390,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
         devices: Array.isArray(data.devices) ? data.devices : [],
         cables: Array.isArray(data.cables) ? data.cables : [],
         customTemplates: mergedCustom,
-        ...(data.datacenter && Array.isArray(data.datacenter.racks) && data.datacenter.racks.length > 0
+        ...(hasDc && data.datacenter
           ? {
               dcConfig: data.datacenter.config,
               dcRacks: data.datacenter.racks,
@@ -2215,7 +2398,13 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
               activeRackId: data.datacenter.activeRackId ?? data.datacenter.racks[0].id,
               dcSubMode: 'hall' as const,
             }
-          : {}),
+          : {
+              dcRacks: [],
+              dcLinks: [],
+              activeRackId: null,
+              dcSubMode: 'hall' as const,
+              mode: state.mode === 'dc' ? ('build' as const) : state.mode,
+            }),
         selectedDeviceId: null,
         selectedCableId: null,
         pendingPort: null,
@@ -2229,7 +2418,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     const syncedDcRacks =
       state.activeRackId && state.dcRacks.length > 0
         ? state.dcRacks.map((r) =>
-            r.id === state.activeRackId
+            r.id === state.activeRackId && (!r.unitKind || r.unitKind === 'rack')
               ? { ...r, rack: state.rack, devices: state.devices, cables: state.cables, gost: state.gost }
               : r
           )
