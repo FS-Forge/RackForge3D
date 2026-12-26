@@ -45,6 +45,7 @@ export interface RackForgeDesktopBridge {
     payload: UpdateInstallPayload
   ) => Promise<{ ok: boolean; hotApplied?: boolean; needFullExe?: boolean; message: string }>;
   openReleasesPage: (url?: string) => Promise<void>;
+  readViewerTemplate?: () => Promise<string | null>;
   onUpdateProgress: (callback: (progress: UpdateProgress) => void) => () => void;
 }
 

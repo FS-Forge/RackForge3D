@@ -95,6 +95,7 @@ interface RackStoreState {
 
   theme: 'dark' | 'light';
   canvasBgColor: string | null;
+  readOnly: boolean;
   specsDeviceId: string | null;
   contextMenu: DeviceContextMenuState | null;
   gost: GostSettings;
@@ -105,6 +106,7 @@ interface RackStoreState {
   redo: () => void;
   toggleTheme: () => void;
   setCanvasBgColor: (color: string | null) => void;
+  setReadOnly: (readOnly: boolean) => void;
   openDeviceSpecs: (deviceId: string | null) => void;
   openDeviceContextMenu: (deviceId: string, x: number, y: number) => void;
   closeDeviceContextMenu: () => void;
@@ -583,6 +585,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     (typeof window !== 'undefined' &&
       window.localStorage.getItem('rackforge-bg-color')) ||
     null,
+  readOnly: false,
   specsDeviceId: null,
   contextMenu: null,
   gost: { ...DEFAULT_GOST },
@@ -669,6 +672,8 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       return { canvasBgColor: color };
     }),
 
+  setReadOnly: (readOnly) => set({ readOnly }),
+
   openDeviceSpecs: (deviceId) =>
     set({
       specsDeviceId: deviceId,
@@ -746,6 +751,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
 
   startMovingDevice: (instanceId) =>
     set((state) => {
+      if (state.readOnly) return state;
       if (!instanceId) {
         return { movingDeviceId: null, hoveredUnit: null };
       }
@@ -1274,7 +1280,19 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       set({
         selectedCableId: occupiedCable.id,
         selectedDeviceId: null,
-        statusToast: `Порт ${dev.label} / ${port.label} уже занят («${occupiedCable.label}»). В один порт можно подключить только один кабель`,
+        statusToast: state.readOnly
+          ? `Кабель: ${occupiedCable.label}`
+          : `Порт ${dev.label} / ${port.label} уже занят («${occupiedCable.label}»). В один порт можно подключить только один кабель`,
+      });
+      return;
+    }
+
+    // In client read-only viewer mode, clicking a free port just selects the device
+    if (state.readOnly) {
+      set({
+        selectedDeviceId: deviceId,
+        selectedCableId: null,
+        statusToast: `Порт ${dev.label} / ${port.label} свободен`,
       });
       return;
     }

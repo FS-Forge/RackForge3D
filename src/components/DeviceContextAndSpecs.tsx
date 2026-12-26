@@ -13,6 +13,7 @@ import { DeviceThumbnail } from './DeviceThumbnail';
 export const DeviceContextAndSpecs: React.FC = () => {
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const readOnly = useRackStore((s) => s.readOnly);
   const contextMenu = useRackStore((s) => s.contextMenu);
   const specsDeviceId = useRackStore((s) => s.specsDeviceId);
 
@@ -86,42 +87,46 @@ export const DeviceContextAndSpecs: React.FC = () => {
             <FileText size={14} />
             Характеристики (паспорт)
           </button>
-          <button
-            type="button"
-            className="ctx-menu-item"
-            onClick={() => {
-              closeDeviceContextMenu();
-              startMovingDevice(ctxDevice.instanceId);
-            }}
-          >
-            <Move size={14} />
-            Переместить
-          </button>
-          {!ctxDevice.shelfId && (
-            <button
-              type="button"
-              className="ctx-menu-item"
-              onClick={() => {
-                closeDeviceContextMenu();
-                flipDeviceMountSide(ctxDevice.instanceId);
-              }}
-            >
-              <FlipHorizontal2 size={14} />
-              Перевернуть ({ctxDevice.mountSide === 'front' ? 'на тыл' : 'на фронт'})
-            </button>
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                className="ctx-menu-item"
+                onClick={() => {
+                  closeDeviceContextMenu();
+                  startMovingDevice(ctxDevice.instanceId);
+                }}
+              >
+                <Move size={14} />
+                Переместить
+              </button>
+              {!ctxDevice.shelfId && (
+                <button
+                  type="button"
+                  className="ctx-menu-item"
+                  onClick={() => {
+                    closeDeviceContextMenu();
+                    flipDeviceMountSide(ctxDevice.instanceId);
+                  }}
+                >
+                  <FlipHorizontal2 size={14} />
+                  Перевернуть ({ctxDevice.mountSide === 'front' ? 'на тыл' : 'на фронт'})
+                </button>
+              )}
+              <div className="ctx-menu-sep" />
+              <button
+                type="button"
+                className="ctx-menu-item danger"
+                onClick={() => {
+                  closeDeviceContextMenu();
+                  removeDevice(ctxDevice.instanceId);
+                }}
+              >
+                <Trash2 size={14} />
+                Удалить устройство
+              </button>
+            </>
           )}
-          <div className="ctx-menu-sep" />
-          <button
-            type="button"
-            className="ctx-menu-item danger"
-            onClick={() => {
-              closeDeviceContextMenu();
-              removeDevice(ctxDevice.instanceId);
-            }}
-          >
-            <Trash2 size={14} />
-            Удалить устройство
-          </button>
         </div>
       )}
 

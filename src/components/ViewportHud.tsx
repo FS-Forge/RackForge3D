@@ -93,6 +93,7 @@ const VIEW_GIZMO_BUTTONS: {
 export const ViewportHud: React.FC = () => {
   const rack = useRackStore((s) => s.rack);
   const mode = useRackStore((s) => s.mode);
+  const readOnly = useRackStore((s) => s.readOnly);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
@@ -199,10 +200,18 @@ export const ViewportHud: React.FC = () => {
       {mode === 'cable' && !pendingLabel && !placingTemplate && (
         <div className="action-banner cable">
           <span>
-            <strong>Режим трассировки (X-Ray)</strong> — двери скрыты, корпуса полупрозрачны. Клик по порту А → порт Б
+            {readOnly ? (
+              <>
+                <strong>Режим трассировки (X-Ray)</strong> — двери скрыты, корпуса полупрозрачны. Клик по кабелю или порту покажет маршрут и длину
+              </>
+            ) : (
+              <>
+                <strong>Режим трассировки (X-Ray)</strong> — двери скрыты, корпуса полупрозрачны. Клик по порту А → порт Б
+              </>
+            )}
           </span>
           <button type="button" onClick={() => setMode('build')}>
-            Выйти в сборку
+            {readOnly ? 'Обычный 3D-вид' : 'Выйти в сборку'}
           </button>
         </div>
       )}
@@ -229,7 +238,9 @@ export const ViewportHud: React.FC = () => {
 
       {/* Bottom controls hint */}
       <div className="hud-bottom-left">
-        ЛКМ — вращение / 2×ЛКМ — переместить / ПКМ — панорама / Колесо — зум / Esc — отмена
+        {readOnly
+          ? 'ЛКМ — вращение / Клик — паспорт и подключения / ПКМ — панорама или меню ТТХ / Колесо — зум к курсору'
+          : 'ЛКМ — вращение / 2×ЛКМ — переместить / ПКМ — панорама или меню / Колесо — зум / Esc — отмена'}
       </div>
 
       {/* Bottom-right telemetry strip */}

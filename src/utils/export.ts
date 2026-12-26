@@ -179,3 +179,99 @@ export function exportSpecCsv(
   const date = new Date().toISOString().slice(0, 10);
   downloadBlob(blob, `${date}_${safeFileSlug(rack.name)}_BOM_Cables.csv`);
 }
+
+function loadTemplateViaXhr(url: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', url, true);
+      xhr.onload = () => {
+        if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.responseText)) {
+          resolve(xhr.responseText);
+        } else {
+          resolve(null);
+        }
+      };
+      xhr.onerror = () => resolve(null);
+      xhr.send();
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function fetchViewerTemplateHtml(): Promise<string | null> {
+  // 1. Preferred path inside Electron desktop app (reads directly from active hot-update or dist/)
+  if (window.rackforgeDesktop?.readViewerTemplate) {
+    try {
+      const html = await window.rackforgeDesktop.readViewerTemplate();
+      if (html && html.includes('<!--RACKFORGE_EMBED_DATA-->')) return html;
+    } catch {
+      // fall through to relative URL fetch
+    }
+  }
+
+  // 2. Standard HTTP fetch (works in Vite dev server and web builds)
+  try {
+    const res = await fetch('./viewer-template.html', { cache: 'no-store' });
+    if (res.ok) {
+      const html = await res.text();
+      if (html.includes('<!--RACKFORGE_EMBED_DATA-->')) return html;
+    }
+  } catch {
+    // fall through to XHR (handles file:// in older Electron shells)
+  }
+
+  // 3. XHR fallback for file:// protocol when running hot-updated UI inside an older EXE shell
+  const viaXhr = await loadTemplateViaXhr('./viewer-template.html');
+  if (viaXhr && viaXhr.includes('<!--RACKFORGE_EMBED_DATA-->')) return viaXhr;
+
+  return null;
+}
+
+/**
+ * Exports a 100% self-contained single-file offline HTML presentation for clients:
+ * includes interactive 3D, X-Ray cable tracing, 2D Front/Rear, GOST drawing & specs
+ * in read-only mode, requiring zero internet access or installation.
+ */
+export async function exportStandaloneHtml(
+  project: RackProjectFile,
+  theme: 'dark' | 'light',
+  canvasBgColor: string | null
+): Promise<{ ok: boolean; filename?: string; error?: string }> {
+  const template = await fetchViewerTemplateHtml();
+  if (!template) {
+    return {
+      ok: false,
+      error: 'Шаблон HTML-просмотрщика не найден. Пересоберите проект (npm run build).',
+    };
+  }
+
+  const payload = {
+    project,
+    theme,
+    canvasBgColor,
+    exportedAt: new Date().toISOString(),
+  };
+
+  // Escape "<" so embedded JSON can never prematurely close the <script> tag
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const escapedTitle = project.rack.name
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  const embedScript = `<script>window.__RACKFORGE_VIEWER_DATA__ = ${safeJson};</script>`;
+  const finalHtml = template
+    .replace('<!--RACKFORGE_EMBED_DATA-->', embedScript)
+    .replace(
+      /<title>.*?<\/title>/,
+      `<title>${escapedTitle} — RackForge 3D (Просмотр)</title>`
+    );
+
+  const date = new Date().toISOString().slice(0, 10);
+  const filename = `${date}_${safeFileSlug(project.rack.name)}_3D_Viewer.html`;
+  const blob = new Blob([finalHtml], { type: 'text/html;charset=utf-8' });
+  downloadBlob(blob, filename);
+  return { ok: true, filename };
+}

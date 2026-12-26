@@ -497,6 +497,22 @@ ipcMain.handle('updater:open-releases', async (_event, url) => {
   await shell.openExternal(url || RELEASES_PAGE_URL);
 });
 
+ipcMain.handle('export:get-viewer-template', async () => {
+  const hot = getActiveHotUpdate();
+  const candidates = [
+    hot ? path.join(hot.dir, 'viewer-template.html') : null,
+    path.join(__dirname, '..', 'dist', 'viewer-template.html'),
+    path.join(__dirname, '..', 'public', 'viewer-template.html'),
+  ].filter(Boolean);
+
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath)) {
+      return fs.readFileSync(filePath, 'utf8');
+    }
+  }
+  return null;
+});
+
 app.whenReady().then(() => {
   createWindow();
   app.on('activate', () => {

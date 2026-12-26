@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('rackforgeDesktop', {
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   downloadAndInstall: (payload) => ipcRenderer.invoke('updater:download-and-install', payload),
   openReleasesPage: (url) => ipcRenderer.invoke('updater:open-releases', url),
+  readViewerTemplate: () => ipcRenderer.invoke('export:get-viewer-template'),
   onUpdateProgress: (callback) => {
     const listener = (_event, progress) => callback(progress);
     ipcRenderer.on('updater:progress', listener);

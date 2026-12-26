@@ -123,6 +123,7 @@ export const Rack2DWorkspace: React.FC = () => {
   const cables = useRackStore((s) => s.cables);
   const theme = useRackStore((s) => s.theme);
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
+  const readOnly = useRackStore((s) => s.readOnly);
   const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
   const isLightBg = isLightHexColor(effectiveBgColor);
   const selectedDeviceId = useRackStore((s) => s.selectedDeviceId);
@@ -364,9 +365,9 @@ export const Rack2DWorkspace: React.FC = () => {
           top: `${topPx}px`,
           height: `${hPx}px`,
         }}
-        draggable={isPrimaryFace}
+        draggable={isPrimaryFace && !readOnly}
         onDragStart={(e) => {
-          if (!isPrimaryFace) return;
+          if (!isPrimaryFace || readOnly) return;
           e.stopPropagation();
           const payload: DragPayload = { kind: 'move', id: dev.instanceId };
           activeDragRef.current = payload;
@@ -407,9 +408,13 @@ export const Rack2DWorkspace: React.FC = () => {
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
-          startMovingDevice(dev.instanceId);
+          if (!readOnly) startMovingDevice(dev.instanceId);
         }}
-        title={`${dev.label} (${tpl.name}) — ПКМ: характеристики и меню · 2×клик: переместить`}
+        title={
+          readOnly
+            ? `${dev.label} (${tpl.name}) — Клик: характеристики и кабели · ПКМ: паспорт ТТХ`
+            : `${dev.label} (${tpl.name}) — ПКМ: характеристики и меню · 2×клик: переместить`
+        }
       >
         <svg width={PANEL_W_PX} height={hPx} viewBox={`0 0 ${PANEL_W_PX} ${hPx}`}>
           {/* 19" Rack Mount Ears ("Уши") with oval slots & M6 screws */}

@@ -1,13 +1,14 @@
 {
   "name": "rackforge-3d",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "RackForge 3D — 2D/3D проектирование серверных шкафов, трассировка кабелей и чертежи ГОСТ",
   "author": "FS-Forge",
   "private": true,
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build:viewer": "node build/build-viewer.mjs",
+    "build": "tsc && npm run build:viewer && vite build",
     "preview": "vite preview",
     "build:icon": "node build/generate-icon.mjs",
     "build:hot": "node build/pack-hot-update.mjs",
@@ -31,7 +32,8 @@
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "typescript": "^5.6.3",
-    "vite": "^6.0.5"
+    "vite": "^6.0.5",
+    "vite-plugin-singlefile": "^2.3.4"
   },
   "build": {
     "appId": "com.fsforge.rackforge3d",

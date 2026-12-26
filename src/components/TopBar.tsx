@@ -5,6 +5,7 @@ import {
   Download,
   FileSpreadsheet,
   FolderOpen,
+  Globe,
   LayoutGrid,
   Layers,
   Moon,
@@ -23,7 +24,12 @@ import {
 } from '../store/useRackStore';
 import { RackProjectFile } from '../types/rack';
 import type { UpdateCheckResult } from '../types/desktop';
-import { exportProjectJson, exportScreenshotPng, exportSpecCsv } from '../utils/export';
+import {
+  exportProjectJson,
+  exportScreenshotPng,
+  exportSpecCsv,
+  exportStandaloneHtml,
+} from '../utils/export';
 import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 
 interface TopBarProps {
@@ -36,6 +42,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
+  const [exportingHtml, setExportingHtml] = useState(false);
 
   useEffect(() => {
     if (!bgMenuOpen) return;
@@ -117,6 +124,18 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
   const handleExportCsv = () => {
     exportSpecCsv(rack, devices, cables);
     setToast('Спецификация и кабельный журнал выгружены (CSV)');
+  };
+
+  const handleExportHtml = async () => {
+    if (exportingHtml) return;
+    setExportingHtml(true);
+    const res = await exportStandaloneHtml(exportProject(), theme, canvasBgColor);
+    setExportingHtml(false);
+    if (res.ok) {
+      setToast(`Автономный HTML для заказчика сохранён: ${res.filename}`);
+    } else {
+      setToast(res.error ?? 'Не удалось выгрузить HTML');
+    }
   };
 
   return (
@@ -289,6 +308,16 @@ export const TopBar: React.FC<TopBarProps> = ({ onTakeScreenshot }) => {
         <button type="button" className="tool-btn" onClick={handleSaveJson} title="Сохранить проект JSON">
           <Download size={14} />
           JSON
+        </button>
+        <button
+          type="button"
+          className="tool-btn"
+          disabled={exportingHtml}
+          onClick={handleExportHtml}
+          title="Выгрузить автономный оффлайн-HTML просмотрщик для заказчика (3D, X-Ray, 2D, ГОСТ)"
+        >
+          <Globe size={14} />
+          {exportingHtml ? 'HTML…' : 'HTML'}
         </button>
         {(mode === 'build' || mode === 'cable') && (
           <button type="button" className="tool-btn" onClick={handleScreenshot} title="Скачать рендер PNG">
