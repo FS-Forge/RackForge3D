@@ -1,20 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
   Box,
   Cable,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
-  DoorClosed,
-  DoorOpen,
   Download,
   Flame,
   FolderKanban,
-  HelpCircle,
+  Info,
   Layers,
   LayoutGrid,
   Moon,
+  Palette,
   Plus,
   Power,
   Redo2,
@@ -29,15 +31,21 @@ import {
   Sun,
   Trash2,
   Undo2,
+  X,
   Zap,
 } from 'lucide-react';
 import {
+  CANVAS_BG_PRESETS,
+  resolveCanvasBgColor,
+  useRackStore,
+} from '../../store/useRackStore';
+import {
   DIN_CATALOG,
-  DIN_KIND_LABELS,
   DIN_MODULE_WIDTH_MM,
   ENCLOSURE_PRESETS,
   resolveDinTemplate,
 } from './catalog';
+import { DinModuleThumbnail } from './DinModuleThumbnail';
 import './electrical.css';
 import { ElecCameraPreset, ElectricalScene3D } from './ElectricalScene3D';
 import { ElectricalWizardModal } from './ElectricalWizardModal';
@@ -56,7 +64,8 @@ import {
 } from './simulatorEngine';
 import {
   CableCoresMode,
-  DinModuleKind,
+  DinModuleTemplate,
+  DinVendor,
   EarthingSystem,
   PhaseId,
   PlacedDinModule,
@@ -75,28 +84,99 @@ interface ElectricalWorkspaceProps {
   onManualSave: () => void;
 }
 
-const SLOT_PX = 46; // 1M = 17.5 mm -> 46 px in 2D view
+const SLOT_PX = 46;
 
 const PHASE_COLORS: Record<PhaseId, string> = {
-  L1: '#eab308', // Жёлтый / L1 (ГОСТ 33542)
-  L2: '#22c55e', // Зелёный / L2
-  L3: '#ef4444', // Красный / L3
-  '3P': '#6366f1', // 3-фазный
+  L1: '#eab308',
+  L2: '#22c55e',
+  L3: '#ef4444',
+  '3P': '#6366f1',
 };
 
-const KIND_ORDER: DinModuleKind[] = [
-  'mcb',
-  'rcd',
-  'rcbo',
-  'voltage-relay',
-  'load-switch',
-  'contactor',
-  'cross-module',
-  'meter',
-  'spd',
-  'din-psu',
-  'busbar-n',
-  'busbar-pe',
+type DinCatGroup = 'mcb' | 'diff' | 'protect' | 'aux';
+
+const DIN_CAT_GROUPS: { id: DinCatGroup; label: string }[] = [
+  { id: 'mcb', label: 'Автоматические выключатели (ВА)' },
+  { id: 'diff', label: 'УЗО и Дифавтоматы (АВДТ)' },
+  { id: 'protect', label: 'РКН, Рубильники, Контакторы, УЗИП' },
+  { id: 'aux', label: 'Кросс-модули, Счётчики, БП и Шины' },
+];
+
+const VENDOR_ORDER: DinVendor[] = ['IEK', 'EKF', 'DEKraft', 'CHINT', 'Systeme Electric'];
+
+function classifyDinGroup(tpl: DinModuleTemplate): DinCatGroup {
+  if (tpl.kind === 'mcb') return 'mcb';
+  if (tpl.kind === 'rcd' || tpl.kind === 'rcbo') return 'diff';
+  if (
+    tpl.kind === 'voltage-relay' ||
+    tpl.kind === 'load-switch' ||
+    tpl.kind === 'contactor' ||
+    tpl.kind === 'spd'
+  ) {
+    return 'protect';
+  }
+  return 'aux';
+}
+
+const ELEC_GIZMO_VIEWS: {
+  id: ElecCameraPreset;
+  label: string;
+  renderIcon: () => React.ReactNode;
+}[] = [
+  {
+    id: 'iso',
+    label: 'Изометрия',
+    renderIcon: () => (
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+        <path
+          d="M10 2.5L17 6.5V13.5L10 17.5L3 13.5V6.5L10 2.5Z"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M3 6.5L10 10.5L17 6.5M10 10.5V17.5"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+      </svg>
+    ),
+  },
+  {
+    id: 'front',
+    label: 'Спереди (Фронт)',
+    renderIcon: () => (
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+        <rect x="4" y="3" width="12" height="14" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+        <line x1="6.5" y1="7" x2="13.5" y2="7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <line x1="6.5" y1="11.5" x2="13.5" y2="11.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'closeup',
+    label: 'Крупно (клеммы и шины)',
+    renderIcon: () => (
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+        <circle cx="9" cy="9" r="5" stroke="currentColor" strokeWidth="1.5" />
+        <line x1="12.8" y1="12.8" x2="16.8" y2="16.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        <line x1="7" y1="9" x2="11" y2="9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        <line x1="9" y1="7" x2="9" y2="11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'side',
+    label: 'Сбоку (Глубина)',
+    renderIcon: () => (
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+        <rect x="3.5" y="3" width="13" height="14" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+        <line x1="8" y1="3.5" x2="8" y2="16.5" stroke="currentColor" strokeWidth="1.4" />
+        <line x1="13" y1="3.5" x2="13" y2="16.5" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2 2" />
+      </svg>
+    ),
+  },
 ];
 
 export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
@@ -107,14 +187,29 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   onOpenProjectManager,
   onManualSave,
 }) => {
+  const bgPopoverRef = useRef<HTMLDivElement | null>(null);
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
+  const [leftTab, setLeftTab] = useState<'catalog' | 'enclosure' | 'wires'>('catalog');
   const [rightTab, setRightTab] = useState<'inspector' | 'testbench'>('inspector');
-  const [leftTab, setLeftTab] = useState<'catalog' | 'enclosure' | 'pue'>('catalog');
-  const [catalogSearch, setCatalogSearch] = useState('');
-  const [kindFilter, setKindFilter] = useState<DinModuleKind | 'all'>('all');
-  const [wizardOpen, setWizardOpen] = useState(false);
 
-  // 3D viewport display toggles
+  // Catalog search, accordions & pill filters (matching rack LeftPanel!)
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [openGroups, setOpenGroups] = useState<Record<DinCatGroup, boolean>>({
+    mcb: true,
+    diff: true,
+    protect: false,
+    aux: false,
+  });
+  const [polesFilter, setPolesFilter] = useState<'all' | '1' | '2' | '3'>('all');
+  const [curveFilter, setCurveFilter] = useState<'all' | 'B' | 'C'>('all');
+  const [diffFilter, setDiffFilter] = useState<'all' | '10' | '30' | '100'>('all');
+
+  // Modals & Popovers
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [pueModalOpen, setPueModalOpen] = useState(false);
+  const [bgMenuOpen, setBgMenuOpen] = useState(false);
+
+  // 3D display toggles (controlled cleanly from LeftPanel "Щит" tab, just like racks!)
   const [elecCamPreset, setElecCamPreset] = useState<ElecCameraPreset>('iso');
   const [elecCamTrigger, setElecCamTrigger] = useState(0);
   const [showDoor, setShowDoor] = useState(true);
@@ -122,11 +217,18 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [showPlastron, setShowPlastron] = useState(false);
   const [showInternalWires, setShowInternalWires] = useState(true);
 
+  // Shared studio canvas background color with RackForge 3D
+  const canvasBgColor = useRackStore((s) => s.canvasBgColor);
+  const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
+  const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
+
   // Interactive Test Bench state
   const [sim, setSim] = useState<SimulationState>(() => createInitialSimulationState());
 
   const [dragInfo, setDragInfo] = useState<
-    { kind: 'catalog'; templateId: string; widthM: number } | { kind: 'move'; moduleId: string; widthM: number } | null
+    | { kind: 'catalog'; templateId: string; widthM: number }
+    | { kind: 'move'; moduleId: string; widthM: number }
+    | null
   >(null);
   const [hoverSlot, setHoverSlot] = useState<{ railIndex: number; slotM: number } | null>(null);
 
@@ -141,7 +243,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const activeWireRole = useElectricalStore((s) => s.activeWireRole);
   const activeWireKind = useElectricalStore((s) => s.activeWireKind);
   const activeWireGaugeMm2 = useElectricalStore((s) => s.activeWireGaugeMm2);
-  const showHumanHints = useElectricalStore((s) => s.showHumanHints);
   const disclaimerAccepted = useElectricalStore((s) => s.disclaimerAccepted);
   const statusToast = useElectricalStore((s) => s.statusToast);
   const canUndo = useElectricalStore((s) => s.historyPast.length > 0);
@@ -158,7 +259,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const removeWire = useElectricalStore((s) => s.removeWire);
   const autoRouteWires = useElectricalStore((s) => s.autoRouteWires);
   const clearWires = useElectricalStore((s) => s.clearWires);
-  const setShowHumanHints = useElectricalStore((s) => s.setShowHumanHints);
+  const clearPanel = useElectricalStore((s) => s.clearPanel);
+  const testRcdTrip = useElectricalStore((s) => s.testRcdTrip);
   const acceptDisclaimer = useElectricalStore((s) => s.acceptDisclaimer);
   const setToast = useElectricalStore((s) => s.setToast);
   const undo = useElectricalStore((s) => s.undo);
@@ -166,6 +268,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const updateEnclosure = useElectricalStore((s) => s.updateEnclosure);
   const applyEnclosurePreset = useElectricalStore((s) => s.applyEnclosurePreset);
   const applyWizard = useElectricalStore((s) => s.applyWizard);
+  const loadPresetOldFund = useElectricalStore((s) => s.loadPresetOldFund);
+  const loadPresetHouse3P = useElectricalStore((s) => s.loadPresetHouse3P);
   const addModuleAt = useElectricalStore((s) => s.addModuleAt);
   const moveModule = useElectricalStore((s) => s.moveModule);
   const updateModule = useElectricalStore((s) => s.updateModule);
@@ -175,6 +279,18 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const autoBalancePhases = useElectricalStore((s) => s.autoBalancePhases);
   const exportElectricalProject = useElectricalStore((s) => s.exportElectricalProject);
 
+  // Close bg popover on outside click
+  useEffect(() => {
+    if (!bgMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (bgPopoverRef.current && !bgPopoverRef.current.contains(e.target as Node)) {
+        setBgMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [bgMenuOpen]);
+
   // Auto-hide toast
   useEffect(() => {
     if (!statusToast) return;
@@ -182,7 +298,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     return () => window.clearTimeout(t);
   }, [statusToast, setToast]);
 
-  // Keyboard shortcuts (Ctrl+Z / Ctrl+Y / Del)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -213,6 +329,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
       if (e.key === 'Escape') {
         cancelPendingTerminal();
         if (wiringMode) setWiringMode(false);
+        if (pueModalOpen) setPueModalOpen(false);
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -231,6 +348,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     selectedModuleId,
     selectedWireId,
     wiringMode,
+    pueModalOpen,
     removeModule,
     removeWire,
     cancelPendingTerminal,
@@ -240,7 +358,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
   const audit = useMemo(() => runPueAudit(enclosure, modules), [enclosure, modules]);
 
-  // Map moduleId -> highest severity issue
   const moduleIssueMap = useMemo(() => {
     const map = new Map<string, 'error' | 'warning' | 'info'>();
     for (const iss of audit.issues) {
@@ -255,13 +372,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     return map;
   }, [audit]);
 
-  // Compute live energized state per module based on input breaker, RKN, master switch, and parent RCD
   const energizedMap = useMemo(
     () => computeEnergizedModules(modules, sim.rknTripped),
     [modules, sim.rknTripped]
   );
 
-  // Outgoing circuits eligible for appliance plug-in & fault injection
   const circuitModules = useMemo(
     () =>
       modules.filter((m) => {
@@ -277,7 +392,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
       ? selectedModuleId
       : circuitModules[0]?.id ?? null;
 
-  // Real-time 5 Hz simulation loop when Test Bench is active
   useEffect(() => {
     if (!sim.active) return;
     const timer = window.setInterval(() => {
@@ -300,6 +414,24 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     }, 200);
     return () => window.clearInterval(timer);
   }, [sim.active]);
+
+  const handleTestRcd = (moduleId: string) => {
+    const isLive = energizedMap.get(moduleId) ?? false;
+    const tripped = testRcdTrip(moduleId, isLive);
+    if (sim.active) {
+      const mod = modules.find((m) => m.id === moduleId);
+      setSim((prev) => ({
+        ...prev,
+        logs: appendLog(
+          prev.logs,
+          tripped ? 'ok' : 'warn',
+          tripped
+            ? `Кнопка ТЕСТ («T») на «${mod?.label ?? moduleId}»: механизм расцепления сработал, группа обесточена.`
+            : `Кнопка ТЕСТ («T») на «${mod?.label ?? moduleId}» не сработала — нет питания на вводе УЗО.`
+        ),
+      }));
+    }
+  };
 
   const handleToggleTestBench = () => {
     setSim((prev) => {
@@ -390,14 +522,17 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   };
 
   const handleResetTestBench = () => {
-    // Re-arm all tripped switches back ON
     modules.forEach((m) => {
       if (!m.isOn) toggleModuleSwitch(m.id);
     });
     setSim((prev) => ({
       ...createInitialSimulationState(),
       active: prev.active,
-      logs: appendLog([], 'ok', 'Стенд сброшен: напряжение 230В, все тумблеры взведены в положение I (ВКЛ).'),
+      logs: appendLog(
+        [],
+        'ok',
+        'Стенд сброшен: напряжение 230В, все тумблеры взведены в положение I (ВКЛ).'
+      ),
     }));
   };
 
@@ -419,8 +554,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   );
 
   const formatTerminalOwner = (moduleId: string, terminalId: string) => {
-    if (moduleId === BUS_N_ID) return `Шина N (клемма ${Number(terminalId.split('-')[1] ?? 0) + 1})`;
-    if (moduleId === BUS_PE_ID) return `Шина PE (клемма ${Number(terminalId.split('-')[1] ?? 0) + 1})`;
+    if (moduleId === BUS_N_ID) return `Шина N (#${Number(terminalId.split('-')[1] ?? 0) + 1})`;
+    if (moduleId === BUS_PE_ID) return `Шина PE (#${Number(terminalId.split('-')[1] ?? 0) + 1})`;
     const mod = modules.find((m) => m.id === moduleId);
     const side = terminalId.startsWith('top') ? 'верх' : 'низ';
     const pole = (Number(terminalId.split('-')[1] ?? 0) || 0) + 1;
@@ -430,7 +565,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const filteredCatalog = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
     return DIN_CATALOG.filter((item) => {
-      if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -439,7 +573,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         item.description.toLowerCase().includes(q)
       );
     });
-  }, [catalogSearch, kindFilter]);
+  }, [catalogSearch]);
 
   const handleExportJson = () => {
     const payload = exportElectricalProject();
@@ -475,16 +609,33 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     setHoverSlot(null);
   };
 
+  const handleSelectMode = (next: '2d' | '3d' | 'wire') => {
+    if (next === 'wire') {
+      setViewMode('3d');
+      setWiringMode(true);
+      setShowPlastron(false);
+      setShowInternalWires(true);
+      setLeftTab('wires');
+      return;
+    }
+    setWiringMode(false);
+    setViewMode(next);
+  };
+
+  const toggleGroup = (g: DinCatGroup) => {
+    setOpenGroups((prev) => ({ ...prev, [g]: !prev[g] }));
+  };
+
   return (
     <div className="elec-shell">
-      {/* Top Bar */}
+      {/* Unified TopBar matching RackForge 3D cabinets */}
       <header className="topbar">
         <div className="topbar-left">
           <button
             type="button"
             className="topbar-projects-btn"
             onClick={onOpenProjectManager}
-            title="Вернуться в Менеджер проектов"
+            title="Открыть Менеджер проектов"
           >
             <FolderKanban size={14} />
             Проекты
@@ -497,7 +648,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             type="button"
             className="topbar-project-save-pill"
             onClick={onManualSave}
-            title="Сохранить электрощит в локальной базе (Ctrl+S)"
+            title="Сохранить электрощит в библиотеке (Ctrl+S)"
           >
             <span className={`save-dot ${saveStatus === 'saving' ? 'saving' : ''}`} />
             <span className="proj-name">{projectName}</span>
@@ -514,7 +665,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             type="button"
             className="icon-btn"
             disabled={!canUndo}
-            style={!canUndo ? { opacity: 0.38 } : undefined}
+            style={!canUndo ? { opacity: 0.38, cursor: 'default' } : undefined}
             onClick={undo}
             title="Отменить (Ctrl+Z)"
           >
@@ -524,7 +675,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             type="button"
             className="icon-btn"
             disabled={!canRedo}
-            style={!canRedo ? { opacity: 0.38 } : undefined}
+            style={!canRedo ? { opacity: 0.38, cursor: 'default' } : undefined}
             onClick={redo}
             title="Повторить (Ctrl+Y)"
           >
@@ -533,110 +684,138 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         </div>
 
         <div className="topbar-center">
-          <div className="segmented" role="tablist" aria-label="Режим электрощита">
+          <div className="segmented" role="tablist" aria-label="Режим работы щита">
             <button
               type="button"
-              className={`seg-btn ${viewMode === '3d' ? 'active' : ''}`}
-              onClick={() => setViewMode('3d')}
+              className={`seg-btn ${viewMode === '2d' && !wiringMode ? 'active' : ''}`}
+              onClick={() => handleSelectMode('2d')}
+            >
+              <LayoutGrid size={14} />
+              2D Сборка
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${viewMode === '3d' && !wiringMode ? 'active' : ''}`}
+              onClick={() => handleSelectMode('3d')}
             >
               <Layers size={14} />
               3D Щит
             </button>
             <button
               type="button"
-              className={`seg-btn ${viewMode === '2d' ? 'active' : ''}`}
-              onClick={() => setViewMode('2d')}
+              className={`seg-btn ${wiringMode ? 'active' : ''}`}
+              onClick={() => handleSelectMode(wiringMode ? '3d' : 'wire')}
+              title="Режим прокладки ПуГВ: подсвечивает винтовые клеммы в 3D для ручного подключения"
             >
-              <LayoutGrid size={14} />
-              2D Сборка
+              <Cable size={14} />
+              Трассировка ПуГВ
             </button>
           </div>
+        </div>
 
+        <div className="topbar-right">
           <button
             type="button"
-            className={`tool-btn ${wiringMode ? 'elec-wire-active' : ''}`}
-            onClick={() => {
-              const next = !wiringMode;
-              setWiringMode(next);
-              if (next) {
-                setViewMode('3d');
-                setShowPlastron(false);
-                setShowInternalWires(true);
-              }
-            }}
-            title="Ручная прокладка проводов ПуГВ и гребёнок по клеммам в 3D (клик по клемме А → клемме Б)"
+            className="tool-btn"
+            onClick={() => setWizardOpen(true)}
+            title="Мастер щитка — пошаговая безопасная автосборка по ПУЭ"
           >
-            <Cable size={14} />
-            Прокладка ПуГВ
+            <Sparkles size={14} />
+            Мастер
           </button>
 
           <button
             type="button"
             className={`tool-btn ${sim.active ? 'elec-sim-active' : ''}`}
             onClick={handleToggleTestBench}
-            title="Интерактивный тест-стенд: приборы в розетки, кривые B/C/D, перегрев кабеля, КЗ, УЗО, обрыв нуля 380В"
+            title="Интерактивный тест-стенд: приборы в розетки, кривые B/C/D, КЗ, УЗО, обрыв нуля 380В"
           >
             <Activity size={14} />
-            Тест-стенд{sim.active ? ' · ВКЛ' : ''}
+            Тест-стенд
           </button>
 
-          <button
-            type="button"
-            className="tool-btn primary"
-            onClick={() => setWizardOpen(true)}
-            title="Пошаговый опросник для автосборки безопасного щита по ПУЭ"
-          >
-            <Sparkles size={14} />
-            Мастер щитка
-          </button>
-          {enclosure.supplyType === '3p-400' && (
-            <button
-              type="button"
-              className="tool-btn"
-              onClick={autoBalancePhases}
-              title="Автоматически выровнять нагрузку по фазам L1 / L2 / L3"
-            >
-              <Scale size={14} />
-              Баланс фаз
-            </button>
-          )}
-          <button
-            type="button"
-            className={`tool-btn ${showHumanHints ? 'active' : ''}`}
-            onClick={() => setShowHumanHints(!showHumanHints)}
-            title="Показывать понятные пояснения к каждому аппарату"
-          >
-            <HelpCircle size={14} />
-            Пояснения
-          </button>
-        </div>
-
-        <div className="topbar-right">
           <button
             type="button"
             className={`tool-btn ${audit.errorCount > 0 ? 'audit-has-errors' : audit.warningCount > 0 ? 'audit-has-warns' : ''}`}
-            onClick={() => setLeftTab('pue')}
-            title="Открыть панель проверок ПУЭ «Анти-авось»"
+            onClick={() => setPueModalOpen(true)}
+            title="Инженерный аудит ПУЭ «Анти-авось»: кабели, УЗО, PE, ПуГВ, баланс фаз"
           >
             {audit.errorCount > 0 ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
-            Анти-авось: {audit.score}/100
+            ПУЭ
             {(audit.errorCount > 0 || audit.warningCount > 0) && (
               <span className={`audit-badge ${audit.errorCount > 0 ? 'error' : 'warning'}`}>
                 {audit.errorCount > 0 ? audit.errorCount : audit.warningCount}
               </span>
             )}
           </button>
-          <button type="button" className="tool-btn" onClick={handleExportJson}>
-            <Download size={14} />
-            JSON
-          </button>
+
+          {/* Unified Canvas Background Picker (same as Rack TopBar!) */}
+          <div className="bg-picker-wrap" ref={bgPopoverRef}>
+            <button
+              type="button"
+              className={`tool-btn ${bgMenuOpen ? 'active' : ''}`}
+              onClick={() => setBgMenuOpen((v) => !v)}
+              title="Изменить цвет фона 3D-сцены"
+            >
+              <Palette size={14} />
+              <span className="bg-swatch-mini" style={{ backgroundColor: effectiveBgColor }} />
+              Фон
+            </button>
+            {bgMenuOpen && (
+              <div className="bg-popover">
+                <div className="bg-popover-head">
+                  <span>Цвет фона сцены</span>
+                  <span className="mono-badge">{effectiveBgColor.toUpperCase()}</span>
+                </div>
+                <div className="bg-popover-swatches">
+                  {CANVAS_BG_PRESETS.map((preset) => (
+                    <button
+                      key={preset.hex}
+                      type="button"
+                      className={`swatch ${
+                        canvasBgColor?.toLowerCase() === preset.hex.toLowerCase() ? 'active' : ''
+                      }`}
+                      style={{ backgroundColor: preset.hex }}
+                      title={preset.name}
+                      onClick={() => setCanvasBgColor(preset.hex)}
+                    />
+                  ))}
+                </div>
+                <div className="bg-popover-actions">
+                  <label className="color-picker-btn">
+                    <input
+                      type="color"
+                      value={effectiveBgColor}
+                      onChange={(e) => setCanvasBgColor(e.target.value)}
+                    />
+                    Свой цвет
+                  </label>
+                  <button
+                    type="button"
+                    className={`cam-btn ${canvasBgColor === null ? 'active' : ''}`}
+                    onClick={() => setCanvasBgColor(null)}
+                  >
+                    По теме
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             className="tool-btn"
             onClick={onToggleTheme}
-            title="Сменить тему"
+            title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
           >
             {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+
+          <div className="divider-v" />
+
+          <button type="button" className="tool-btn primary" onClick={handleExportJson}>
+            <Download size={14} />
+            JSON
           </button>
         </div>
       </header>
@@ -646,8 +825,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         <div className="elec-disclaimer-bar">
           <span>
             <strong>Техника безопасности:</strong> расчёт и компоновка носят справочно-проектный
-            характер (ПУЭ-7, СП 256). Любые электромонтажные работы выполняются строго при снятом
-            напряжении и проверке индикатором квалифицированным специалистом.
+            характер (ПУЭ-7, СП 256). Электромонтаж выполняется строго при снятом напряжении
+            квалифицированным специалистом.
           </span>
           <button type="button" className="cam-btn" onClick={acceptDisclaimer}>
             Понятно
@@ -656,7 +835,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
       )}
 
       <main className="elec-workspace">
-        {/* Left Panel: DIN Catalog / Enclosure & Input / Anti-Avos PUE */}
+        {/* Left Panel: 3 Unified Tabs matching Rack LeftPanel (Каталог / Щит / Провода) */}
         <aside className="side-panel left-panel">
           <div className="panel-tabs">
             <button
@@ -665,7 +844,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
               onClick={() => setLeftTab('catalog')}
             >
               <Box size={14} />
-              Модулька
+              Каталог
             </button>
             <button
               type="button"
@@ -673,21 +852,22 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
               onClick={() => setLeftTab('enclosure')}
             >
               <Sliders size={14} />
-              Щит / Ввод
+              Щит
             </button>
             <button
               type="button"
-              className={`panel-tab ${leftTab === 'pue' ? 'active' : ''}`}
-              onClick={() => setLeftTab('pue')}
+              className={`panel-tab ${leftTab === 'wires' ? 'active' : ''}`}
+              onClick={() => setLeftTab('wires')}
             >
-              <ShieldAlert size={14} />
-              ПУЭ ({audit.issues.length})
+              <Cable size={14} />
+              Провода ({wires.length})
             </button>
           </div>
 
           <div className="panel-body">
+            {/* TAB 1: Unified DIN Catalog with Accordions, Pills, Vendor Subgroups & SVG Thumbnails */}
             {leftTab === 'catalog' && (
-              <>
+              <div className="catalog-view">
                 <div className="search-box">
                   <Search size={14} />
                   <input
@@ -698,31 +878,39 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   />
                 </div>
 
-                <div className="elec-chip-group" style={{ marginBottom: 8 }}>
-                  <button
-                    type="button"
-                    className={`elec-chip ${kindFilter === 'all' ? 'active' : ''}`}
-                    onClick={() => setKindFilter('all')}
-                  >
-                    Все
-                  </button>
-                  {KIND_ORDER.slice(0, 6).map((k) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className={`elec-chip ${kindFilter === k ? 'active' : ''}`}
-                      onClick={() => setKindFilter(k)}
-                    >
-                      {DIN_KIND_LABELS[k].split(' ')[0]}
-                    </button>
-                  ))}
-                </div>
+                <p className="hint-line">
+                  Нажмите «+» для автоустановки на DIN-рейку или перетащите аппарат в 2D.
+                </p>
 
-                <div className="catalog-list">
-                  {filteredCatalog.map((tpl) => (
+                {DIN_CAT_GROUPS.map((grp) => {
+                  const rawItems = filteredCatalog.filter(
+                    (tpl) => classifyDinGroup(tpl) === grp.id
+                  );
+                  if (rawItems.length === 0) return null;
+
+                  const items = rawItems.filter((tpl) => {
+                    if (grp.id === 'mcb') {
+                      if (polesFilter !== 'all' && String(tpl.poles) !== polesFilter) return false;
+                      if (curveFilter !== 'all' && tpl.curve !== curveFilter) return false;
+                    }
+                    if (grp.id === 'diff') {
+                      if (diffFilter !== 'all' && String(tpl.diffMa ?? '') !== diffFilter) {
+                        return false;
+                      }
+                    }
+                    return true;
+                  });
+
+                  const isOpen = catalogSearch.trim().length > 0 || openGroups[grp.id];
+                  const vendorsPresent = VENDOR_ORDER.filter((v) =>
+                    items.some((item) => item.vendor === v)
+                  );
+                  const showVendorHeaders = vendorsPresent.length > 1;
+
+                  const renderCard = (tpl: DinModuleTemplate) => (
                     <div
                       key={tpl.id}
-                      className="catalog-card"
+                      className="catalog-item"
                       draggable
                       onDragStart={() =>
                         setDragInfo({ kind: 'catalog', templateId: tpl.id, widthM: tpl.widthM })
@@ -731,28 +919,144 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                         setDragInfo(null);
                         setHoverSlot(null);
                       }}
+                      onClick={() => addModuleAt(tpl.id)}
+                      title={tpl.description}
                     >
-                      <div className="catalog-card-info">
-                        <strong>{tpl.name}</strong>
-                        <span>
-                          {tpl.vendor} · {tpl.widthM}М ({(tpl.widthM * DIN_MODULE_WIDTH_MM).toFixed(1)}{' '}
-                          мм)
-                        </span>
+                      <DinModuleThumbnail template={tpl} />
+                      <div className="catalog-info">
+                        <div className="catalog-name">{tpl.name}</div>
+                        <div className="catalog-meta">
+                          <span>{tpl.widthM}М</span>
+                          <span>{Math.round(tpl.widthM * DIN_MODULE_WIDTH_MM)} мм</span>
+                          {tpl.curve && <span className="cat-tag layer">{tpl.curve}{tpl.ratedA}</span>}
+                          {tpl.diffMa && (
+                            <span className="cat-tag poe">
+                              {tpl.diffMa}мА {tpl.diffType ?? 'A'}
+                            </span>
+                          )}
+                        </div>
                       </div>
+                      <div className="catalog-item-actions">
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Установить на свободное место DIN-рейки"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addModuleAt(tpl.id);
+                          }}
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+
+                  return (
+                    <section key={grp.id} className="catalog-group">
                       <button
                         type="button"
-                        className="icon-btn"
-                        onClick={() => addModuleAt(tpl.id)}
-                        title="Добавить на свободное место DIN-рейки"
+                        className={`accordion-header ${isOpen ? 'open' : ''}`}
+                        onClick={() => toggleGroup(grp.id)}
                       >
-                        <Plus size={14} />
+                        <span className="accordion-title">
+                          {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          {grp.label}
+                        </span>
+                        <span className="mono-badge">{items.length}</span>
                       </button>
-                    </div>
-                  ))}
-                </div>
-              </>
+
+                      {isOpen && (
+                        <div className="catalog-list">
+                          {grp.id === 'mcb' && (
+                            <div className="switch-filters">
+                              <div className="filter-pill-row">
+                                {(
+                                  [
+                                    ['all', 'Все полюса'],
+                                    ['1', '1P'],
+                                    ['2', '2P'],
+                                    ['3', '3P'],
+                                  ] as const
+                                ).map(([id, lbl]) => (
+                                  <button
+                                    key={id}
+                                    type="button"
+                                    className={`filter-pill ${polesFilter === id ? 'active' : ''}`}
+                                    onClick={() => setPolesFilter(id)}
+                                  >
+                                    {lbl}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="filter-pill-row">
+                                {(
+                                  [
+                                    ['all', 'Все кривые'],
+                                    ['B', 'Кривая B'],
+                                    ['C', 'Кривая C'],
+                                  ] as const
+                                ).map(([id, lbl]) => (
+                                  <button
+                                    key={id}
+                                    type="button"
+                                    className={`filter-pill ${curveFilter === id ? 'active' : ''}`}
+                                    onClick={() => setCurveFilter(id)}
+                                  >
+                                    {lbl}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {grp.id === 'diff' && (
+                            <div className="switch-filters">
+                              <div className="filter-pill-row">
+                                {(
+                                  [
+                                    ['all', 'Все'],
+                                    ['10', '10 мА'],
+                                    ['30', '30 мА'],
+                                    ['100', '100 мА S'],
+                                  ] as const
+                                ).map(([id, lbl]) => (
+                                  <button
+                                    key={id}
+                                    type="button"
+                                    className={`filter-pill ${diffFilter === id ? 'active' : ''}`}
+                                    onClick={() => setDiffFilter(id)}
+                                  >
+                                    {lbl}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {items.length === 0 ? (
+                            <div className="catalog-empty-filter">
+                              Нет моделей по выбранным фильтрам
+                            </div>
+                          ) : showVendorHeaders ? (
+                            vendorsPresent.map((v) => (
+                              <div key={`${grp.id}-${v}`} className="vendor-subgroup">
+                                <div className="vendor-subhead">{v}</div>
+                                {items.filter((i) => i.vendor === v).map(renderCard)}
+                              </div>
+                            ))
+                          ) : (
+                            items.map(renderCard)
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
             )}
 
+            {/* TAB 2: Enclosure Settings, Display Checkboxes, Presets & Clear Panel (matching Rack tab!) */}
             {leftTab === 'enclosure' && (
               <div className="rack-settings">
                 <div className="field">
@@ -878,7 +1182,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
                 <div className="elec-row-2">
                   <div className="field">
-                    <label>Вводной автомат (А)</label>
+                    <label>Вводной (А)</label>
                     <select
                       className="text-input"
                       value={enclosure.incomingBreakerA}
@@ -895,7 +1199,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </div>
 
                   <div className="field">
-                    <label>Монтаж ПуГВ (мм²)</label>
+                    <label>ПуГВ (мм²)</label>
                     <select
                       className="text-input"
                       value={enclosure.internalWireMm2}
@@ -911,71 +1215,246 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                     </select>
                   </div>
                 </div>
+
+                <div className="field">
+                  <label>Отображение элементов 3D</label>
+                  <div className="checkbox-stack">
+                    <label className="check-row">
+                      <input
+                        type="checkbox"
+                        checked={showDoor}
+                        onChange={(e) => setShowDoor(e.target.checked)}
+                      />
+                      Передняя дверца щита
+                    </label>
+                    {showDoor && (
+                      <label className="check-row">
+                        <input
+                          type="checkbox"
+                          checked={doorOpen}
+                          onChange={(e) => setDoorOpen(e.target.checked)}
+                        />
+                        Дверца открыта
+                      </label>
+                    )}
+                    <label className="check-row">
+                      <input
+                        type="checkbox"
+                        checked={showPlastron}
+                        onChange={(e) => setShowPlastron(e.target.checked)}
+                      />
+                      Лицевой пластрон с подписями
+                    </label>
+                    <label className="check-row">
+                      <input
+                        type="checkbox"
+                        checked={showInternalWires}
+                        onChange={(e) => setShowInternalWires(e.target.checked)}
+                      />
+                      Провода ПуГВ и шины-гребёнки
+                    </label>
+                  </div>
+                </div>
+
+                <div className="action-stack">
+                  {enclosure.supplyType === '3p-400' && (
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={autoBalancePhases}
+                    >
+                      <Scale size={14} />
+                      Автобаланс фаз L1 / L2 / L3
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => setWizardOpen(true)}
+                  >
+                    <Sparkles size={14} />
+                    Мастер щитка (автосборка)
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={loadPresetOldFund}
+                  >
+                    <RotateCcw size={14} />
+                    Пример: Старый фонд (2 провода)
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={loadPresetHouse3P}
+                  >
+                    <Layers size={14} />
+                    Пример: Дом 380В (15 кВт)
+                  </button>
+                  <button
+                    type="button"
+                    className="danger-btn"
+                    onClick={clearPanel}
+                  >
+                    <Trash2 size={14} />
+                    Очистить щиток
+                  </button>
+                </div>
               </div>
             )}
 
-            {leftTab === 'pue' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {audit.issues.length === 0 ? (
-                  <div className="elec-human-hint-box">
-                    <strong>
-                      <CheckCircle2 size={13} style={{ verticalAlign: -2, marginRight: 4 }} />
-                      Проверка ПУЭ пройдена (100/100)
-                    </strong>
-                    Кабели защищены, УЗО и шины N настроены корректно, опасных ошибок не обнаружено.
-                  </div>
-                ) : (
-                  audit.issues.map((iss) => (
-                    <div
-                      key={iss.id}
-                      className={`elec-issue-card ${iss.severity}`}
-                      onClick={() => {
-                        if (iss.moduleId) selectModule(iss.moduleId);
-                      }}
+            {/* TAB 3: Wires & Comb Busbars (matching Rack "Кабели" tab!) */}
+            {leftTab === 'wires' && (
+              <div className="cables-panel">
+                <p className="hint-line">
+                  В режиме «Трассировка ПуГВ» кликните по винтовой клемме А, затем по клемме Б (или шине N/PE).
+                </p>
+
+                <div className="action-stack">
+                  <button
+                    type="button"
+                    className="secondary-btn full"
+                    onClick={autoRouteWires}
+                  >
+                    <Sparkles size={14} />
+                    Авторазводка ПуГВ + гребёнки
+                  </button>
+                  <button
+                    type="button"
+                    className={`secondary-btn full ${wiringMode ? 'active' : ''}`}
+                    onClick={() => handleSelectMode(wiringMode ? '3d' : 'wire')}
+                  >
+                    <Cable size={14} />
+                    {wiringMode ? 'Завершить ручную прокладку' : 'Проложить провод вручную'}
+                  </button>
+                </div>
+
+                <div className="field">
+                  <label>Тип соединения</label>
+                  <div className="segmented full">
+                    <button
+                      type="button"
+                      className={`seg-btn ${activeWireKind === 'wire' ? 'active' : ''}`}
+                      onClick={() => setActiveWireKind('wire')}
                     >
-                      <div className="elec-issue-head">
-                        <span>{iss.ruleRef}</span>
-                        <span>
-                          {iss.severity === 'error'
-                            ? 'ОШИБКА'
-                            : iss.severity === 'warning'
-                              ? 'ВНИМАНИЕ'
-                              : 'СОВЕТ'}
-                        </span>
-                      </div>
-                      <strong>{iss.title}</strong>
-                      <p>{iss.detail}</p>
-                      <div className="elec-issue-fix">Решение: {iss.fixHint}</div>
-                    </div>
-                  ))
-                )}
+                      Провод ПуГВ
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${activeWireKind === 'comb' ? 'active' : ''}`}
+                      onClick={() => setActiveWireKind('comb')}
+                    >
+                      Гребёнка PIN
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Проводник (ГОСТ 33542)</label>
+                  <div className="segmented full">
+                    {(['L1', 'L2', 'L3', 'N', 'PE'] as WireRole[]).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        className={`seg-btn ${activeWireRole === r ? 'active' : ''}`}
+                        onClick={() => setActiveWireRole(r)}
+                      >
+                        <span
+                          className="elec-phase-dot"
+                          style={{ background: WIRE_ROLE_COLORS[r] }}
+                        />
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Сечение ПуГВ</label>
+                  <select
+                    className="text-input"
+                    value={activeWireGaugeMm2}
+                    onChange={(e) => setActiveWireGaugeMm2(Number(e.target.value))}
+                  >
+                    {[2.5, 4, 6, 10].map((g) => (
+                      <option key={g} value={g}>
+                        {g} мм²
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <label>Проложенные соединения ({wires.length})</label>
+                    {wires.length > 0 && (
+                      <button type="button" className="cam-btn" onClick={clearWires}>
+                        Очистить
+                      </button>
+                    )}
+                  </div>
+                  <div className="cable-list">
+                    {wires.length === 0 ? (
+                      <div className="hint-line">Проводов пока нет — нажмите «Авторазводка».</div>
+                    ) : (
+                      wires.map((w) => (
+                        <div
+                          key={w.id}
+                          className={`cable-list-item ${selectedWireId === w.id ? 'active' : ''}`}
+                          onClick={() => selectWire(w.id)}
+                        >
+                          <span
+                            className="cable-dot"
+                            style={{ backgroundColor: w.color }}
+                          />
+                          <div className="cable-list-info">
+                            <strong>
+                              {w.kind === 'comb' ? 'Гребёнка PIN' : `${w.role} · ${w.gaugeMm2}мм²`}
+                            </strong>
+                            <span>
+                              {formatTerminalOwner(w.from.moduleId, w.from.terminalId)} →{' '}
+                              {formatTerminalOwner(w.to.moduleId, w.to.terminalId)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-btn danger-hover"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeWire(w.id);
+                            }}
+                            title="Удалить провод"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
         </aside>
 
-        {/* Center Stage: 3D Electrical Panel OR 2D DIN Enclosure Editor */}
-        <section
-          className="elec-stage"
-          onClick={() => selectModule(null)}
-        >
-          {/* Fire / 380V Emergency Banner over Stage */}
+        {/* Center Viewport: Unified 3D Stage (matching RackScene + ViewportHud) OR 2D DIN Editor */}
+        <section className="elec-stage" onClick={() => selectModule(null)}>
           {(sim.fireAlarmModuleIds.length > 0 || sim.appliancesBurned) && (
             <div className="elec-emergency-banner">
               <Flame size={16} />
               <span>
                 {sim.appliancesBurned
                   ? 'АВАРИЯ 380В (ОБРЫВ НУЛЯ): в щите нет РКН — подключённая техника сгорела!'
-                  : 'ОПАСНОСТЬ ПОЖАРА: кабель перегрет выше 70°C! Изоляция плавится раньше срабатывания завышенного автомата!'}
+                  : 'ОПАСНОСТЬ ПОЖАРА: кабель перегрет выше 70°C! Изоляция плавится раньше срабатывания автомата!'}
               </span>
               <button type="button" className="cam-btn" onClick={handleResetTestBench}>
-                Сбросить аварию
+                Сбросить
               </button>
             </div>
           )}
 
           {viewMode === '3d' ? (
-            <div className="elec-3d-viewport" onClick={(e) => e.stopPropagation()}>
+            <section className="viewport-stage" onClick={(e) => e.stopPropagation()}>
               <ElectricalScene3D
                 enclosure={enclosure}
                 modules={modules}
@@ -992,429 +1471,348 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 showPlastron={showPlastron}
                 showInternalWires={showInternalWires}
                 theme={theme}
+                canvasBgColor={canvasBgColor}
                 cameraPreset={elecCamPreset}
                 cameraTrigger={elecCamTrigger}
-                onSelectModule={(id) => selectModule(id)}
-                onSelectWire={(id) => selectWire(id)}
+                onSelectModule={(id) => {
+                  selectModule(id);
+                  if (id && rightTab !== 'testbench') setRightTab('inspector');
+                }}
+                onSelectWire={(id) => {
+                  selectWire(id);
+                  if (id) setRightTab('inspector');
+                }}
                 onToggleSwitch={(id) => toggleModuleSwitch(id)}
+                onTestRcd={(id) => handleTestRcd(id)}
                 onClickTerminal={(ref) => clickTerminal(ref)}
               />
 
-              {/* Floating 3D Controls HUD */}
-              <div className="elec-3d-hud-top">
-                <div className="segmented">
-                  {(
-                    [
-                      ['iso', 'Изометрия'],
-                      ['front', 'Фронт'],
-                      ['side', 'Сбоку'],
-                    ] as [ElecCameraPreset, string][]
-                  ).map(([p, lbl]) => (
+              {/* Unified Viewport HUD (matching RackScene ViewportHud!) */}
+              <div className="viewport-hud">
+                {wiringMode && (
+                  <div className="action-banner cable">
+                    <span>
+                      {pendingTerminal ? (
+                        <>
+                          Провод <strong>{activeWireRole}</strong> от{' '}
+                          <strong>
+                            {formatTerminalOwner(
+                              pendingTerminal.moduleId,
+                              pendingTerminal.terminalId
+                            )}
+                          </strong>{' '}
+                          — кликните по целевой клемме Б
+                        </>
+                      ) : (
+                        <>
+                          <strong>Трассировка ПуГВ</strong> — кликните по зелёному кольцу клеммы А → клемме Б (выбор фазы/гребёнки во вкладке «Провода»)
+                        </>
+                      )}
+                    </span>
+                    <button type="button" onClick={() => setWiringMode(false)}>
+                      <X size={14} />
+                      Выйти
+                    </button>
+                  </div>
+                )}
+
+                {/* 4 Circular Blender Camera Buttons under 3D Orientation Gizmo */}
+                <div className="viewport-gizmo-views" aria-label="Переключение видов камеры">
+                  {ELEC_GIZMO_VIEWS.map((btn) => (
                     <button
-                      key={p}
+                      key={btn.id}
                       type="button"
-                      className={`seg-btn ${elecCamPreset === p ? 'active' : ''}`}
+                      className={`gizmo-view-btn ${elecCamPreset === btn.id ? 'active' : ''}`}
                       onClick={() => {
-                        setElecCamPreset(p);
+                        setElecCamPreset(btn.id);
                         setElecCamTrigger((n) => n + 1);
                       }}
+                      title={btn.label}
+                      aria-label={btn.label}
                     >
-                      {lbl}
+                      {btn.renderIcon()}
+                      <span className="gizmo-view-tooltip">{btn.label}</span>
                     </button>
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  className={`tool-btn ${doorOpen ? 'active' : ''}`}
-                  onClick={() => {
-                    if (!showDoor) {
-                      setShowDoor(true);
-                      setDoorOpen(false);
-                    } else {
-                      setDoorOpen((v) => !v);
-                    }
-                  }}
-                  title="Открыть или закрыть дверцу щита"
-                >
-                  {doorOpen ? <DoorOpen size={14} /> : <DoorClosed size={14} />}
-                  Дверца: {doorOpen ? 'Открыта' : 'Закрыта'}
-                </button>
+                {statusToast && <div className="toast-pill">{statusToast}</div>}
 
-                <button
-                  type="button"
-                  className={`tool-btn ${showPlastron ? 'active' : ''}`}
-                  onClick={() => setShowPlastron((v) => !v)}
-                  title="Надеть или снять лицевой пластрон щита"
-                >
-                  Пластрон: {showPlastron ? 'Надет' : 'Снят'}
-                </button>
+                <div className="hud-bottom-left">
+                  {wiringMode
+                    ? 'ЛКМ по клемме А → клемме Б — проложить ПуГВ / Колесо — зум / Esc — выйти из трассировки'
+                    : 'ЛКМ — вращение / Клик по тумблеру или «T» (УЗО) — щёлкнуть / 2×ЛКМ по автомату — выбрать / Колесо — зум'}
+                </div>
 
-                <button
-                  type="button"
-                  className={`tool-btn ${showInternalWires ? 'active' : ''}`}
-                  onClick={() => setShowInternalWires((v) => !v)}
-                  title="Показать или скрыть провода ПуГВ и гребёнки"
-                >
-                  Провода ({wires.length})
-                </button>
-
-                <button
-                  type="button"
-                  className="tool-btn"
-                  onClick={autoRouteWires}
-                  title="Автоматически развести все провода ПуГВ и гребёнки по схеме щита"
-                >
-                  <Sparkles size={13} />
-                  Авторазводка
-                </button>
-              </div>
-
-              {/* Active Manual Wiring Toolbar (shown when wiringMode === true) */}
-              {wiringMode && (
-                <div className="elec-wiring-bar">
-                  <span className="elec-wiring-bar-label">
-                    {pendingTerminal
-                      ? `От: ${formatTerminalOwner(pendingTerminal.moduleId, pendingTerminal.terminalId)} → клик по клемме Б`
-                      : 'Кликните по подсвеченной винтовой клемме А, затем Б:'}
-                  </span>
-                  <div className="elec-wiring-controls">
-                    <div className="segmented">
-                      {(['L1', 'L2', 'L3', 'N', 'PE'] as WireRole[]).map((r) => (
-                        <button
-                          key={r}
-                          type="button"
-                          className={`seg-btn ${activeWireRole === r ? 'active' : ''}`}
-                          onClick={() => setActiveWireRole(r)}
-                        >
-                          <span
-                            className="elec-phase-dot"
-                            style={{ background: WIRE_ROLE_COLORS[r] }}
-                          />
-                          {r}
-                        </button>
-                      ))}
+                <div className="hud-telemetry">
+                  <div className="tele-item">
+                    <span>Модули</span>
+                    <strong>
+                      {audit.totalModulesUsed} / {audit.totalModulesCapacity}М
+                    </strong>
+                  </div>
+                  <div className="tele-item">
+                    <span>Резерв</span>
+                    <strong>{audit.reservePct}%</strong>
+                  </div>
+                  <div className="tele-item">
+                    <span>Расчёт (СП 256)</span>
+                    <strong>
+                      {(audit.demandLoadW / 1000).toFixed(1)} кВт ({audit.totalCurrentA} А)
+                    </strong>
+                  </div>
+                  {enclosure.supplyType === '3p-400' && (
+                    <div className="tele-item">
+                      <span>Перекос фаз</span>
+                      <strong>{audit.phaseImbalancePct}%</strong>
                     </div>
-                    <div className="segmented">
-                      <button
-                        type="button"
-                        className={`seg-btn ${activeWireKind === 'wire' ? 'active' : ''}`}
-                        onClick={() => setActiveWireKind('wire')}
-                      >
-                        ПуГВ
-                      </button>
-                      <button
-                        type="button"
-                        className={`seg-btn ${activeWireKind === 'comb' ? 'active' : ''}`}
-                        onClick={() => setActiveWireKind('comb')}
-                      >
-                        Гребёнка
-                      </button>
-                    </div>
-                    <select
-                      className="text-input"
-                      style={{ width: 80, padding: '2px 5px', fontSize: 11 }}
-                      value={activeWireGaugeMm2}
-                      onChange={(e) => setActiveWireGaugeMm2(Number(e.target.value))}
-                    >
-                      {[2.5, 4, 6, 10].map((g) => (
-                        <option key={g} value={g}>
-                          {g} мм²
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="cam-btn"
-                      onClick={() => setWiringMode(false)}
-                    >
-                      Готово
-                    </button>
+                  )}
+                  <div className="tele-item">
+                    <span>Провода</span>
+                    <strong>{wires.length}</strong>
                   </div>
                 </div>
-              )}
-
-              <div className="elec-3d-hud-hint">
-                {wiringMode
-                  ? 'Режим прокладки ПуГВ: кликните по зелёному кольцу клеммы А → клемме Б · Esc — выйти'
-                  : 'ЛКМ — вращение · Колесо — зум · Клик по жёлтому/цветному тумблеру — щёлкнуть ВКЛ/ВЫКЛ · Клик по проводу — свойства'}
               </div>
-            </div>
+            </section>
           ) : (
             <div className="elec-stage-scroll">
-            <div
-              className={`elec-enclosure-frame ${enclosure.kind === 'industrial-nku' ? 'nku' : ''}`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="elec-enclosure-head">
-                <div className="elec-enclosure-title">
-                  <strong>{enclosure.name}</strong>
-                  <span>
-                    {enclosure.railsCount} рейки × {enclosure.modulesPerRail}М ={' '}
-                    {enclosure.totalModules}М (шаг 17.5 мм) · {enclosure.ipRating} · ПуГВ{' '}
-                    {enclosure.internalWireMm2} мм²
-                  </span>
-                </div>
-                <span
-                  className={`audit-score-pill ${audit.status}`}
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => setLeftTab('pue')}
-                >
-                  ПУЭ: {audit.score}/100 ({audit.errorCount} ош.)
-                </span>
-              </div>
-
-              {/* Top Neutral & PE Busbars */}
-              <div className="elec-busbar-row">
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                  {uniqueNBuses.map((bus) => (
-                    <span key={bus} className="elec-bus-pill n-bus">
-                      Шина {bus}
+              <div
+                className={`elec-enclosure-frame ${enclosure.kind === 'industrial-nku' ? 'nku' : ''}`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="elec-enclosure-head">
+                  <div className="elec-enclosure-title">
+                    <strong>{enclosure.name}</strong>
+                    <span>
+                      {enclosure.railsCount} рейки × {enclosure.modulesPerRail}М ={' '}
+                      {enclosure.totalModules}М (шаг 17.5 мм) · {enclosure.ipRating} · ПуГВ{' '}
+                      {enclosure.internalWireMm2} мм²
                     </span>
-                  ))}
+                  </div>
+                  <span
+                    className={`audit-score-pill ${audit.status}`}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => setPueModalOpen(true)}
+                  >
+                    ПУЭ: {audit.score}/100 ({audit.errorCount} ош.)
+                  </span>
                 </div>
-                {enclosure.earthing === 'tn-c' ? (
-                  <span className="elec-bus-pill pe-disabled">
-                    {enclosure.cableCoresMode === '3-wire-future-pe'
-                      ? 'PE: жилы изолированы (на вырост, без перемычки!)'
-                      : 'PE отсутствует (2-проводный старый фонд TN-C)'}
-                  </span>
-                ) : (
-                  <span className="elec-bus-pill pe-bus">
-                    Шина PE (жёлто-зелёная, неразрывная)
-                  </span>
-                )}
-              </div>
 
-              {/* DIN Rails (35 mm) */}
-              {Array.from({ length: enclosure.railsCount }, (_, railIndex) => {
-                const railMods = modules
-                  .filter((m) => m.railIndex === railIndex)
-                  .sort((a, b) => a.slotM - b.slotM);
-                const usedOnRail = railMods.reduce(
-                  (acc, m) => acc + (resolveDinTemplate(m.templateId)?.widthM ?? 1),
-                  0
-                );
+                {/* DIN Rails (35 mm) */}
+                {Array.from({ length: enclosure.railsCount }, (_, railIndex) => {
+                  const railMods = modules
+                    .filter((m) => m.railIndex === railIndex)
+                    .sort((a, b) => a.slotM - b.slotM);
+                  const usedOnRail = railMods.reduce(
+                    (acc, m) => acc + (resolveDinTemplate(m.templateId)?.widthM ?? 1),
+                    0
+                  );
 
-                return (
-                  <div key={`rail-${railIndex}`} className="elec-rail-block">
-                    <div className="elec-rail-meta">
-                      <span>DIN-рейка #{railIndex + 1}</span>
-                      <span>
-                        Занято {usedOnRail} / {enclosure.modulesPerRail}М
-                      </span>
-                    </div>
+                  return (
+                    <div key={`rail-${railIndex}`} className="elec-rail-block">
+                      <div className="elec-rail-meta">
+                        <span>DIN-рейка #{railIndex + 1}</span>
+                        <span>
+                          Занято {usedOnRail} / {enclosure.modulesPerRail}М
+                        </span>
+                      </div>
 
-                    <div
-                      className="elec-rail-track"
-                      style={{ width: `${trackWidthPx}px` }}
-                    >
-                      <div className="elec-din-metal-bar" />
+                      <div
+                        className="elec-rail-track"
+                        style={{ width: `${trackWidthPx}px` }}
+                      >
+                        <div className="elec-din-metal-bar" />
 
-                      {/* Empty Drop Slots (1M = 17.5mm) */}
-                      {Array.from({ length: enclosure.modulesPerRail }, (_, slotM) => {
-                        const isHover =
-                          hoverSlot?.railIndex === railIndex && hoverSlot?.slotM === slotM;
-                        const canFit =
-                          isHover && dragInfo
-                            ? canPlaceDinModule(
-                                modules,
-                                enclosure,
-                                railIndex,
-                                slotM,
-                                dragInfo.widthM,
-                                dragInfo.kind === 'move' ? dragInfo.moduleId : undefined
-                              )
-                            : false;
-                        return (
-                          <div
-                            key={`slot-${railIndex}-${slotM}`}
-                            className={`elec-slot-cell ${isHover ? (canFit ? 'hover-ok' : 'hover-bad') : ''}`}
-                            style={{
-                              left: `${slotM * SLOT_PX}px`,
-                              width: `${SLOT_PX}px`,
-                            }}
-                            onDragOver={(e) => {
-                              e.preventDefault();
-                              setHoverSlot({ railIndex, slotM });
-                            }}
-                            onDragLeave={() => {
-                              if (
-                                hoverSlot?.railIndex === railIndex &&
-                                hoverSlot?.slotM === slotM
-                              ) {
-                                setHoverSlot(null);
-                              }
-                            }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              handleSlotDrop(railIndex, slotM);
-                            }}
-                          >
-                            {slotM + 1}
-                          </div>
-                        );
-                      })}
-
-                      {/* Installed DIN Modules */}
-                      {railMods.map((mod: PlacedDinModule) => {
-                        const tpl = resolveDinTemplate(mod.templateId);
-                        if (!tpl) return null;
-                        const wPx = tpl.widthM * SLOT_PX - 4;
-                        const leftPx = mod.slotM * SLOT_PX + 2;
-                        const isSel = selectedModuleId === mod.id;
-                        const sev = moduleIssueMap.get(mod.id);
-                        const isEnergized = energizedMap.get(mod.id) ?? true;
-                        const ratingBadge =
-                          tpl.kind === 'mcb'
-                            ? `${tpl.curve ?? 'C'}${tpl.ratedA}`
-                            : tpl.kind === 'rcd'
-                              ? `${tpl.ratedA}A/${tpl.diffMa}мА`
-                              : tpl.kind === 'rcbo'
-                                ? `${tpl.curve ?? 'C'}${tpl.ratedA}/${tpl.diffMa}`
-                                : tpl.shortName;
-
-                        const cableText = mod.cableMm2
-                          ? enclosure.earthing === 'tn-c' && enclosure.cableCoresMode === '2-wire'
-                            ? `2×${mod.cableMm2}`
-                            : `${mod.phase === '3P' ? '5' : '3'}×${mod.cableMm2}`
-                          : mod.neutralBusId ?? '';
-                        const liveA = sim.liveCurrentA[mod.id] ?? 0;
-                        const cableT = sim.cableTempC[mod.id] ?? 24;
-                        const isCableHot = cableT >= 70;
-                        const thermPct = sim.thermalTripPct[mod.id] ?? 0;
-
-                        return (
-                          <div
-                            key={mod.id}
-                            className={`elec-din-module ${isSel ? 'selected' : ''} ${sev === 'error' || isCableHot ? 'has-error' : ''} ${!isEnergized ? 'de-energized' : ''}`}
-                            style={{
-                              left: `${leftPx}px`,
-                              width: `${wPx}px`,
-                              backgroundColor: tpl.bodyColor,
-                            }}
-                            draggable
-                            onDragStart={(e) => {
-                              e.stopPropagation();
-                              setDragInfo({
-                                kind: 'move',
-                                moduleId: mod.id,
-                                widthM: tpl.widthM,
-                              });
-                              selectModule(mod.id);
-                            }}
-                            onDragEnd={() => {
-                              setDragInfo(null);
-                              setHoverSlot(null);
-                            }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              selectModule(mod.id);
-                            }}
-                            title={`${mod.label} (${tpl.name})${mod.humanNote ? '\n' + mod.humanNote : ''}`}
-                          >
-                            {sev === 'error' && (
-                              <span className="elec-mod-err-dot" title="Ошибка ПУЭ — кликните для подробностей">
-                                !
-                              </span>
-                            )}
+                        {Array.from({ length: enclosure.modulesPerRail }, (_, slotM) => {
+                          const isHover =
+                            hoverSlot?.railIndex === railIndex && hoverSlot?.slotM === slotM;
+                          const canFit =
+                            isHover && dragInfo
+                              ? canPlaceDinModule(
+                                  modules,
+                                  enclosure,
+                                  railIndex,
+                                  slotM,
+                                  dragInfo.widthM,
+                                  dragInfo.kind === 'move' ? dragInfo.moduleId : undefined
+                                )
+                              : false;
+                          return (
                             <div
-                              className="elec-mod-phase-bar"
-                              style={{ backgroundColor: PHASE_COLORS[mod.phase] }}
-                            />
-                            <div className="elec-mod-vendor-row">
-                              <span>{tpl.vendor.slice(0, 6)}</span>
-                              <span style={{ color: tpl.accentColor }}>{mod.phase}</span>
+                              key={`slot-${railIndex}-${slotM}`}
+                              className={`elec-slot-cell ${isHover ? (canFit ? 'hover-ok' : 'hover-bad') : ''}`}
+                              style={{
+                                left: `${slotM * SLOT_PX}px`,
+                                width: `${SLOT_PX}px`,
+                              }}
+                              onDragOver={(e) => {
+                                e.preventDefault();
+                                setHoverSlot({ railIndex, slotM });
+                              }}
+                              onDragLeave={() => {
+                                if (
+                                  hoverSlot?.railIndex === railIndex &&
+                                  hoverSlot?.slotM === slotM
+                                ) {
+                                  setHoverSlot(null);
+                                }
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                handleSlotDrop(railIndex, slotM);
+                              }}
+                            >
+                              {slotM + 1}
                             </div>
-                            <div className="elec-mod-rating">{ratingBadge}</div>
-                            <button
-                              type="button"
-                              className={`elec-mod-toggle-btn ${mod.isOn ? 'on' : 'off'}`}
+                          );
+                        })}
+
+                        {railMods.map((mod: PlacedDinModule) => {
+                          const tpl = resolveDinTemplate(mod.templateId);
+                          if (!tpl) return null;
+                          const wPx = tpl.widthM * SLOT_PX - 4;
+                          const leftPx = mod.slotM * SLOT_PX + 2;
+                          const isSel = selectedModuleId === mod.id;
+                          const sev = moduleIssueMap.get(mod.id);
+                          const isEnergized = energizedMap.get(mod.id) ?? true;
+                          const isRcd = tpl.kind === 'rcd' || tpl.kind === 'rcbo';
+                          const ratingBadge =
+                            tpl.kind === 'mcb'
+                              ? `${tpl.curve ?? 'C'}${tpl.ratedA}`
+                              : tpl.kind === 'rcd'
+                                ? `${tpl.ratedA}A/${tpl.diffMa}мА`
+                                : tpl.kind === 'rcbo'
+                                  ? `${tpl.curve ?? 'C'}${tpl.ratedA}/${tpl.diffMa}`
+                                  : tpl.shortName;
+
+                          const cableText = mod.cableMm2
+                            ? enclosure.earthing === 'tn-c' &&
+                              enclosure.cableCoresMode === '2-wire'
+                              ? `2×${mod.cableMm2}`
+                              : `${mod.phase === '3P' ? '5' : '3'}×${mod.cableMm2}`
+                            : mod.neutralBusId ?? '';
+                          const liveA = sim.liveCurrentA[mod.id] ?? 0;
+                          const cableT = sim.cableTempC[mod.id] ?? 24;
+                          const isCableHot = cableT >= 70;
+                          const thermPct = sim.thermalTripPct[mod.id] ?? 0;
+
+                          return (
+                            <div
+                              key={mod.id}
+                              className={`elec-din-module ${isSel ? 'selected' : ''} ${sev === 'error' || isCableHot ? 'has-error' : ''} ${!isEnergized ? 'de-energized' : ''}`}
+                              style={{
+                                left: `${leftPx}px`,
+                                width: `${wPx}px`,
+                                backgroundColor: tpl.bodyColor,
+                              }}
+                              draggable
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                setDragInfo({
+                                  kind: 'move',
+                                  moduleId: mod.id,
+                                  widthM: tpl.widthM,
+                                });
+                                selectModule(mod.id);
+                              }}
+                              onDragEnd={() => {
+                                setDragInfo(null);
+                                setHoverSlot(null);
+                              }}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                toggleModuleSwitch(mod.id);
+                                selectModule(mod.id);
                               }}
-                              title="Клик — переключить тумблер ВКЛ / ВЫКЛ"
+                              title={`${mod.label} (${tpl.name})`}
                             >
-                              <span
-                                className={`elec-mod-status-led ${mod.isOn ? 'on' : 'off'}`}
-                              />
-                              {mod.isOn ? 'I' : 'O'}
-                            </button>
-                            <div className="elec-mod-label">{mod.label}</div>
-                            {sim.active && (liveA > 0 || thermPct > 5 || isCableHot) ? (
+                              {sev === 'error' && (
+                                <span className="elec-mod-err-dot" title="Ошибка ПУЭ">
+                                  !
+                                </span>
+                              )}
                               <div
-                                className={`elec-mod-cable-chip ${isCableHot ? 'fire' : liveA > 0 ? 'live' : ''}`}
-                              >
-                                {isCableHot
-                                  ? `${cableT.toFixed(0)}°C!`
-                                  : `${liveA}А${thermPct > 10 ? ` · ${Math.round(thermPct)}%` : ''}`}
+                                className="elec-mod-phase-bar"
+                                style={{ backgroundColor: PHASE_COLORS[mod.phase] }}
+                              />
+                              <div className="elec-mod-vendor-row">
+                                <span>{tpl.vendor.slice(0, 6)}</span>
+                                {isRcd ? (
+                                  <button
+                                    type="button"
+                                    className="elec-2d-test-btn"
+                                    title="Кнопка ТЕСТ УЗО — проверить срабатывание"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleTestRcd(mod.id);
+                                    }}
+                                  >
+                                    T
+                                  </button>
+                                ) : (
+                                  <span style={{ color: tpl.accentColor }}>{mod.phase}</span>
+                                )}
                               </div>
-                            ) : (
-                              cableText && <div className="elec-mod-cable-chip">{cableText}</div>
-                            )}
-                          </div>
-                        );
-                      })}
+                              <div className="elec-mod-rating">{ratingBadge}</div>
+                              <button
+                                type="button"
+                                className={`elec-mod-toggle-btn ${mod.isOn ? 'on' : 'off'}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleModuleSwitch(mod.id);
+                                }}
+                                title="Переключить тумблер ВКЛ / ВЫКЛ"
+                              >
+                                <span
+                                  className={`elec-mod-status-led ${mod.isOn ? 'on' : 'off'}`}
+                                />
+                                {mod.isOn ? 'I' : 'O'}
+                              </button>
+                              <div className="elec-mod-label">{mod.label}</div>
+                              {sim.active && (liveA > 0 || thermPct > 5 || isCableHot) ? (
+                                <div
+                                  className={`elec-mod-cable-chip ${isCableHot ? 'fire' : liveA > 0 ? 'live' : ''}`}
+                                >
+                                  {isCableHot
+                                    ? `${cableT.toFixed(0)}°C!`
+                                    : `${liveA}А${thermPct > 10 ? ` · ${Math.round(thermPct)}%` : ''}`}
+                                </div>
+                              ) : (
+                                cableText && <div className="elec-mod-cable-chip">{cableText}</div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
+                  );
+                })}
+
+                {/* Bottom Neutral & PE Busbars (matching 3D!) */}
+                <div className="elec-busbar-row">
+                  {enclosure.earthing === 'tn-c' ? (
+                    <span className="elec-bus-pill pe-disabled">
+                      {enclosure.cableCoresMode === '3-wire-future-pe'
+                        ? 'PE: жилы изолированы (на вырост)'
+                        : 'PE отсутствует (2-пров. TN-C)'}
+                    </span>
+                  ) : (
+                    <span className="elec-bus-pill pe-bus">Шина PE (жёлто-зелёная)</span>
+                  )}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {uniqueNBuses.map((bus) => (
+                      <span key={bus} className="elec-bus-pill n-bus">
+                        Шина {bus}
+                      </span>
+                    ))}
                   </div>
-                );
-              })}
-            </div>
-
-            {showHumanHints && (
-              <div
-                className="elec-human-hint-box"
-                style={{ maxWidth: Math.max(580, trackWidthPx + 36), width: '100%' }}
-              >
-                <strong>Подсказка по работе в 2D DIN-редакторе</strong>
-                Перетаскивайте аппараты по DIN-рейкам или из каталога слева. Кликайте по тумблерам{' '}
-                <b>I / O</b>, чтобы увидеть, какие линии обесточиваются при выключении вводного
-                автомата, Мастер-выключателя или УЗО (неотключаемые линии останутся активными).
+                </div>
               </div>
-            )}
-          </div>
+              {statusToast && <div className="toast-pill">{statusToast}</div>}
+            </div>
           )}
-
-          {/* Bottom Load & Phase Balance Strip */}
-          <div className="elec-bottom-strip">
-            <div className="elec-phase-pills">
-              <span className="elec-phase-pill">
-                <span className="elec-phase-dot" style={{ background: PHASE_COLORS.L1 }} />
-                L1: {(audit.phaseLoadW.L1 / 1000).toFixed(1)} кВт ({audit.phaseCurrentA.L1} А)
-              </span>
-              {enclosure.supplyType === '3p-400' && (
-                <>
-                  <span className="elec-phase-pill">
-                    <span className="elec-phase-dot" style={{ background: PHASE_COLORS.L2 }} />
-                    L2: {(audit.phaseLoadW.L2 / 1000).toFixed(1)} кВт ({audit.phaseCurrentA.L2} А)
-                  </span>
-                  <span className="elec-phase-pill">
-                    <span className="elec-phase-dot" style={{ background: PHASE_COLORS.L3 }} />
-                    L3: {(audit.phaseLoadW.L3 / 1000).toFixed(1)} кВт ({audit.phaseCurrentA.L3} А)
-                  </span>
-                  <span className="elec-phase-pill">
-                    Перекос: <strong>{audit.phaseImbalancePct}%</strong>
-                  </span>
-                </>
-              )}
-            </div>
-            <div className="elec-phase-pills">
-              <span className="elec-phase-pill">
-                Установлено: <strong>{audit.totalModulesUsed}/{audit.totalModulesCapacity}М</strong>{' '}
-                (резерв {audit.reservePct}%)
-              </span>
-              <span className="elec-phase-pill">
-                Расчётная (СП 256): <strong>{(audit.demandLoadW / 1000).toFixed(1)} кВт</strong> (
-                {audit.totalCurrentA} А)
-              </span>
-            </div>
-          </div>
-
-          {statusToast && <div className="toast-pill">{statusToast}</div>}
         </section>
 
-        {/* Right Panel: Inspector OR Interactive Test Bench */}
+        {/* Right Panel: Inspector OR Test Bench */}
         <aside className="side-panel right-panel">
           <div className="panel-tabs">
             <button
@@ -1459,24 +1857,20 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </button>
                 </div>
 
-                {/* Live Supply Voltage Pill */}
-                <div
-                  className={`elec-tb-volt-card ${sim.supplyVoltageV > 255 ? 'danger' : ''}`}
-                >
+                <div className={`elec-tb-volt-card ${sim.supplyVoltageV > 255 ? 'danger' : ''}`}>
                   <span>Напряжение на вводе</span>
                   <strong>
                     {sim.supplyVoltageV} В{' '}
                     {sim.rknTripped
-                      ? '(РКН отсёк — безопасно)'
+                      ? '(РКН отсёк)'
                       : sim.appliancesBurned
                         ? '(АВАРИЯ 380В!)'
                         : '(Норма)'}
                   </strong>
                 </div>
 
-                {/* Target Circuit Picker */}
                 <div className="field">
-                  <label>Линия для подключения приборов и тестов</label>
+                  <label>Линия для подключения приборов</label>
                   <select
                     className="text-input"
                     value={activeTestCircuitId ?? ''}
@@ -1496,90 +1890,96 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </select>
                 </div>
 
-                {/* Active Circuit Live Telemetry & Appliances */}
-                {activeTestCircuitId && (() => {
-                  const mod = modules.find((m) => m.id === activeTestCircuitId);
-                  const tpl = mod ? resolveDinTemplate(mod.templateId) : null;
-                  if (!mod || !tpl) return null;
-                  const plugged = sim.lineAppliances[mod.id] ?? [];
-                  const liveA = sim.liveCurrentA[mod.id] ?? 0;
-                  const therm = sim.thermalTripPct[mod.id] ?? 0;
-                  const tempC = sim.cableTempC[mod.id] ?? 24;
-                  const reason = sim.tripReason[mod.id];
+                {activeTestCircuitId &&
+                  (() => {
+                    const mod = modules.find((m) => m.id === activeTestCircuitId);
+                    const tpl = mod ? resolveDinTemplate(mod.templateId) : null;
+                    if (!mod || !tpl) return null;
+                    const plugged = sim.lineAppliances[mod.id] ?? [];
+                    const liveA = sim.liveCurrentA[mod.id] ?? 0;
+                    const therm = sim.thermalTripPct[mod.id] ?? 0;
+                    const tempC = sim.cableTempC[mod.id] ?? 24;
+                    const reason = sim.tripReason[mod.id];
 
-                  return (
-                    <div className="elec-tb-circuit-box">
-                      <div className="elec-tb-metrics">
-                        <div>
-                          <span>Ток линии</span>
-                          <strong>{liveA} А / {tpl.ratedA ?? 16} А</strong>
-                        </div>
-                        <div>
-                          <span>Т кабеля ({mod.cableMm2 ?? 2.5}мм²)</span>
-                          <strong style={{ color: tempC >= 70 ? '#ef4444' : tempC >= 55 ? '#f59e0b' : undefined }}>
-                            {tempC.toFixed(1)} °C
-                          </strong>
-                        </div>
-                      </div>
-                      <div className="elec-tb-bar-wrap">
-                        <span>Прогрев расцепителя ({tpl.curve ?? 'C'}): {Math.round(therm)}%</span>
-                        <div className="audit-bar-track">
-                          <div
-                            className={`audit-bar-fill ${therm >= 75 ? 'overload' : therm >= 40 ? 'warning' : 'ok'}`}
-                            style={{ width: `${Math.min(100, therm)}%` }}
-                          />
-                        </div>
-                      </div>
-                      {!mod.isOn && reason && (
-                        <div className="elec-tb-trip-note">{reason}</div>
-                      )}
-
-                      <div className="elec-tb-sublabel">Включить прибор в эту линию:</div>
-                      <div className="elec-appliance-grid">
-                        {APPLIANCE_PRESETS.slice(0, 8).map((ap) => (
-                          <button
-                            key={ap.id}
-                            type="button"
-                            className="elec-appliance-btn"
-                            onClick={() => handleAddAppliance(mod.id, ap.id)}
-                          >
-                            <strong>+ {ap.name}</strong>
-                            <span>{(ap.powerW / 1000).toFixed(1)} кВт</span>
-                          </button>
-                        ))}
-                      </div>
-
-                      {plugged.length > 0 && (
-                        <div className="elec-plugged-list">
-                          <div className="elec-tb-sublabel">
-                            Подключено сейчас ({plugged.length}):
+                    return (
+                      <div className="elec-tb-circuit-box">
+                        <div className="elec-tb-metrics">
+                          <div>
+                            <span>Ток линии</span>
+                            <strong>
+                              {liveA} А / {tpl.ratedA ?? 16} А
+                            </strong>
                           </div>
-                          {plugged.map((aid, idx) => {
-                            const ap = APPLIANCE_MAP[aid];
-                            if (!ap) return null;
-                            return (
-                              <div key={`${aid}-${idx}`} className="elec-plugged-row">
-                                <span>
-                                  {ap.name} ({(ap.powerW / 1000).toFixed(1)} кВт)
-                                </span>
-                                <button
-                                  type="button"
-                                  className="icon-btn"
-                                  onClick={() => handleRemoveAppliance(mod.id, idx)}
-                                  title="Выдернуть из розетки"
-                                >
-                                  <Trash2 size={12} />
-                                </button>
-                              </div>
-                            );
-                          })}
+                          <div>
+                            <span>Т кабеля ({mod.cableMm2 ?? 2.5}мм²)</span>
+                            <strong
+                              style={{
+                                color:
+                                  tempC >= 70 ? '#ef4444' : tempC >= 55 ? '#f59e0b' : undefined,
+                              }}
+                            >
+                              {tempC.toFixed(1)} °C
+                            </strong>
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  );
-                })()}
+                        <div className="elec-tb-bar-wrap">
+                          <span>
+                            Прогрев расцепителя ({tpl.curve ?? 'C'}): {Math.round(therm)}%
+                          </span>
+                          <div className="audit-bar-track">
+                            <div
+                              className={`audit-bar-fill ${therm >= 75 ? 'overload' : therm >= 40 ? 'warning' : 'ok'}`}
+                              style={{ width: `${Math.min(100, therm)}%` }}
+                            />
+                          </div>
+                        </div>
+                        {!mod.isOn && reason && (
+                          <div className="elec-tb-trip-note">{reason}</div>
+                        )}
 
-                {/* 1-Click Emergency Stress Tests */}
+                        <div className="elec-tb-sublabel">Включить прибор в эту линию:</div>
+                        <div className="elec-appliance-grid">
+                          {APPLIANCE_PRESETS.slice(0, 8).map((ap) => (
+                            <button
+                              key={ap.id}
+                              type="button"
+                              className="elec-appliance-btn"
+                              onClick={() => handleAddAppliance(mod.id, ap.id)}
+                            >
+                              <strong>+ {ap.name}</strong>
+                              <span>{(ap.powerW / 1000).toFixed(1)} кВт</span>
+                            </button>
+                          ))}
+                        </div>
+
+                        {plugged.length > 0 && (
+                          <div className="elec-plugged-list">
+                            <div className="elec-tb-sublabel">Подключено ({plugged.length}):</div>
+                            {plugged.map((aid, idx) => {
+                              const ap = APPLIANCE_MAP[aid];
+                              if (!ap) return null;
+                              return (
+                                <div key={`${aid}-${idx}`} className="elec-plugged-row">
+                                  <span>
+                                    {ap.name} ({(ap.powerW / 1000).toFixed(1)} кВт)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    onClick={() => handleRemoveAppliance(mod.id, idx)}
+                                    title="Отключить прибор"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                 <div className="field">
                   <label>Аварийные стресс-тесты в 1 клик</label>
                   <div className="action-stack">
@@ -1607,18 +2007,17 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                       onClick={handleInjectNeutralBreak}
                     >
                       <Flame size={14} />
-                      Обрыв нуля в стояке (скачок 380В!)
+                      Обрыв нуля в стояке (380В!)
                     </button>
                   </div>
                 </div>
 
-                {/* Live Event Log */}
                 <div className="field">
-                  <label>Журнал событий стенда ({sim.logs.length})</label>
+                  <label>Журнал стенда ({sim.logs.length})</label>
                   <div className="elec-log-list">
                     {sim.logs.length === 0 ? (
                       <div className="hint-line">
-                        Подключите 2–3 прибора (напр. Чайник + Духовка) или нажмите любой стресс-тест.
+                        Подключите 2–3 прибора или нажмите стресс-тест.
                       </div>
                     ) : (
                       sim.logs.map((entry) => (
@@ -1635,15 +2034,15 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div className="viewer-kv-list">
                   <div className="viewer-kv-row">
-                    <span>Тип соединения</span>
+                    <span>Соединение</span>
                     <strong>
                       {selectedWire.kind === 'comb'
                         ? 'Шина-гребёнка PIN'
-                        : `Провод ПуГВ ${selectedWire.gaugeMm2} мм²`}
+                        : `ПуГВ ${selectedWire.gaugeMm2} мм²`}
                     </strong>
                   </div>
                   <div className="viewer-kv-row">
-                    <span>Проводник (ГОСТ 33542)</span>
+                    <span>Проводник</span>
                     <strong>{selectedWire.role}</strong>
                   </div>
                   <div className="viewer-kv-row">
@@ -1659,7 +2058,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                     </strong>
                   </div>
                 </div>
-
                 <div className="action-stack">
                   <button
                     type="button"
@@ -1669,27 +2067,16 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                     <Trash2 size={14} />
                     Удалить провод (Del)
                   </button>
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    onClick={autoRouteWires}
-                  >
+                  <button type="button" className="secondary-btn" onClick={autoRouteWires}>
                     <Sparkles size={14} />
                     Перестроить авторазводку
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    onClick={clearWires}
-                  >
-                    Очистить все провода
                   </button>
                 </div>
               </div>
             ) : selectedModule && selectedTemplate ? (
               <>
                 <div className="field">
-                  <label>Подпись линии (на пластрон)</label>
+                  <label>Подпись на пластрон</label>
                   <input
                     type="text"
                     className="text-input"
@@ -1710,7 +2097,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
                 {enclosure.supplyType === '3p-400' && selectedTemplate.poles < 3 && (
                   <div className="field">
-                    <label>Фаза подключения (ГОСТ 33542)</label>
+                    <label>Фаза подключения</label>
                     <div className="segmented full">
                       {(['L1', 'L2', 'L3'] as PhaseId[]).map((ph) => (
                         <button
@@ -1730,7 +2117,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   <>
                     <div className="elec-row-2">
                       <div className="field">
-                        <label>Кабель линии (мм²)</label>
+                        <label>Кабель (мм²)</label>
                         <select
                           className="text-input"
                           value={selectedModule.cableMm2 ?? 2.5}
@@ -1742,7 +2129,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                         >
                           {[1.5, 2.5, 4, 6, 10].map((s) => (
                             <option key={s} value={s}>
-                              {s} мм² (макс. {maxBreakerForCopperCable(s)}А)
+                              {s} мм² (≤{maxBreakerForCopperCable(s)}А)
                             </option>
                           ))}
                         </select>
@@ -1820,12 +2207,12 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
                 {selectedTemplate.kind === 'rcd' && (
                   <div className="field">
-                    <label>Нулевая шина после УЗО (должна быть уникальной!)</label>
+                    <label>Нулевая шина после УЗО</label>
                     <input
                       type="text"
                       className="text-input"
                       value={selectedModule.neutralBusId ?? ''}
-                      placeholder="напр. N1, N2, N3"
+                      placeholder="напр. N1, N2"
                       onChange={(e) =>
                         updateModule(selectedModule.id, { neutralBusId: e.target.value })
                       }
@@ -1833,27 +2220,21 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </div>
                 )}
 
-                <div className="field">
-                  <label className="check-row" style={{ color: '#f59e0b' }}>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(selectedModule.peBrokenViolation)}
-                      onChange={(e) =>
-                        updateModule(selectedModule.id, {
-                          peBrokenViolation: e.target.checked,
-                        })
-                      }
-                    />
-                    Тест ПУЭ 1.7.145: завести PE в аппарат (ошибка)
-                  </label>
-                </div>
-
-                {showHumanHints && (
-                  <div className="elec-human-hint-box">
-                    <strong>Зачем этот аппарат здесь</strong>
-                    {selectedModule.humanNote || selectedTemplate.humanExplain}
-                  </div>
+                {(selectedTemplate.kind === 'rcd' || selectedTemplate.kind === 'rcbo') && (
+                  <button
+                    type="button"
+                    className="secondary-btn full"
+                    onClick={() => handleTestRcd(selectedModule.id)}
+                  >
+                    <Zap size={14} style={{ color: '#f59e0b' }} />
+                    Нажать кнопку ТЕСТ («T»)
+                  </button>
                 )}
+
+                <div className="elec-human-hint-box">
+                  <strong>Назначение аппарата</strong>
+                  {selectedModule.humanNote || selectedTemplate.humanExplain}
+                </div>
 
                 <div className="action-stack">
                   <button
@@ -1877,9 +2258,9 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             ) : (
               <>
                 <div className="elec-human-hint-box">
-                  <strong>Конструктор электрощитов (v2.0-alpha)</strong>
-                  Нажмите <b>«Мастер щитка»</b> для автосборки безопасного щита по ПУЭ или кликните
-                  по любому модулю на DIN-рейке, чтобы настроить кабель, фазу и группу УЗО.
+                  <strong>Сводка электрощита</strong>
+                  В 3D кликайте по тумблеру или жёлтой кнопке <b>T</b> (УЗО), чтобы щёлкнуть
+                  аппарат. Для редактирования параметров сделайте <b>2×клик</b> по корпусу автомата.
                 </div>
                 <div className="viewer-kv-list">
                   <div className="viewer-kv-row">
@@ -1894,16 +2275,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                     <strong>{enclosure.earthing.toUpperCase()}</strong>
                   </div>
                   <div className="viewer-kv-row">
-                    <span>Кабель линий</span>
-                    <strong>
-                      {enclosure.cableCoresMode === '2-wire'
-                        ? '2 жилы (L+N)'
-                        : enclosure.cableCoresMode === '3-wire-future-pe'
-                          ? '3 жилы (PE изолирован)'
-                          : '3 жилы (L+N+PE)'}
-                    </strong>
-                  </div>
-                  <div className="viewer-kv-row">
                     <span>Монтаж щита</span>
                     <strong>
                       ПуГВ {enclosure.internalWireMm2} мм² (мин. {audit.minInternalWireMm2} мм²)
@@ -1915,12 +2286,144 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                       {modules.length} апп. ({audit.totalModulesUsed}/{audit.totalModulesCapacity}М)
                     </strong>
                   </div>
+                  <div className="viewer-kv-row">
+                    <span>Провода / гребёнки</span>
+                    <strong>{wires.length} шт.</strong>
+                  </div>
                 </div>
               </>
             )}
           </div>
         </aside>
       </main>
+
+      {/* PUE Anti-Avos Audit Modal (matching ProjectAuditModal in racks!) */}
+      {pueModalOpen &&
+        createPortal(
+          <div className="modal-backdrop" onMouseDown={() => setPueModalOpen(false)}>
+            <div
+              className="modal-card audit-modal-card"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="modal-header">
+                <div className="modal-title-row">
+                  {audit.status === 'error' ? (
+                    <ShieldAlert size={18} style={{ color: '#ef4444' }} />
+                  ) : audit.status === 'warning' ? (
+                    <AlertTriangle size={18} style={{ color: '#f59e0b' }} />
+                  ) : (
+                    <ShieldCheck size={18} style={{ color: '#10b981' }} />
+                  )}
+                  <h2>Проверка ПУЭ «Анти-авось»</h2>
+                  <span className={`audit-score-pill ${audit.status}`}>
+                    Оценка: {audit.score}/100
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setPueModalOpen(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="audit-kpi-strip">
+                <div className="audit-kpi-box">
+                  <span>Ошибки</span>
+                  <strong style={{ color: audit.errorCount > 0 ? '#ef4444' : '#10b981' }}>
+                    {audit.errorCount}
+                  </strong>
+                </div>
+                <div className="audit-kpi-box">
+                  <span>Предупреждения</span>
+                  <strong style={{ color: audit.warningCount > 0 ? '#f59e0b' : undefined }}>
+                    {audit.warningCount}
+                  </strong>
+                </div>
+                <div className="audit-kpi-box">
+                  <span>Расчёт (СП 256)</span>
+                  <strong>{(audit.demandLoadW / 1000).toFixed(1)} кВт</strong>
+                </div>
+                <div className="audit-kpi-box">
+                  <span>ПуГВ щита</span>
+                  <strong>{enclosure.internalWireMm2} мм²</strong>
+                </div>
+                <div className="audit-kpi-box">
+                  <span>Резерв мест</span>
+                  <strong>{audit.reservePct}%</strong>
+                </div>
+              </div>
+
+              <div className="modal-body audit-body">
+                <div className="audit-findings-list">
+                  {audit.issues.length === 0 ? (
+                    <div className="audit-all-ok">
+                      <CheckCircle2 size={28} />
+                      <div>
+                        <strong>Замечаний по ПУЭ не обнаружено</strong>
+                        <p>
+                          Кабели защищены по номиналам, УЗО и нули N разделены, проводка ПуГВ и
+                          запас места соответствуют нормам.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    audit.issues.map((iss) => (
+                      <div key={iss.id} className={`audit-finding-card ${iss.severity}`}>
+                        <div className="audit-finding-icon">
+                          {iss.severity === 'error' ? (
+                            <ShieldAlert size={16} />
+                          ) : iss.severity === 'warning' ? (
+                            <AlertTriangle size={16} />
+                          ) : (
+                            <Info size={16} />
+                          )}
+                        </div>
+                        <div className="audit-finding-content">
+                          <strong>
+                            [{iss.ruleRef}] {iss.title}
+                          </strong>
+                          <p>{iss.detail}</p>
+                          <p style={{ color: '#10b981', marginTop: 3 }}>
+                            Решение: {iss.fixHint}
+                          </p>
+                        </div>
+                        {iss.moduleId && (
+                          <button
+                            type="button"
+                            className="cam-btn"
+                            onClick={() => {
+                              selectModule(iss.moduleId!);
+                              setRightTab('inspector');
+                              setPueModalOpen(false);
+                            }}
+                          >
+                            Показать
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="modal-footer">
+                <span className="hint-line">
+                  Нормы: ПУЭ-7, СП 256.1325800.2016, ГОСТ Р 50571, ГОСТ 33542
+                </span>
+                <button
+                  type="button"
+                  className="tool-btn primary"
+                  onClick={() => setPueModalOpen(false)}
+                >
+                  Готово
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       <ElectricalWizardModal
         open={wizardOpen}

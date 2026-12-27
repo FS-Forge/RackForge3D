@@ -5,6 +5,7 @@ import {
   Environment,
   GizmoHelper,
   GizmoViewport,
+  Grid,
   Html,
   Lightformer,
   OrbitControls,
@@ -12,6 +13,7 @@ import {
 } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+import { isLightHexColor, resolveCanvasBgColor } from '../../store/presets';
 import { DIN_MODULE_WIDTH_MM, resolveDinTemplate } from './catalog';
 import { getDinFaceplateTexture } from './dinTextures';
 import { SimulationState } from './simulatorEngine';
@@ -24,7 +26,7 @@ import {
 } from './types';
 import { BUS_N_ID, BUS_PE_ID } from './wireRouting';
 
-export type ElecCameraPreset = 'iso' | 'front' | 'side';
+export type ElecCameraPreset = 'iso' | 'front' | 'closeup' | 'side';
 
 interface ElectricalScene3DProps {
   enclosure: EnclosureConfig;
@@ -42,27 +44,28 @@ interface ElectricalScene3DProps {
   showPlastron: boolean;
   showInternalWires: boolean;
   theme: 'dark' | 'light';
+  canvasBgColor: string | null;
   cameraPreset: ElecCameraPreset;
   cameraTrigger: number;
   onSelectModule: (id: string | null) => void;
   onSelectWire: (id: string | null) => void;
   onToggleSwitch: (id: string) => void;
+  onTestRcd: (id: string) => void;
   onClickTerminal: (ref: DinTerminalRef) => void;
 }
 
 const MOD_W = DIN_MODULE_WIDTH_MM / 1000; // 0.0175 m (17.5 mm)
 const MOD_H = 0.084; // 84 mm standard DIN breaker height
 const MOD_D = 0.068; // 68 mm depth from DIN rail
-const RAIL_PITCH_Y = 0.138; // 138 mm pitch between DIN rails (plenty of wiring space)
+const RAIL_PITCH_Y = 0.144; // 144 mm vertical pitch between DIN rails for clean parallel bundles
 
 const PHASE_HEX: Record<PhaseId, string> = {
-  L1: '#eab308',
-  L2: '#22c55e',
-  L3: '#ef4444',
+  L1: '#b45309', // Copper-brown L1 (like real PuGV in reference photo)
+  L2: '#1e293b', // Black L2
+  L3: '#dc2626', // Red L3
   '3P': '#6366f1',
 };
 
-/** Resolve vendor-authentic toggle paddle color (e.g. iconic IEK yellow like reference photo!) */
 function getPaddleColor(vendor: string, kind: string): string {
   if (kind === 'load-switch') return '#dc2626';
   if (kind === 'rcd') return '#0284c7';
@@ -72,6 +75,57 @@ function getPaddleColor(vendor: string, kind: string): string {
   if (vendor === 'DEKraft') return '#0284c7';
   if (vendor === 'Systeme Electric') return '#10b981';
   return '#1e293b';
+}
+
+/**
+ * Builds a crisp orthogonal 90° wire CurvePath with tight rounded bends (radius ~5 mm),
+ * eliminating wavy CatmullRom "spaghetti" curves completely.
+ */
+function buildRoundedOrthogonalPath(
+  rawPoints: THREE.Vector3[],
+  cornerRadius = 0.0055
+): THREE.CurvePath<THREE.Vector3> {
+  // Deduplicate consecutive identical points
+  const pts: THREE.Vector3[] = [];
+  for (const p of rawPoints) {
+    if (pts.length === 0 || pts[pts.length - 1].distanceTo(p) > 0.0008) {
+      pts.push(p.clone());
+    }
+  }
+  const path = new THREE.CurvePath<THREE.Vector3>();
+  if (pts.length < 2) return path;
+  if (pts.length === 2) {
+    path.add(new THREE.LineCurve3(pts[0], pts[1]));
+    return path;
+  }
+
+  let cursor = pts[0].clone();
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const vIn = new THREE.Vector3().subVectors(curr, prev);
+    const vOut = new THREE.Vector3().subVectors(next, curr);
+    const lenIn = vIn.length();
+    const lenOut = vOut.length();
+    if (lenIn < 0.001 || lenOut < 0.001) continue;
+
+    const r = Math.min(cornerRadius, lenIn * 0.42, lenOut * 0.42);
+    const pStart = curr.clone().addScaledVector(vIn.normalize(), -r);
+    const pEnd = curr.clone().addScaledVector(vOut.normalize(), r);
+
+    if (cursor.distanceTo(pStart) > 0.0005) {
+      path.add(new THREE.LineCurve3(cursor, pStart));
+    }
+    path.add(new THREE.QuadraticBezierCurve3(pStart, curr.clone(), pEnd));
+    cursor = pEnd;
+  }
+
+  const last = pts[pts.length - 1];
+  if (cursor.distanceTo(last) > 0.0005) {
+    path.add(new THREE.LineCurve3(cursor, last));
+  }
+  return path;
 }
 
 /** Recessed cylindrical screw terminal well + metallic Phillips screw head + clickable wiring ring */
@@ -105,17 +159,14 @@ const ScrewTerminal3D: React.FC<{
         onClick();
       }}
     >
-      {/* Dark cylindrical screw well cavity facing forward */}
       <mesh rotation={[Math.PI / 2, 0, 0]}>
         <cylinderGeometry args={[0.0046, 0.0046, 0.0022, 14]} />
         <meshStandardMaterial color="#0b111b" roughness={0.85} />
       </mesh>
-      {/* Metallic zinc-plated Phillips screw head seated inside well */}
       <mesh position={[0, 0, 0.0008]} rotation={[Math.PI / 2, 0, 0]}>
         <cylinderGeometry args={[0.0034, 0.0034, 0.0018, 12]} />
         <meshStandardMaterial color="#cbd5e1" roughness={0.26} metalness={0.88} />
       </mesh>
-      {/* Crossed Phillips slot on screw head */}
       <mesh position={[0, 0, 0.002]}>
         <boxGeometry args={[0.0042, 0.0009, 0.0006]} />
         <meshBasicMaterial color="#1e293b" />
@@ -124,16 +175,14 @@ const ScrewTerminal3D: React.FC<{
         <boxGeometry args={[0.0009, 0.0042, 0.0006]} />
         <meshBasicMaterial color="#1e293b" />
       </mesh>
-      {/* Top/Bottom wire clamp opening on the upper/lower edge */}
       <mesh position={[0, isTop ? 0.0068 : -0.0068, -0.006]}>
         <boxGeometry args={[0.0082, 0.002, 0.0085]} />
         <meshStandardMaterial color="#0f172a" roughness={0.9} />
       </mesh>
 
-      {/* Interactive glowing ring when in Wiring Mode or selected */}
       {(wiringMode || isPending) && (
-        <mesh position={[0, 0, 0.0032]}>
-          <ringGeometry args={[0.0044, 0.0062, 18]} />
+        <mesh position={[0, 0, 0.0036]}>
+          <ringGeometry args={[0.0046, 0.0068, 18]} />
           <meshBasicMaterial
             color={isPending ? '#f59e0b' : hovered ? '#38bdf8' : '#22c55e'}
             side={THREE.DoubleSide}
@@ -145,13 +194,69 @@ const ScrewTerminal3D: React.FC<{
 };
 
 /**
- * Realistic stepped 3D DIN Module modeled after real IEK ВА47-29 / EKF / DEKraft / CHINT / SE hardware:
- * - 3-tier stepped polycarbonate chassis with vertical pole seams
- * - Recessed circular screw wells + metallic cross-head screws (clickable in Wiring Mode)
- * - Crisp CanvasTexture faceplate (logo, series stripe, C25, 230/400V~, [4500]/[3], schematic 1->2)
- * - Recessed oval red/green mechanical contact indicator window
- * - Sculpted toggle pocket cheeks + rotating cylindrical drum + flared colored toggle paddle (I / O)
+ * Realistic 3D PIN Comb Busbar (Шина-гребёнка PIN) matching reference image #1:
+ * White/light-gray PVC insulated body spine + flat solid copper prongs every 17.5mm entering breaker clamps.
  */
+const CombBusbar3D: React.FC<{
+  wireIds: string[];
+  xStart: number;
+  xEnd: number;
+  pinXs: number[];
+  yTop: number;
+  zClamp: number;
+  isSelected: boolean;
+  onSelect: () => void;
+}> = React.memo(({ xStart, xEnd, pinXs, yTop, zClamp, isSelected, onSelect }) => {
+  const [hovered, setHovered] = useState(false);
+  const barLen = Math.max(MOD_W, xEnd - xStart + MOD_W * 0.72);
+  const cx = (xStart + xEnd) / 2;
+  const barY = yTop + 0.0105;
+
+  return (
+    <group
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHovered(true);
+        document.body.style.cursor = 'pointer';
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        setHovered(false);
+        document.body.style.cursor = 'auto';
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelect();
+      }}
+    >
+      {/* Off-white/light-gray insulated PVC comb spine (like photo #1) */}
+      <mesh position={[cx, barY, zClamp]} castShadow>
+        <boxGeometry args={[barLen, 0.0095, 0.0075]} />
+        <meshStandardMaterial
+          color={isSelected ? '#38bdf8' : hovered ? '#f8fafc' : '#e5e9f0'}
+          roughness={0.34}
+          metalness={0.05}
+        />
+      </mesh>
+      {/* Left & Right insulating end caps */}
+      {[-barLen / 2 - 0.0014, barLen / 2 + 0.0014].map((ex, i) => (
+        <mesh key={i} position={[cx + ex, barY, zClamp]}>
+          <boxGeometry args={[0.0028, 0.0102, 0.0082]} />
+          <meshStandardMaterial color="#94a3b8" roughness={0.4} />
+        </mesh>
+      ))}
+      {/* Solid flat copper PIN prongs descending into each breaker clamp slot */}
+      {pinXs.map((px, i) => (
+        <mesh key={`pin-${i}`} position={[px, yTop + 0.002, zClamp]} castShadow>
+          <boxGeometry args={[0.0038, 0.013, 0.0018]} />
+          <meshStandardMaterial color="#d97706" roughness={0.24} metalness={0.9} />
+        </mesh>
+      ))}
+    </group>
+  );
+});
+
+/** Realistic 3D DIN Module with enlarged toggle hitbox, working RCD/RCBO TEST ("T") button, and 2x-click selection */
 const DinModule3D: React.FC<{
   mod: PlacedDinModule;
   x: number;
@@ -170,6 +275,7 @@ const DinModule3D: React.FC<{
   rknTripped: boolean;
   onSelect: () => void;
   onToggle: () => void;
+  onTestRcd: () => void;
   onClickTerminal: (ref: DinTerminalRef) => void;
 }> = React.memo(
   ({
@@ -190,25 +296,26 @@ const DinModule3D: React.FC<{
     rknTripped,
     onSelect,
     onToggle,
+    onTestRcd,
     onClickTerminal,
   }) => {
     const tpl = resolveDinTemplate(mod.templateId);
     const togglePivotRef = useRef<THREE.Group | null>(null);
-    const [hovered, setHovered] = useState(false);
+    const [toggleHover, setToggleHover] = useState(false);
+    const [testBtnHover, setTestBtnHover] = useState(false);
 
     const faceplateTex = useMemo(
       () => (tpl ? getDinFaceplateTexture(tpl) : null),
       [tpl]
     );
 
-    // Smoothly animate toggle barrel + flared paddle (-0.52 rad UP = ON, +0.52 rad DOWN = OFF)
     useFrame((_, delta) => {
       if (!togglePivotRef.current) return;
       const targetRot = mod.isOn ? -0.52 : 0.52;
       togglePivotRef.current.rotation.x = THREE.MathUtils.lerp(
         togglePivotRef.current.rotation.x,
         targetRot,
-        Math.min(1, delta * 16)
+        Math.min(1, delta * 18)
       );
     });
 
@@ -241,27 +348,17 @@ const DinModule3D: React.FC<{
 
     const backDepth = 0.042;
     const noseDepth = 0.024;
-    const frontZ = backDepth + noseDepth; // 0.066 m
+    const frontZ = backDepth + noseDepth;
 
     return (
       <group
         position={[x, y, zBase]}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          setHovered(true);
-          if (!wiringMode) document.body.style.cursor = 'pointer';
-        }}
-        onPointerOut={(e) => {
-          e.stopPropagation();
-          setHovered(false);
-          if (!wiringMode) document.body.style.cursor = 'auto';
-        }}
-        onClick={(e) => {
+        onDoubleClick={(e) => {
           e.stopPropagation();
           onSelect();
         }}
       >
-        {/* 1. Full-height rear chassis body (84 mm tall, 42 mm deep) */}
+        {/* 1. Full-height rear chassis body */}
         <mesh position={[0, 0, backDepth / 2]} castShadow receiveShadow>
           <boxGeometry args={[w, MOD_H, backDepth]} />
           <meshStandardMaterial
@@ -273,13 +370,13 @@ const DinModule3D: React.FC<{
           />
         </mesh>
 
-        {/* Bottom DIN-rail latch tab */}
+        {/* Bottom DIN-rail latch */}
         <mesh position={[0, -MOD_H / 2 - 0.0025, 0.008]}>
           <boxGeometry args={[Math.min(w * 0.55, 0.014), 0.005, 0.012]} />
           <meshStandardMaterial color="#64748b" roughness={0.5} />
         </mesh>
 
-        {/* 2. Stepped Upper Front Faceplate Nose (above toggle pocket) */}
+        {/* 2. Stepped Upper Front Faceplate Nose */}
         <mesh position={[0, 0.0135, backDepth + noseDepth / 2]} castShadow receiveShadow>
           <boxGeometry args={[w - 0.0004, 0.029, noseDepth]} />
           <meshStandardMaterial
@@ -291,7 +388,7 @@ const DinModule3D: React.FC<{
           />
         </mesh>
 
-        {/* High-DPI Printed Faceplate Graphic (IEK logo, yellow ВА47-29 band, C25, 230/400V~, [4500]/[3], schematic) */}
+        {/* High-DPI Printed Faceplate Graphic */}
         {faceplateTex && !isCross && !isBus && (
           <mesh position={[0, 0.0135, frontZ + 0.0004]}>
             <planeGeometry args={[w - 0.001, 0.0285]} />
@@ -299,7 +396,7 @@ const DinModule3D: React.FC<{
           </mesh>
         )}
 
-        {/* Recessed Oval Mechanical Contact Indicator Window (Green = OFF, Red = ON — just like photo!) */}
+        {/* Recessed Oval Mechanical Contact Indicator Window */}
         {hasSwitch && (
           <group position={[-w * 0.24, 0.0155, frontZ + 0.0006]}>
             <mesh>
@@ -313,21 +410,19 @@ const DinModule3D: React.FC<{
           </group>
         )}
 
-        {/* 3. Lower Front Shoulder Step (below toggle pocket) */}
+        {/* 3. Lower Front Shoulder Step */}
         <mesh position={[0, -0.022, backDepth + noseDepth * 0.36]} castShadow receiveShadow>
           <boxGeometry args={[w - 0.0004, 0.011, noseDepth * 0.72]} />
           <meshStandardMaterial color={bodyHex} roughness={0.38} metalness={0.05} />
         </mesh>
 
-        {/* 4. Sculpted Toggle Pocket Side Cheeks + Dark Recessed Cavity */}
+        {/* 4. Sculpted Toggle Pocket + Enlarged Clickable Toggle Hitbox (1-click flip!) */}
         {hasSwitch && (
           <group position={[0, -0.0085, backDepth + noseDepth * 0.42]}>
-            {/* Dark curved inner cavity behind rotating drum */}
             <mesh position={[0, 0, -0.002]}>
               <boxGeometry args={[w - 0.0036, 0.017, 0.012]} />
               <meshStandardMaterial color="#1e293b" roughness={0.85} />
             </mesh>
-            {/* Left & Right protective side cheeks flanking the toggle */}
             {[-w / 2 + 0.0014, w / 2 - 0.0014].map((cx, idx) => (
               <mesh key={`chk-${idx}`} position={[cx, 0, 0.002]} castShadow>
                 <boxGeometry args={[0.0026, 0.0175, 0.017]} />
@@ -335,22 +430,42 @@ const DinModule3D: React.FC<{
               </mesh>
             ))}
 
-            {/* 5. Authentic Barrel-and-Flared-Paddle Toggle Lever (pivots UP/DOWN on click!) */}
-            <group
-              ref={togglePivotRef}
-              position={[0, 0, 0.002]}
-              onClick={(e) => {
-                if (wiringMode) return;
-                e.stopPropagation();
-                onToggle();
-              }}
-            >
-              {/* Cylindrical rotating drum (like the rounded yellow barrel in photo) */}
+            {/* Invisible generous click hitbox covering full toggle pocket so clicks never miss */}
+            {!wiringMode && (
+              <mesh
+                position={[0, 0, 0.014]}
+                onPointerOver={(e) => {
+                  e.stopPropagation();
+                  setToggleHover(true);
+                  document.body.style.cursor = 'pointer';
+                }}
+                onPointerOut={(e) => {
+                  e.stopPropagation();
+                  setToggleHover(false);
+                  document.body.style.cursor = 'auto';
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggle();
+                }}
+              >
+                <boxGeometry args={[w - 0.001, 0.024, 0.026]} />
+                <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+              </mesh>
+            )}
+
+            {/* Pivoting Barrel-and-Paddle Toggle */}
+            <group ref={togglePivotRef} position={[0, 0, 0.002]}>
               <mesh rotation={[0, 0, Math.PI / 2]} castShadow>
                 <cylinderGeometry args={[0.0078, 0.0078, w - 0.0048, 16]} />
-                <meshStandardMaterial color={paddleHex} roughness={0.32} metalness={0.06} />
+                <meshStandardMaterial
+                  color={paddleHex}
+                  roughness={0.3}
+                  metalness={0.06}
+                  emissive={toggleHover ? paddleHex : '#000000'}
+                  emissiveIntensity={toggleHover ? 0.35 : 0}
+                />
               </mesh>
-              {/* Crisp "O" / "I" marking on the cylindrical drum */}
               <Text
                 position={[0, 0.0052, 0.0062]}
                 rotation={[-0.65, 0, 0]}
@@ -361,12 +476,16 @@ const DinModule3D: React.FC<{
               >
                 {mod.isOn ? 'I' : 'O'}
               </Text>
-              {/* Ergonomic flared front paddle lip (extends forward for thumb grip) */}
               <mesh position={[0, -0.001, 0.0115]} rotation={[0.18, 0, 0]} castShadow>
                 <boxGeometry args={[w - 0.0026, 0.0055, 0.0135]} />
-                <meshStandardMaterial color={paddleHex} roughness={0.28} metalness={0.08} />
+                <meshStandardMaterial
+                  color={paddleHex}
+                  roughness={0.28}
+                  metalness={0.08}
+                  emissive={toggleHover ? paddleHex : '#000000'}
+                  emissiveIntensity={toggleHover ? 0.35 : 0}
+                />
               </mesh>
-              {/* Subtle ribbed front edge on paddle */}
               <mesh position={[0, -0.0022, 0.0178]}>
                 <boxGeometry args={[w - 0.0022, 0.0068, 0.0028]} />
                 <meshStandardMaterial color={paddleHex} roughness={0.35} />
@@ -375,7 +494,7 @@ const DinModule3D: React.FC<{
           </group>
         )}
 
-        {/* Cross-module 4 internal brass bars under translucent blue cover */}
+        {/* Cross-module internal brass bars */}
         {isCross &&
           [-0.016, -0.0055, 0.0055, 0.016].map((by, i) => (
             <mesh key={`br-${i}`} position={[0, by, backDepth * 0.72]}>
@@ -403,15 +522,55 @@ const DinModule3D: React.FC<{
           </group>
         )}
 
-        {/* RCD / RCBO Test Button ("T") */}
+        {/* Working Clickable RCD / RCBO Yellow "T" (Test) Button! */}
         {isRcdOrRcbo && (
-          <mesh position={[w * 0.28, 0.0045, frontZ + 0.0018]}>
-            <boxGeometry args={[0.0055, 0.0045, 0.0032]} />
-            <meshStandardMaterial color="#facc15" roughness={0.28} />
-          </mesh>
+          <group
+            position={[w * 0.27, 0.005, frontZ + 0.002]}
+            onPointerOver={(e) => {
+              if (wiringMode) return;
+              e.stopPropagation();
+              setTestBtnHover(true);
+              document.body.style.cursor = 'pointer';
+            }}
+            onPointerOut={(e) => {
+              if (wiringMode) return;
+              e.stopPropagation();
+              setTestBtnHover(false);
+              document.body.style.cursor = 'auto';
+            }}
+            onClick={(e) => {
+              if (wiringMode) return;
+              e.stopPropagation();
+              onTestRcd();
+            }}
+          >
+            <mesh castShadow>
+              <boxGeometry args={[0.0072, 0.0058, 0.0042]} />
+              <meshStandardMaterial
+                color="#facc15"
+                roughness={0.26}
+                emissive={testBtnHover ? '#facc15' : '#000000'}
+                emissiveIntensity={testBtnHover ? 0.5 : 0}
+              />
+            </mesh>
+            <Text
+              position={[0, 0, 0.0025]}
+              fontSize={0.0034}
+              color="#0f172a"
+              anchorX="center"
+              anchorY="middle"
+            >
+              T
+            </Text>
+            {/* Slightly larger click hitbox around "T" button */}
+            <mesh position={[0, 0, 0.002]}>
+              <boxGeometry args={[0.011, 0.009, 0.008]} />
+              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+            </mesh>
+          </group>
         )}
 
-        {/* Recessed Top & Bottom Screw Terminals per pole (clickable in Wiring Mode!) */}
+        {/* Recessed Top & Bottom Screw Terminals per pole */}
         {Array.from({ length: tpl.widthM }, (_, pIdx) => {
           const px = -w / 2 + (pIdx + 0.5) * (w / tpl.widthM);
           const topId = `top-${pIdx}`;
@@ -442,7 +601,7 @@ const DinModule3D: React.FC<{
           );
         })}
 
-        {/* Thermal bimetallic load bar when Test Bench is active & heating */}
+        {/* Thermal bimetallic load bar when Test Bench is active */}
         {simActive && thermalPct > 5 && (
           <mesh position={[0, -0.0215, backDepth + noseDepth * 0.75]}>
             <boxGeometry args={[(w - 0.003) * (thermalPct / 100), 0.0032, 0.0015]} />
@@ -450,21 +609,19 @@ const DinModule3D: React.FC<{
           </mesh>
         )}
 
-        {/* Outgoing bottom consumer cable (exits bottom clamp; glows orange/red when overheated!) */}
+        {/* Neat short outgoing consumer cable stub below breaker (glows orange/red on overheat!) */}
         {(tpl.kind === 'mcb' || tpl.kind === 'rcbo') && mod.cableMm2 && (
-          <group position={[0, -MOD_H / 2 - 0.015, backDepth - 0.006]}>
-            {/* Silver NSHVI ferrule crimp tip */}
-            <mesh position={[0, 0.013, 0]}>
-              <cylinderGeometry args={[0.0024, 0.0024, 0.006, 8]} />
+          <group position={[0, -MOD_H / 2 - 0.012, backDepth - 0.006]}>
+            <mesh position={[0, 0.01, 0]}>
+              <cylinderGeometry args={[0.0023, 0.0023, 0.005, 8]} />
               <meshStandardMaterial color="#cbd5e1" roughness={0.25} metalness={0.85} />
             </mesh>
-            {/* Insulated outgoing copper cable */}
-            <mesh position={[0, -0.004, 0]}>
+            <mesh position={[0, -0.003, 0]}>
               <cylinderGeometry
                 args={[
-                  Math.min(0.0034, 0.0017 + mod.cableMm2 * 0.00022),
-                  Math.min(0.0034, 0.0017 + mod.cableMm2 * 0.00022),
-                  0.032,
+                  Math.min(0.0032, 0.0017 + mod.cableMm2 * 0.0002),
+                  Math.min(0.0032, 0.0017 + mod.cableMm2 * 0.0002),
+                  0.024,
                   8,
                 ]}
               />
@@ -478,15 +635,15 @@ const DinModule3D: React.FC<{
           </group>
         )}
 
-        {/* Selection / Error / Hover Outline */}
-        {(isSelected || hasError || hovered) && (
+        {/* Clean Selection or Error Frame ONLY (zero hover wireframe flicker!) */}
+        {(isSelected || hasError) && (
           <mesh position={[0, 0, MOD_D / 2]}>
-            <boxGeometry args={[w + 0.0022, MOD_H + 0.0022, MOD_D + 0.003]} />
+            <boxGeometry args={[w + 0.0024, MOD_H + 0.0024, MOD_D + 0.003]} />
             <meshBasicMaterial
-              color={hasError ? '#ef4444' : isSelected ? '#3b82f6' : '#38bdf8'}
+              color={hasError ? '#ef4444' : '#3b82f6'}
               wireframe
               transparent
-              opacity={hasError || isSelected ? 0.92 : 0.4}
+              opacity={0.88}
             />
           </mesh>
         )}
@@ -502,7 +659,7 @@ const DinModule3D: React.FC<{
         {/* Live 3D floating tag during Test Bench */}
         {simActive && (liveA > 0 || isFire) && (
           <Html
-            position={[0, isFire ? -MOD_H / 2 - 0.024 : MOD_H / 2 + 0.015, frontZ + 0.01]}
+            position={[0, isFire ? -MOD_H / 2 - 0.024 : MOD_H / 2 + 0.016, frontZ + 0.01]}
             center
             zIndexRange={[16, 1]}
             style={{ pointerEvents: 'none' }}
@@ -521,8 +678,8 @@ const DinModule3D: React.FC<{
   }
 );
 
-/** Clickable 3D Internal PuGV Wire or Copper PIN Comb Busbar with NSHVI ferrules */
-const DinWireMesh3D: React.FC<{
+/** Crisp Orthogonal 90° PuGV Wire Mesh with NSHVI Crimp Ferrules */
+const OrthogonalWire3D: React.FC<{
   wire: DinWire;
   points: THREE.Vector3[];
   isSelected: boolean;
@@ -531,14 +688,12 @@ const DinWireMesh3D: React.FC<{
   const [hovered, setHovered] = useState(false);
 
   const { geom, startPt, endPt } = useMemo(() => {
-    const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.12);
-    const radius =
-      wire.kind === 'comb'
-        ? 0.0026
-        : Math.min(0.0027, 0.0014 + (wire.gaugeMm2 || 6) * 0.00014);
-    const g = new THREE.TubeGeometry(curve, Math.max(18, points.length * 6), radius, 7, false);
+    const curvePath = buildRoundedOrthogonalPath(points, 0.0055);
+    const radius = Math.min(0.0024, 0.0014 + (wire.gaugeMm2 || 6) * 0.00012);
+    const segs = Math.max(20, points.length * 10);
+    const g = new THREE.TubeGeometry(curvePath, segs, radius, 7, false);
     return { geom: g, startPt: points[0], endPt: points[points.length - 1] };
-  }, [points, wire.kind, wire.gaugeMm2]);
+  }, [points, wire.gaugeMm2]);
 
   useEffect(() => {
     return () => geom.dispose();
@@ -546,7 +701,6 @@ const DinWireMesh3D: React.FC<{
 
   return (
     <group>
-      {/* Main insulated PuGV wire or copper comb bar */}
       <mesh
         geometry={geom}
         onPointerOver={(e) => {
@@ -566,16 +720,15 @@ const DinWireMesh3D: React.FC<{
       >
         <meshStandardMaterial
           color={wire.color}
-          roughness={0.38}
-          metalness={wire.kind === 'comb' ? 0.35 : 0.06}
+          roughness={0.34}
+          metalness={0.08}
           emissive={isSelected || hovered ? wire.color : '#000000'}
-          emissiveIntensity={isSelected ? 0.85 : hovered ? 0.45 : 0}
+          emissiveIntensity={isSelected ? 0.85 : hovered ? 0.4 : 0}
         />
       </mesh>
-      {/* NSHVI crimp ferrule sleeves at both ends */}
       {[startPt, endPt].map((pt, idx) => (
         <mesh key={idx} position={[pt.x, pt.y, pt.z]}>
-          <cylinderGeometry args={[0.0025, 0.0025, 0.006, 8]} />
+          <cylinderGeometry args={[0.0023, 0.0023, 0.0055, 8]} />
           <meshStandardMaterial color="#cbd5e1" roughness={0.22} metalness={0.88} />
         </mesh>
       ))}
@@ -596,19 +749,22 @@ const ElecCameraRig: React.FC<{
 
   useEffect(() => {
     const span = Math.max(boxW, boxH);
-    const dist = Math.max(0.62, span * 1.6);
+    const dist = Math.max(0.64, span * 1.58);
     const look = new THREE.Vector3(0, 0, 0.04);
     let pos: THREE.Vector3;
     switch (preset) {
       case 'front':
         pos = new THREE.Vector3(0, 0, dist);
         break;
+      case 'closeup':
+        pos = new THREE.Vector3(0, boxH * 0.06, dist * 0.58);
+        break;
       case 'side':
-        pos = new THREE.Vector3(dist * 0.72, dist * 0.16, dist * 0.78);
+        pos = new THREE.Vector3(dist * 0.72, dist * 0.14, dist * 0.76);
         break;
       case 'iso':
       default:
-        pos = new THREE.Vector3(dist * 0.38, dist * 0.18, dist * 0.94);
+        pos = new THREE.Vector3(dist * 0.36, dist * 0.16, dist * 0.94);
         break;
     }
     targetPosRef.current = pos;
@@ -638,7 +794,7 @@ const ElecCameraRig: React.FC<{
       dampingFactor={0.09}
       zoomToCursor
       minDistance={0.18}
-      maxDistance={2.5}
+      maxDistance={2.6}
       onStart={() => {
         targetPosRef.current = null;
         targetLookRef.current = null;
@@ -647,7 +803,7 @@ const ElecCameraRig: React.FC<{
   );
 };
 
-/** Hinged 3D transparent or solid front door */
+/** Hinged 3D transparent or solid front door with metallic hinges (like photo #2) */
 const HingedDoor3D: React.FC<{
   boxW: number;
   boxH: number;
@@ -659,7 +815,7 @@ const HingedDoor3D: React.FC<{
   const hingeRef = useRef<THREE.Group | null>(null);
   useFrame((_, delta) => {
     if (!hingeRef.current) return;
-    const targetY = doorOpen ? -Math.PI * 0.62 : 0;
+    const targetY = doorOpen ? -Math.PI * 0.64 : 0;
     hingeRef.current.rotation.y = THREE.MathUtils.lerp(
       hingeRef.current.rotation.y,
       targetY,
@@ -670,40 +826,47 @@ const HingedDoor3D: React.FC<{
   if (doorType === 'none') return null;
 
   const isTransparent = doorType === 'transparent';
-  const frameColor = isNku ? '#cbd5e1' : '#f1f5f9';
+  const frameColor = isNku ? '#cbd5e1' : '#f4f6f8';
 
   return (
     <group ref={hingeRef} position={[-boxW / 2 + 0.006, 0, boxD + 0.006]}>
+      {/* Two metallic door hinges */}
+      {[boxH * 0.34, -boxH * 0.34].map((hy, i) => (
+        <mesh key={`hinge-${i}`} position={[0.004, hy, -0.003]}>
+          <boxGeometry args={[0.012, 0.022, 0.01]} />
+          <meshStandardMaterial color="#94a3b8" roughness={0.3} metalness={0.82} />
+        </mesh>
+      ))}
       <group position={[boxW / 2 - 0.006, 0, 0]}>
-        <mesh position={[0, boxH / 2 - 0.012, 0]} castShadow>
-          <boxGeometry args={[boxW - 0.006, 0.024, 0.01]} />
-          <meshStandardMaterial color={frameColor} roughness={0.35} metalness={isNku ? 0.4 : 0.08} />
+        <mesh position={[0, boxH / 2 - 0.014, 0]} castShadow>
+          <boxGeometry args={[boxW - 0.004, 0.028, 0.012]} />
+          <meshStandardMaterial color={frameColor} roughness={0.34} metalness={isNku ? 0.38 : 0.06} />
         </mesh>
-        <mesh position={[0, -boxH / 2 + 0.012, 0]} castShadow>
-          <boxGeometry args={[boxW - 0.006, 0.024, 0.01]} />
-          <meshStandardMaterial color={frameColor} roughness={0.35} metalness={isNku ? 0.4 : 0.08} />
+        <mesh position={[0, -boxH / 2 + 0.014, 0]} castShadow>
+          <boxGeometry args={[boxW - 0.004, 0.028, 0.012]} />
+          <meshStandardMaterial color={frameColor} roughness={0.34} metalness={isNku ? 0.38 : 0.06} />
         </mesh>
-        <mesh position={[-boxW / 2 + 0.012, 0, 0]} castShadow>
-          <boxGeometry args={[0.024, boxH - 0.048, 0.01]} />
-          <meshStandardMaterial color={frameColor} roughness={0.35} metalness={isNku ? 0.4 : 0.08} />
+        <mesh position={[-boxW / 2 + 0.014, 0, 0]} castShadow>
+          <boxGeometry args={[0.028, boxH - 0.056, 0.012]} />
+          <meshStandardMaterial color={frameColor} roughness={0.34} metalness={isNku ? 0.38 : 0.06} />
         </mesh>
-        <mesh position={[boxW / 2 - 0.012, 0, 0]} castShadow>
-          <boxGeometry args={[0.024, boxH - 0.048, 0.01]} />
-          <meshStandardMaterial color={frameColor} roughness={0.35} metalness={isNku ? 0.4 : 0.08} />
+        <mesh position={[boxW / 2 - 0.014, 0, 0]} castShadow>
+          <boxGeometry args={[0.028, boxH - 0.056, 0.012]} />
+          <meshStandardMaterial color={frameColor} roughness={0.34} metalness={isNku ? 0.38 : 0.06} />
         </mesh>
         <mesh position={[0, 0, 0]}>
-          <boxGeometry args={[boxW - 0.048, boxH - 0.048, 0.005]} />
+          <boxGeometry args={[boxW - 0.056, boxH - 0.056, 0.005]} />
           <meshStandardMaterial
             color={isTransparent ? '#334155' : frameColor}
             transparent={isTransparent}
-            opacity={isTransparent ? 0.24 : 0.96}
-            roughness={isTransparent ? 0.08 : 0.4}
-            metalness={isTransparent ? 0.15 : isNku ? 0.35 : 0.05}
+            opacity={isTransparent ? 0.22 : 0.96}
+            roughness={isTransparent ? 0.08 : 0.38}
+            metalness={isTransparent ? 0.15 : isNku ? 0.32 : 0.05}
             depthWrite={!isTransparent}
           />
         </mesh>
-        <mesh position={[boxW / 2 - 0.016, 0, 0.009]}>
-          <boxGeometry args={[0.01, 0.042, 0.008]} />
+        <mesh position={[boxW / 2 - 0.018, 0, 0.01]}>
+          <boxGeometry args={[0.011, 0.044, 0.008]} />
           <meshStandardMaterial color="#475569" roughness={0.32} metalness={0.75} />
         </mesh>
       </group>
@@ -727,55 +890,66 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   showPlastron,
   showInternalWires,
   theme,
+  canvasBgColor,
   cameraPreset,
   cameraTrigger,
   onSelectModule,
   onSelectWire,
   onToggleSwitch,
+  onTestRcd,
   onClickTerminal,
 }) => {
+  const bgColor = resolveCanvasBgColor(theme, canvasBgColor);
+  const isLight = isLightHexColor(bgColor);
+
   const isNku = enclosure.kind === 'industrial-nku';
   const railSpanW = enclosure.modulesPerRail * MOD_W;
-  const sidePad = isNku ? 0.074 : 0.052;
-  const topBottomPad = 0.098;
+  const sidePad = isNku ? 0.082 : 0.062;
+  const topPad = 0.082;
+  const bottomBusSpace = 0.128; // Generous bottom bay for N & PE terminal blocks (like photo #2!)
 
   const boxW = railSpanW + sidePad * 2;
-  const boxH = Math.max(
-    0.26,
-    (enclosure.railsCount - 1) * RAIL_PITCH_Y + MOD_H + topBottomPad * 2
-  );
-  const boxD = 0.112;
-  const backWallZ = 0.008;
-  const railZ = backWallZ + 0.014;
+  const railsTotalSpan = (enclosure.railsCount - 1) * RAIL_PITCH_Y + MOD_H;
+  const boxH = Math.max(0.32, railsTotalSpan + topPad + bottomBusSpace);
+  const boxD = 0.118;
+  const backWallZ = 0.01;
+  const railZ = backWallZ + 0.018;
   const modZBase = railZ + 0.007;
-  const wireEntryZ = modZBase + 0.036; // enters right behind the front screw well
+  const wireEntryZ = modZBase + 0.036;
 
-  const getRailY = (railIndex: number) => {
-    const totalRailsSpan = (enclosure.railsCount - 1) * RAIL_PITCH_Y;
-    return totalRailsSpan / 2 - railIndex * RAIL_PITCH_Y;
-  };
+  // Center the DIN rails slightly above geometric center to leave clean room at bottom for N & PE blocks
+  const topRailCenterY = boxH / 2 - topPad - MOD_H / 2;
+  const getRailY = (railIndex: number) => topRailCenterY - railIndex * RAIL_PITCH_Y;
 
   const getModuleCenterX = (slotM: number, widthM: number) =>
     -railSpanW / 2 + (slotM + widthM / 2) * MOD_W;
 
-  const busBarY = boxH / 2 - 0.03;
-  const busBarZ = railZ + 0.018;
-  const busNX = -boxW * 0.22;
-  const busPEX = boxW * 0.22;
-  const busHalfW = boxW * 0.16;
+  // Bottom-mounted PE (left brass block) & N (right blue block) — just like the reference photo!
+  const busBarY = -boxH / 2 + 0.044;
+  const busBarZ = railZ + 0.022;
+  const busPEX = -boxW * 0.2;
+  const busNX = enclosure.earthing === 'tn-c' ? 0 : boxW * 0.2;
+  const busHalfW = Math.min(0.095, boxW * 0.17);
+  const busTerminalsCount = 10;
 
-  // Resolves exact 3D world position + exit direction of any module or busbar terminal
+  // Dedicated left & right vertical bundle trunk X positions
+  const leftChannelX = -railSpanW / 2 - 0.028;
+  const rightChannelX = railSpanW / 2 + 0.028;
+
   const resolveTerminal3D = (
     ref: DinTerminalRef
   ): { pos: THREE.Vector3; dirY: number; railIndex: number } | null => {
     if (ref.moduleId === BUS_N_ID || ref.moduleId === BUS_PE_ID) {
-      const idx = parseInt(ref.terminalId.split('-')[1] ?? '0', 10) || 0;
+      const idx = Math.min(
+        busTerminalsCount - 1,
+        Math.max(0, parseInt(ref.terminalId.split('-')[1] ?? '0', 10) || 0)
+      );
       const cx = ref.moduleId === BUS_N_ID ? busNX : busPEX;
-      const x = cx - busHalfW + ((idx + 0.5) / 8) * (busHalfW * 2);
+      const x = cx - busHalfW + ((idx + 0.5) / busTerminalsCount) * (busHalfW * 2);
       return {
-        pos: new THREE.Vector3(x, busBarY - 0.008, busBarZ),
-        dirY: -1,
-        railIndex: -1,
+        pos: new THREE.Vector3(x, busBarY + 0.009, busBarZ),
+        dirY: 1,
+        railIndex: enclosure.railsCount, // bottom busbar row
       };
     }
 
@@ -799,96 +973,190 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     };
   };
 
-  // Build neat orthogonal 3D wire paths routed cleanly in channels & behind DIN rails
-  const routedWires = useMemo(() => {
-    if (!showInternalWires) return [];
-    const list: { wire: DinWire; points: THREE.Vector3[] }[] = [];
+  // Separate solid PIN Comb Busbars from flexible orthogonal PuGV wires
+  const { combBars, routedPuGVWires, cableTies } = useMemo(() => {
+    if (!showInternalWires) {
+      return { combBars: [], routedPuGVWires: [], cableTies: [] };
+    }
 
-    wires.forEach((wire, idx) => {
+    // 1. Merge contiguous 'comb' wires on the same rail into unified realistic CombBusbar3D rails!
+    interface CombCluster {
+      railIndex: number;
+      yTop: number;
+      wireIds: string[];
+      pinXs: number[];
+    }
+    const combClusters: CombCluster[] = [];
+    const regularWires: DinWire[] = [];
+
+    for (const w of wires) {
+      if (w.kind === 'comb') {
+        const a = resolveTerminal3D(w.from);
+        const b = resolveTerminal3D(w.to);
+        if (a && b && a.railIndex === b.railIndex && a.railIndex >= 0 && a.dirY === 1) {
+          const minX = Math.min(a.pos.x, b.pos.x);
+          const maxX = Math.max(a.pos.x, b.pos.x);
+          const existing = combClusters.find(
+            (c) =>
+              c.railIndex === a.railIndex &&
+              c.pinXs.some((px) => Math.abs(px - minX) < MOD_W * 1.4 || Math.abs(px - maxX) < MOD_W * 1.4)
+          );
+          if (existing) {
+            existing.wireIds.push(w.id);
+            if (!existing.pinXs.some((px) => Math.abs(px - a.pos.x) < 0.002)) existing.pinXs.push(a.pos.x);
+            if (!existing.pinXs.some((px) => Math.abs(px - b.pos.x) < 0.002)) existing.pinXs.push(b.pos.x);
+          } else {
+            combClusters.push({
+              railIndex: a.railIndex,
+              yTop: a.pos.y,
+              wireIds: [w.id],
+              pinXs: [a.pos.x, b.pos.x],
+            });
+          }
+          continue;
+        }
+      }
+      regularWires.push(w);
+    }
+
+    const combBarList = combClusters.map((c) => {
+      const sortedPins = [...c.pinXs].sort((x1, x2) => x1 - x2);
+      return {
+        wireIds: c.wireIds,
+        xStart: sortedPins[0],
+        xEnd: sortedPins[sortedPins.length - 1],
+        pinXs: sortedPins,
+        yTop: c.yTop,
+      };
+    });
+
+    // 2. Route every regular PuGV wire strictly orthogonally along tidy horizontal & side vertical channels!
+    const wirePaths: { wire: DinWire; points: THREE.Vector3[] }[] = [];
+    const horizLaneCounter = new Map<string, number>();
+    let leftVertLane = 0;
+    let rightVertLane = 0;
+
+    const nextHorizY = (railIdx: number, dirY: number): number => {
+      const key = `${railIdx}:${dirY}`;
+      const lane = horizLaneCounter.get(key) ?? 0;
+      horizLaneCounter.set(key, lane + 1);
+      if (railIdx >= enclosure.railsCount) {
+        return busBarY + 0.02 + (lane % 4) * 0.0042;
+      }
+      const base = getRailY(railIdx) + dirY * (MOD_H / 2 + 0.013);
+      return base + dirY * ((lane % 5) * 0.0042);
+    };
+
+    regularWires.forEach((wire, idx) => {
       const a = resolveTerminal3D(wire.from);
       const b = resolveTerminal3D(wire.to);
       if (!a || !b) return;
 
-      const lane = (idx % 6) - 2.5;
-      const laneZ = railZ + 0.011 + (idx % 4) * 0.0028;
+      // Parallel Z-layer behind front DIN nose (neat tight flat ribbon against the backplate)
+      const ribbonZ = railZ + 0.01 + (idx % 3) * 0.0036;
+      const isBlueN = wire.role === 'N';
 
-      // 1. PIN Comb Busbar (same rail, top-to-top adjacent bridge)
-      if (wire.kind === 'comb' && a.railIndex === b.railIndex && a.dirY === b.dirY) {
-        const yBar = a.pos.y + a.dirY * 0.009;
-        list.push({
+      // Case A: Same rail, same side (e.g. top-to-top jumper)
+      if (a.railIndex === b.railIndex && a.dirY === b.dirY && a.railIndex < enclosure.railsCount) {
+        const yRun = nextHorizY(a.railIndex, a.dirY);
+        wirePaths.push({
           wire,
           points: [
             a.pos.clone(),
-            new THREE.Vector3(a.pos.x, yBar, wireEntryZ + 0.002),
-            new THREE.Vector3((a.pos.x + b.pos.x) / 2, yBar, wireEntryZ + 0.002),
-            new THREE.Vector3(b.pos.x, yBar, wireEntryZ + 0.002),
+            new THREE.Vector3(a.pos.x, yRun, wireEntryZ),
+            new THREE.Vector3(a.pos.x, yRun, ribbonZ + 0.006),
+            new THREE.Vector3(b.pos.x, yRun, ribbonZ + 0.006),
+            new THREE.Vector3(b.pos.x, yRun, wireEntryZ),
             b.pos.clone(),
           ],
         });
         return;
       }
 
-      // 2. Short same-rail PuGV jumper (exits into inter-rail wiring channel cleanly)
-      if (a.railIndex === b.railIndex && a.railIndex >= 0 && Math.abs(a.pos.x - b.pos.x) < 0.14) {
-        const outY1 = a.pos.y + a.dirY * (0.014 + (idx % 3) * 0.003);
-        const outY2 = b.pos.y + b.dirY * (0.014 + (idx % 3) * 0.003);
-        if (a.dirY === b.dirY) {
-          list.push({
-            wire,
-            points: [
-              a.pos.clone(),
-              new THREE.Vector3(a.pos.x, outY1, laneZ + 0.006),
-              new THREE.Vector3(b.pos.x, outY2, laneZ + 0.006),
-              b.pos.clone(),
-            ],
-          });
-          return;
-        }
-        // Bottom -> Top jumper on same rail: route neatly behind the DIN rail gap!
+      // Case B: Adjacent modules on same rail (bottom -> top neat U-loop behind DIN rail)
+      if (
+        a.railIndex === b.railIndex &&
+        a.railIndex < enclosure.railsCount &&
+        Math.abs(a.pos.x - b.pos.x) < 0.095
+      ) {
+        const yA = nextHorizY(a.railIndex, a.dirY);
+        const yB = nextHorizY(b.railIndex, b.dirY);
         const midX = (a.pos.x + b.pos.x) / 2;
-        list.push({
+        wirePaths.push({
           wire,
           points: [
             a.pos.clone(),
-            new THREE.Vector3(a.pos.x, outY1, wireEntryZ - 0.008),
-            new THREE.Vector3(a.pos.x, outY1, laneZ),
-            new THREE.Vector3(midX, outY1, laneZ),
-            new THREE.Vector3(midX, outY2, laneZ),
-            new THREE.Vector3(b.pos.x, outY2, laneZ),
-            new THREE.Vector3(b.pos.x, outY2, wireEntryZ - 0.008),
+            new THREE.Vector3(a.pos.x, yA, wireEntryZ),
+            new THREE.Vector3(a.pos.x, yA, ribbonZ),
+            new THREE.Vector3(midX, yA, ribbonZ),
+            new THREE.Vector3(midX, yB, ribbonZ),
+            new THREE.Vector3(b.pos.x, yB, ribbonZ),
+            new THREE.Vector3(b.pos.x, yB, wireEntryZ),
             b.pos.clone(),
           ],
         });
         return;
       }
 
-      // 3. Long cross-rail or busbar PuGV wire: route neatly through Left / Right side cable duct!
-      const useLeftChannel = a.pos.x + b.pos.x <= 0;
-      const sideX = useLeftChannel
-        ? -railSpanW / 2 - 0.022 + lane * 0.0028
-        : railSpanW / 2 + 0.022 + lane * 0.0028;
-      const yA = a.pos.y + a.dirY * (0.013 + (idx % 4) * 0.0028);
-      const yB = b.pos.y + b.dirY * (0.013 + (idx % 4) * 0.0028);
+      // Case C: Cross-rail or Bottom N/PE Busbar -> clean Left (L/PE) or Right (N) vertical cable bundle!
+      const useRightSide = isBlueN || a.pos.x + b.pos.x > 0.04;
+      const vLane = useRightSide ? rightVertLane++ : leftVertLane++;
+      const channelX = useRightSide
+        ? rightChannelX + ((vLane % 4) - 1.5) * 0.0038
+        : leftChannelX + ((vLane % 4) - 1.5) * 0.0038;
 
-      list.push({
+      const yA = nextHorizY(a.railIndex, a.dirY);
+      const yB = nextHorizY(b.railIndex, b.dirY);
+
+      wirePaths.push({
         wire,
         points: [
           a.pos.clone(),
-          new THREE.Vector3(a.pos.x, yA, laneZ),
-          new THREE.Vector3(sideX, yA, laneZ),
-          new THREE.Vector3(sideX, yB, laneZ),
-          new THREE.Vector3(b.pos.x, yB, laneZ),
+          new THREE.Vector3(a.pos.x, yA, wireEntryZ),
+          new THREE.Vector3(a.pos.x, yA, ribbonZ),
+          new THREE.Vector3(channelX, yA, ribbonZ),
+          new THREE.Vector3(channelX, yB, ribbonZ),
+          new THREE.Vector3(b.pos.x, yB, ribbonZ),
+          new THREE.Vector3(b.pos.x, yB, wireEntryZ),
           b.pos.clone(),
         ],
       });
     });
 
-    return list;
-  }, [showInternalWires, wires, modules, enclosure.railsCount, railSpanW, boxW, boxH]);
+    // 3. Place realistic black nylon cable ties (стяжки) along left & right vertical bundles (like photo #2!)
+    const ties: { pos: [number, number, number]; rotZ?: number }[] = [];
+    const tieYTop = topRailCenterY + MOD_H * 0.35;
+    const tieYBot = busBarY + 0.03;
+    const tieStep = 0.046;
+    if (leftVertLane > 0) {
+      for (let ty = tieYTop; ty >= tieYBot; ty -= tieStep) {
+        ties.push({ pos: [leftChannelX, ty, railZ + 0.014] });
+      }
+    }
+    if (rightVertLane > 0) {
+      for (let ty = tieYTop; ty >= tieYBot; ty -= tieStep) {
+        ties.push({ pos: [rightChannelX, ty, railZ + 0.014] });
+      }
+    }
 
-  const bgColor = theme === 'light' ? '#e2e8f0' : '#0f141c';
+    return { combBars: combBarList, routedPuGVWires: wirePaths, cableTies: ties };
+  }, [
+    showInternalWires,
+    wires,
+    modules,
+    enclosure.railsCount,
+    enclosure.earthing,
+    railSpanW,
+    boxW,
+    boxH,
+    topRailCenterY,
+    busBarY,
+    busNX,
+    busPEX,
+  ]);
+
   const bodyHex = isNku ? '#cbd5e1' : '#f1f5f9';
-  const interiorHex = isNku ? '#94a3b8' : '#e2e8f0';
+  const interiorHex = isNku ? '#64748b' : '#cbd5e1';
 
   return (
     <Canvas
@@ -899,16 +1167,18 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         powerPreference: 'high-performance',
         antialias: true,
         toneMapping: THREE.ACESFilmicToneMapping,
+        toneMappingExposure: isLight ? 1.05 : 1.02,
       }}
-      camera={{ position: [0.32, 0.16, 0.68], fov: 38, near: 0.02, far: 15 }}
+      camera={{ position: [0.32, 0.16, 0.72], fov: 38, near: 0.02, far: 18 }}
       onPointerMissed={() => {
         onSelectModule(null);
         onSelectWire(null);
       }}
     >
       <color attach="background" args={[bgColor]} />
+      <fog attach="fog" args={[bgColor, 3.2, 9]} />
 
-      <Environment resolution={256} frames={1} environmentIntensity={0.62}>
+      <Environment resolution={256} frames={1} environmentIntensity={isLight ? 0.65 : 0.56}>
         <Lightformer
           form="rect"
           intensity={2.2}
@@ -925,62 +1195,90 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           rotation={[0, -Math.PI / 3, 0]}
           scale={[4, 3, 1]}
         />
+        <Lightformer
+          form="rect"
+          intensity={1.0}
+          color="#f8fafc"
+          position={[-4, 1.5, -2]}
+          rotation={[0, (2 * Math.PI) / 3, 0]}
+          scale={[4, 3, 1]}
+        />
       </Environment>
 
-      <ambientLight intensity={theme === 'light' ? 0.82 : 0.65} />
-      <directionalLight position={[1.5, 2.2, 2.6]} intensity={1.48} castShadow />
-      <directionalLight position={[-1.8, 1.2, 1.4]} intensity={0.78} color="#dbeafe" />
+      <ambientLight intensity={isLight ? 0.78 : 0.56} />
+      <directionalLight position={[1.6, 2.5, 2.8]} intensity={isLight ? 1.5 : 1.38} castShadow />
+      <directionalLight position={[-1.8, 1.2, 1.5]} intensity={0.78} color="#dbeafe" />
+      {/* Subtle warm top interior cabinet work-light like photo #2 */}
+      <pointLight position={[0, boxH / 2 - 0.03, boxD * 0.65]} intensity={0.35} distance={0.75} color="#fff7ed" />
 
       <group name="electrical-enclosure-3d">
-        {/* Backplate & Outer Box Walls */}
+        {/* Backplate & Deep Enclosure Box */}
         <mesh position={[0, 0, backWallZ / 2]} castShadow receiveShadow>
           <boxGeometry args={[boxW, boxH, backWallZ]} />
           <meshStandardMaterial color={bodyHex} roughness={0.44} metalness={isNku ? 0.45 : 0.1} />
         </mesh>
-        <mesh position={[0, boxH / 2 - 0.006, boxD / 2]} castShadow receiveShadow>
-          <boxGeometry args={[boxW, 0.012, boxD]} />
-          <meshStandardMaterial color={bodyHex} roughness={0.42} metalness={isNku ? 0.42 : 0.08} />
+        <mesh position={[0, boxH / 2 - 0.007, boxD / 2]} castShadow receiveShadow>
+          <boxGeometry args={[boxW, 0.014, boxD]} />
+          <meshStandardMaterial color={bodyHex} roughness={0.4} metalness={isNku ? 0.4 : 0.08} />
         </mesh>
-        <mesh position={[0, -boxH / 2 + 0.006, boxD / 2]} castShadow receiveShadow>
-          <boxGeometry args={[boxW, 0.012, boxD]} />
-          <meshStandardMaterial color={bodyHex} roughness={0.42} metalness={isNku ? 0.42 : 0.08} />
+        <mesh position={[0, -boxH / 2 + 0.007, boxD / 2]} castShadow receiveShadow>
+          <boxGeometry args={[boxW, 0.014, boxD]} />
+          <meshStandardMaterial color={bodyHex} roughness={0.4} metalness={isNku ? 0.4 : 0.08} />
         </mesh>
-        <mesh position={[-boxW / 2 + 0.006, 0, boxD / 2]} castShadow receiveShadow>
-          <boxGeometry args={[0.012, boxH - 0.024, boxD]} />
-          <meshStandardMaterial color={bodyHex} roughness={0.42} metalness={isNku ? 0.42 : 0.08} />
+        <mesh position={[-boxW / 2 + 0.007, 0, boxD / 2]} castShadow receiveShadow>
+          <boxGeometry args={[0.014, boxH - 0.028, boxD]} />
+          <meshStandardMaterial color={bodyHex} roughness={0.4} metalness={isNku ? 0.4 : 0.08} />
         </mesh>
-        <mesh position={[boxW / 2 - 0.006, 0, boxD / 2]} castShadow receiveShadow>
-          <boxGeometry args={[0.012, boxH - 0.024, boxD]} />
-          <meshStandardMaterial color={bodyHex} roughness={0.42} metalness={isNku ? 0.42 : 0.08} />
+        <mesh position={[boxW / 2 - 0.007, 0, boxD / 2]} castShadow receiveShadow>
+          <boxGeometry args={[0.014, boxH - 0.028, boxD]} />
+          <meshStandardMaterial color={bodyHex} roughness={0.4} metalness={isNku ? 0.4 : 0.08} />
         </mesh>
 
-        {/* Mounting back panel */}
+        {/* Recessed Front Outer Bezel Frame (like the clean white wall flange in photo #2) */}
+        {[
+          { pos: [0, boxH / 2 + 0.008, boxD - 0.004] as [number, number, number], size: [boxW + 0.032, 0.018, 0.012] as [number, number, number] },
+          { pos: [0, -boxH / 2 - 0.008, boxD - 0.004] as [number, number, number], size: [boxW + 0.032, 0.018, 0.012] as [number, number, number] },
+          { pos: [-boxW / 2 - 0.008, 0, boxD - 0.004] as [number, number, number], size: [0.018, boxH, 0.012] as [number, number, number] },
+          { pos: [boxW / 2 + 0.008, 0, boxD - 0.004] as [number, number, number], size: [0.018, boxH, 0.012] as [number, number, number] },
+        ].map((fl, i) => (
+          <mesh key={`flange-${i}`} position={fl.pos} castShadow>
+            <boxGeometry args={fl.size} />
+            <meshStandardMaterial color="#f8fafc" roughness={0.32} metalness={0.05} />
+          </mesh>
+        ))}
+
+        {/* Inner Galvanized Chassis Plate */}
         <mesh position={[0, 0, backWallZ + 0.002]} receiveShadow>
-          <boxGeometry args={[boxW - 0.024, boxH - 0.024, 0.003]} />
-          <meshStandardMaterial color={interiorHex} roughness={0.55} metalness={isNku ? 0.5 : 0.15} />
+          <boxGeometry args={[boxW - 0.028, boxH - 0.028, 0.003]} />
+          <meshStandardMaterial color={interiorHex} roughness={0.52} metalness={0.35} />
         </mesh>
 
-        {/* Industrial NKU side perforated cable ducts */}
-        {isNku &&
-          [-boxW / 2 + 0.026, boxW / 2 - 0.026].map((dx, i) => (
-            <mesh key={`duct-${i}`} position={[dx, 0, railZ + 0.018]}>
-              <boxGeometry args={[0.024, boxH - 0.05, 0.036]} />
-              <meshStandardMaterial color="#64748b" roughness={0.55} />
-            </mesh>
-          ))}
+        {/* Left & Right Slotted Steel DIN Mounting Uprights (like photo #2!) */}
+        {[-railSpanW / 2 - 0.011, railSpanW / 2 + 0.011].map((ux, i) => (
+          <mesh key={`upright-${i}`} position={[ux, 0.02, railZ - 0.004]}>
+            <boxGeometry args={[0.011, boxH - 0.06, 0.008]} />
+            <meshStandardMaterial color="#94a3b8" roughness={0.32} metalness={0.82} />
+          </mesh>
+        ))}
 
-        {/* Top Insulated Neutral Busbar (Blue N) with 8 clickable brass screws */}
+        {/* Bottom DIN Carrier Bar for N & PE Terminal Blocks */}
+        <mesh position={[0, busBarY, railZ]}>
+          <boxGeometry args={[boxW - 0.055, 0.024, 0.005]} />
+          <meshStandardMaterial color="#94a3b8" roughness={0.3} metalness={0.82} />
+        </mesh>
+
+        {/* Bottom Insulated Blue Neutral Block (N) with 10 brass screws (like photo #2!) */}
         <group position={[busNX, busBarY, busBarZ]}>
-          <mesh>
-            <boxGeometry args={[busHalfW * 2 + 0.012, 0.016, 0.016]} />
-            <meshStandardMaterial color="#2563eb" roughness={0.35} />
+          <mesh castShadow>
+            <boxGeometry args={[busHalfW * 2 + 0.012, 0.022, 0.018]} />
+            <meshStandardMaterial color="#1d4ed8" roughness={0.32} />
           </mesh>
           <mesh position={[0, 0, 0.004]}>
-            <boxGeometry args={[busHalfW * 2, 0.007, 0.012]} />
-            <meshStandardMaterial color="#d97706" roughness={0.25} metalness={0.88} />
+            <boxGeometry args={[busHalfW * 2, 0.008, 0.014]} />
+            <meshStandardMaterial color="#ca8a04" roughness={0.24} metalness={0.9} />
           </mesh>
-          {Array.from({ length: 8 }, (_, idx) => {
-            const sx = -busHalfW + ((idx + 0.5) / 8) * (busHalfW * 2);
+          {Array.from({ length: busTerminalsCount }, (_, idx) => {
+            const sx = -busHalfW + ((idx + 0.5) / busTerminalsCount) * (busHalfW * 2);
             const tId = `n-${idx}`;
             const isPend =
               pendingTerminal?.moduleId === BUS_N_ID &&
@@ -988,7 +1286,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
             return (
               <mesh
                 key={tId}
-                position={[sx, 0, 0.011]}
+                position={[sx, 0, 0.012]}
                 rotation={[Math.PI / 2, 0, 0]}
                 onClick={(e) => {
                   if (!wiringMode) return;
@@ -1005,21 +1303,32 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               </mesh>
             );
           })}
+          {/* Neat downward N comb wires entering bottom blue block */}
+          {showInternalWires &&
+            Array.from({ length: Math.min(8, Math.max(3, modules.length)) }, (_, i) => {
+              const sx = -busHalfW + ((i + 0.5) / busTerminalsCount) * (busHalfW * 2);
+              return (
+                <mesh key={`n-drop-${i}`} position={[sx, -0.019, -0.002]}>
+                  <cylinderGeometry args={[0.0017, 0.0017, 0.022, 6]} />
+                  <meshStandardMaterial color="#2563eb" roughness={0.38} />
+                </mesh>
+              );
+            })}
         </group>
 
-        {/* Top Ground Busbar (Green/Yellow PE) — Hidden in 2-wire TN-C old fund! */}
+        {/* Bottom Brass Ground Terminal Block (PE) — Hidden in 2-wire TN-C old fund! */}
         {enclosure.earthing !== 'tn-c' && (
           <group position={[busPEX, busBarY, busBarZ]}>
-            <mesh>
-              <boxGeometry args={[busHalfW * 2 + 0.012, 0.016, 0.016]} />
-              <meshStandardMaterial color="#16a34a" roughness={0.35} />
+            <mesh castShadow>
+              <boxGeometry args={[busHalfW * 2 + 0.012, 0.022, 0.018]} />
+              <meshStandardMaterial color="#15803d" roughness={0.35} />
             </mesh>
             <mesh position={[0, 0, 0.004]}>
-              <boxGeometry args={[busHalfW * 2, 0.007, 0.012]} />
-              <meshStandardMaterial color="#ca8a04" roughness={0.25} metalness={0.88} />
+              <boxGeometry args={[busHalfW * 2, 0.009, 0.014]} />
+              <meshStandardMaterial color="#d97706" roughness={0.22} metalness={0.92} />
             </mesh>
-            {Array.from({ length: 8 }, (_, idx) => {
-              const sx = -busHalfW + ((idx + 0.5) / 8) * (busHalfW * 2);
+            {Array.from({ length: busTerminalsCount }, (_, idx) => {
+              const sx = -busHalfW + ((idx + 0.5) / busTerminalsCount) * (busHalfW * 2);
               const tId = `pe-${idx}`;
               const isPend =
                 pendingTerminal?.moduleId === BUS_PE_ID &&
@@ -1027,7 +1336,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               return (
                 <mesh
                   key={tId}
-                  position={[sx, 0, 0.011]}
+                  position={[sx, 0, 0.012]}
                   rotation={[Math.PI / 2, 0, 0]}
                   onClick={(e) => {
                     if (!wiringMode) return;
@@ -1037,13 +1346,24 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                 >
                   <cylinderGeometry args={[0.0024, 0.0024, 0.003, 10]} />
                   <meshStandardMaterial
-                    color={isPend ? '#f59e0b' : wiringMode ? '#4ade80' : '#e2e8f0'}
+                    color={isPend ? '#f59e0b' : wiringMode ? '#4ade80' : '#facc15'}
                     roughness={0.25}
                     metalness={0.85}
                   />
                 </mesh>
               );
             })}
+            {/* Neat downward yellow-green PE comb wires (like photo #2!) */}
+            {showInternalWires &&
+              Array.from({ length: Math.min(8, Math.max(3, modules.length)) }, (_, i) => {
+                const sx = -busHalfW + ((i + 0.5) / busTerminalsCount) * (busHalfW * 2);
+                return (
+                  <mesh key={`pe-drop-${i}`} position={[sx, -0.019, -0.002]}>
+                    <cylinderGeometry args={[0.0017, 0.0017, 0.022, 6]} />
+                    <meshStandardMaterial color="#84cc16" roughness={0.38} />
+                  </mesh>
+                );
+              })}
           </group>
         )}
 
@@ -1064,16 +1384,41 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           );
         })}
 
-        {/* Real 3D Terminal-to-Terminal PuGV Wires & Copper PIN Comb Busbars */}
+        {/* Solid 3D PIN Comb Busbars (Шины-гребёнки, like photo #1!) */}
+        <group name="din-comb-busbars">
+          {combBars.map((cb, idx) => (
+            <CombBusbar3D
+              key={`combbar-${idx}`}
+              wireIds={cb.wireIds}
+              xStart={cb.xStart}
+              xEnd={cb.xEnd}
+              pinXs={cb.pinXs}
+              yTop={cb.yTop}
+              zClamp={wireEntryZ}
+              isSelected={Boolean(selectedWireId && cb.wireIds.includes(selectedWireId))}
+              onSelect={() => onSelectWire(cb.wireIds[0])}
+            />
+          ))}
+        </group>
+
+        {/* Orthogonal 90° PuGV Wiring Harnesses + Black Cable Ties (like photo #2!) */}
         <group name="din-internal-wires">
-          {routedWires.map(({ wire, points }) => (
-            <DinWireMesh3D
+          {routedPuGVWires.map(({ wire, points }) => (
+            <OrthogonalWire3D
               key={wire.id}
               wire={wire}
               points={points}
               isSelected={selectedWireId === wire.id}
               onSelect={() => onSelectWire(wire.id)}
             />
+          ))}
+
+          {/* Black nylon cable ties (стяжки) holding vertical side wire harnesses */}
+          {cableTies.map((t, i) => (
+            <mesh key={`tie-${i}`} position={t.pos}>
+              <boxGeometry args={[0.017, 0.0042, 0.014]} />
+              <meshStandardMaterial color="#0f172a" roughness={0.62} />
+            </mesh>
           ))}
         </group>
 
@@ -1103,6 +1448,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               rknTripped={sim.rknTripped}
               onSelect={() => onSelectModule(mod.id)}
               onToggle={() => onToggleSwitch(mod.id)}
+              onTestRcd={() => onTestRcd(mod.id)}
               onClickTerminal={onClickTerminal}
             />
           );
@@ -1111,38 +1457,38 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         {/* Optional Front Plastron Mask */}
         {showPlastron && (
           <group name="plastron-mask" position={[0, 0, modZBase + 0.044]}>
-            <mesh position={[0, (getRailY(0) + 0.024 + boxH / 2 - 0.012) / 2, 0]}>
+            <mesh position={[0, (getRailY(0) + 0.024 + boxH / 2 - 0.014) / 2, 0]}>
               <boxGeometry
                 args={[
-                  boxW - 0.022,
-                  Math.max(0.02, boxH / 2 - 0.012 - (getRailY(0) + 0.024)),
+                  boxW - 0.026,
+                  Math.max(0.02, boxH / 2 - 0.014 - (getRailY(0) + 0.024)),
                   0.004,
                 ]}
               />
-              <meshStandardMaterial color={bodyHex} roughness={0.38} />
+              <meshStandardMaterial color={bodyHex} roughness={0.36} />
             </mesh>
             {Array.from({ length: enclosure.railsCount }, (_, rIdx) => {
               const curBot = getRailY(rIdx) - 0.024;
               const nextTop =
                 rIdx < enclosure.railsCount - 1
                   ? getRailY(rIdx + 1) + 0.024
-                  : -boxH / 2 + 0.012;
+                  : -boxH / 2 + 0.014;
               const stripH = Math.max(0.018, curBot - nextTop);
               const cy = (curBot + nextTop) / 2;
               return (
                 <mesh key={`pl-strip-${rIdx}`} position={[0, cy, 0]}>
-                  <boxGeometry args={[boxW - 0.022, stripH, 0.004]} />
-                  <meshStandardMaterial color={bodyHex} roughness={0.38} />
+                  <boxGeometry args={[boxW - 0.026, stripH, 0.004]} />
+                  <meshStandardMaterial color={bodyHex} roughness={0.36} />
                 </mesh>
               );
             })}
             {[-1, 1].map((side) => (
               <mesh
                 key={`pl-side-${side}`}
-                position={[side * (railSpanW / 2 + (sidePad - 0.011) / 2), 0, 0]}
+                position={[side * (railSpanW / 2 + (sidePad - 0.013) / 2), 0, 0]}
               >
-                <boxGeometry args={[Math.max(0.01, sidePad - 0.011), boxH - 0.024, 0.004]} />
-                <meshStandardMaterial color={bodyHex} roughness={0.38} />
+                <boxGeometry args={[Math.max(0.01, sidePad - 0.013), boxH - 0.028, 0.004]} />
+                <meshStandardMaterial color={bodyHex} roughness={0.36} />
               </mesh>
             ))}
             {modules.map((mod) => {
@@ -1180,14 +1526,28 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         )}
       </group>
 
+      {/* Studio Floor Grid matching RackScene */}
+      <Grid
+        position={[0, -boxH / 2 - 0.08, 0]}
+        args={[6, 6]}
+        cellSize={0.12}
+        cellThickness={0.5}
+        cellColor={isLight ? '#cbd5e1' : '#222a36'}
+        sectionSize={0.6}
+        sectionThickness={0.9}
+        sectionColor={isLight ? '#94a3b8' : '#313d4f'}
+        fadeDistance={4.5}
+        fadeStrength={1.6}
+      />
+
       <ContactShadows
         frames={1}
         resolution={256}
-        position={[0, -boxH / 2 - 0.04, 0.05]}
-        opacity={0.35}
-        scale={2}
-        blur={2.2}
-        far={1}
+        position={[0, -boxH / 2 - 0.079, 0.04]}
+        opacity={isLight ? 0.25 : 0.42}
+        scale={2.2}
+        blur={2}
+        far={1.2}
       />
 
       <ElecCameraRig
@@ -1197,8 +1557,11 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         trigger={cameraTrigger}
       />
 
-      <GizmoHelper alignment="top-right" margin={[50, 50]}>
-        <GizmoViewport axisColors={['#f43f5e', '#84cc16', '#3b82f6']} labelColor="#ffffff" />
+      <GizmoHelper alignment="top-right" margin={[54, 54]}>
+        <GizmoViewport
+          axisColors={['#f43f5e', '#84cc16', '#3b82f6']}
+          labelColor="#ffffff"
+        />
       </GizmoHelper>
     </Canvas>
   );

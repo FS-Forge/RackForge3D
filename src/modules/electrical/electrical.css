@@ -965,3 +965,20 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+
+.elec-2d-test-btn {
+  padding: 0 4px;
+  height: 13px;
+  border-radius: 2px;
+  border: 1px solid #ca8a04;
+  background: #facc15;
+  color: #0f172a;
+  font-size: 8px;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.elec-2d-test-btn:hover {
+  background: #fde047;
+}

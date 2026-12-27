@@ -66,6 +66,8 @@ export interface ElectricalStoreState {
   removeWire: (wireId: string) => void;
   autoRouteWires: () => void;
   clearWires: () => void;
+  clearPanel: () => void;
+  testRcdTrip: (moduleId: string, isEnergized: boolean) => boolean;
 
   undo: () => void;
   redo: () => void;
@@ -297,6 +299,38 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
       pendingTerminal: null,
       statusToast: 'Все внутренние провода очищены',
     })),
+
+  clearPanel: () =>
+    set((state) => ({
+      ...pushHist(state),
+      modules: [],
+      wires: [],
+      selectedModuleId: null,
+      selectedWireId: null,
+      pendingTerminal: null,
+      statusToast: 'Щиток очищен — корпус и DIN-рейки свободны (отмена — Ctrl+Z)',
+    })),
+
+  testRcdTrip: (moduleId, isEnergized) => {
+    const state = get();
+    const mod = state.modules.find((m) => m.id === moduleId);
+    if (!mod) return false;
+    if (!mod.isOn) {
+      set({ statusToast: `«${mod.label}» уже отключён — взведите тумблер вверх для проверки кнопкой T` });
+      return false;
+    }
+    if (!isEnergized) {
+      set({
+        statusToast: `Кнопка ТЕСТ («T») на «${mod.label}» не сработала: нет напряжения на вводе УЗО`,
+      });
+      return false;
+    }
+    set({
+      modules: state.modules.map((m) => (m.id === moduleId ? { ...m, isOn: false } : m)),
+      statusToast: `ТЕСТ УЗО «${mod.label}» (кнопка T): отщёлкнулся исправно!`,
+    });
+    return true;
+  },
 
   undo: () =>
     set((state) => {
