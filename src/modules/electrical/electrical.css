@@ -633,3 +633,294 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* === v2.0-beta: 3D Electrical Viewport & Test Bench === */
+.tool-btn.elec-sim-active {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: #ef4444;
+  color: #f87171;
+}
+
+[data-theme='light'] .tool-btn.elec-sim-active {
+  color: #b91c1c;
+}
+
+.elec-3d-viewport {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.elec-3d-hud-top {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  z-index: 15;
+  pointer-events: auto;
+}
+
+.elec-3d-hud-hint {
+  position: absolute;
+  bottom: 10px;
+  left: 12px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.elec-3d-live-tag {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid #38bdf8;
+  color: #f8fafc;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45);
+}
+
+.elec-3d-live-tag.warn {
+  border-color: #f59e0b;
+  color: #fbbf24;
+}
+
+.elec-3d-live-tag.fire {
+  background: #dc2626;
+  border-color: #fef08a;
+  color: #ffffff;
+  animation: elec-pulse 0.8s infinite alternate;
+}
+
+@keyframes elec-pulse {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.06);
+  }
+}
+
+.elec-emergency-banner {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.95);
+  border: 1.5px solid #fef08a;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 12px 32px rgba(220, 38, 38, 0.55);
+  max-width: 90%;
+}
+
+.elec-mod-cable-chip.live {
+  background: rgba(14, 165, 233, 0.22);
+  color: #0369a1;
+  font-weight: 700;
+}
+
+.elec-mod-cable-chip.fire {
+  background: #ef4444;
+  color: #ffffff;
+  font-weight: 800;
+}
+
+.elec-testbench-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.elec-tb-head-row {
+  display: flex;
+  gap: 6px;
+}
+
+.elec-tb-volt-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.elec-tb-volt-card.danger {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: #ef4444;
+  color: #f87171;
+}
+
+.elec-tb-circuit-box {
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.elec-tb-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.elec-tb-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.elec-tb-metrics span {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.elec-tb-metrics strong {
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+
+.elec-tb-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.elec-tb-trip-note {
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.16);
+  border-left: 3px solid #f59e0b;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.elec-tb-sublabel {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.elec-appliance-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.elec-appliance-btn {
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.elec-appliance-btn:hover {
+  border-color: var(--accent);
+}
+
+.elec-appliance-btn strong {
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.elec-appliance-btn span {
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.elec-plugged-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.elec-plugged-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  font-size: 10.5px;
+}
+
+.elec-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.elec-log-item {
+  padding: 5px 7px;
+  border-radius: 5px;
+  border-left: 3px solid #38bdf8;
+  background: var(--bg-elevated);
+  font-size: 10.5px;
+  line-height: 1.35;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.elec-log-item.ok {
+  border-left-color: #10b981;
+}
+
+.elec-log-item.warn {
+  border-left-color: #f59e0b;
+}
+
+.elec-log-item.trip {
+  border-left-color: #f97316;
+}
+
+.elec-log-item.fire {
+  border-left-color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+  font-weight: 600;
+}
+
+.elec-log-time {
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
