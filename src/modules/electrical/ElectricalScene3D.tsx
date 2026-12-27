@@ -123,9 +123,10 @@ function computeEnclosureDims(enclosure: EnclosureConfig): EnclosureDims {
   const topRailCenterY = boxH / 2 - topPad - MOD_H / 2;
   const busBarY = -boxH / 2 + 0.044;
   const busBarZ = railZ + 0.022;
-  const busPEX = -boxW * 0.2;
-  const busNX = enclosure.earthing === 'tn-c' ? 0 : boxW * 0.2;
-  const busHalfW = Math.min(0.095, boxW * 0.17);
+  // Keep both PE & N busbars cleanly inside the DIN rail span (well clear of outer steel frame uprights!)
+  const busHalfW = Math.min(0.074, railSpanW * 0.21);
+  const busPEX = -railSpanW * 0.26;
+  const busNX = enclosure.earthing === 'tn-c' ? 0 : railSpanW * 0.26;
   const leftChannelX = -railSpanW / 2 - 0.028;
   const rightChannelX = railSpanW / 2 + 0.028;
   return {
@@ -2396,18 +2397,18 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           <meshStandardMaterial color={interiorHex} roughness={0.52} metalness={0.35} />
         </mesh>
 
-        {/* Left & Right Deep Steel DIN Mounting Frame Uprights + Standoff Brackets (35mm rear cavity!) */}
-        {[-railSpanW / 2 - 0.012, railSpanW / 2 + 0.012].map((ux, i) => (
+        {/* Left & Right Deep Steel DIN Mounting Frame Uprights + Standoff Brackets (outer edges, zero cable collisions!) */}
+        {[-boxW / 2 + 0.02, boxW / 2 - 0.02].map((ux, i) => (
           <group key={`upright-${i}`}>
             {/* Front steel DIN mounting rail vertical bar */}
-            <mesh position={[ux, 0.02, railZ - 0.004]}>
-              <boxGeometry args={[0.012, boxH - 0.06, 0.008]} />
+            <mesh position={[ux, 0, railZ - 0.004]}>
+              <boxGeometry args={[0.01, boxH - 0.056, 0.008]} />
               <meshStandardMaterial color="#94a3b8" roughness={0.32} metalness={0.82} />
             </mesh>
             {/* Top & bottom steel standoff legs holding DIN frame 35mm proud of backplate */}
-            {[boxH / 2 - 0.045, -boxH / 2 + 0.045].map((ly, j) => (
+            {[boxH / 2 - 0.036, -boxH / 2 + 0.036].map((ly, j) => (
               <mesh key={`leg-${j}`} position={[ux, ly, (backWallZ + railZ) / 2]}>
-                <boxGeometry args={[0.012, 0.016, railZ - backWallZ]} />
+                <boxGeometry args={[0.01, 0.014, railZ - backWallZ]} />
                 <meshStandardMaterial color="#64748b" roughness={0.36} metalness={0.8} />
               </mesh>
             ))}
@@ -2545,9 +2546,9 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           </Html>
         )}
 
-        {/* Bottom DIN Carrier Bar for N & PE Terminal Blocks */}
+        {/* Bottom DIN Carrier Bar for N & PE Terminal Blocks (bolted flush to outer uprights) */}
         <mesh position={[0, busBarY, railZ]}>
-          <boxGeometry args={[boxW - 0.055, 0.024, 0.005]} />
+          <boxGeometry args={[boxW - 0.04, 0.024, 0.005]} />
           <meshStandardMaterial color="#94a3b8" roughness={0.3} metalness={0.82} />
         </mesh>
 
@@ -2669,17 +2670,17 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           </group>
         )}
 
-        {/* 35 mm Galvanized Steel DIN Rails */}
+        {/* 35 mm Galvanized Steel DIN Rails (bolted cleanly onto outer frame uprights) */}
         {Array.from({ length: enclosure.railsCount }, (_, rIdx) => {
           const ry = getRailY(rIdx);
           return (
             <group key={`din3d-${rIdx}`} position={[0, ry, railZ]}>
               <mesh receiveShadow>
-                <boxGeometry args={[railSpanW + 0.026, 0.035, 0.004]} />
+                <boxGeometry args={[boxW - 0.04, 0.035, 0.004]} />
                 <meshStandardMaterial color="#cbd5e1" roughness={0.26} metalness={0.85} />
               </mesh>
               <mesh position={[0, 0, 0.004]}>
-                <boxGeometry args={[railSpanW + 0.026, 0.024, 0.006]} />
+                <boxGeometry args={[boxW - 0.04, 0.024, 0.006]} />
                 <meshStandardMaterial color="#94a3b8" roughness={0.3} metalness={0.88} />
               </mesh>
             </group>
