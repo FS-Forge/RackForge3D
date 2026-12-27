@@ -237,11 +237,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (projectManagerOpen || typeof window === 'undefined') return;
     if (window.localStorage.getItem('rackforge-elec-tour-seen-v1') === '1') return;
     const t = window.setTimeout(() => setTourPromptOpen(true), 600);
     return () => window.clearTimeout(t);
-  }, []);
+  }, [projectManagerOpen]);
 
   const markElecTourSeen = () => {
     if (typeof window !== 'undefined') {
@@ -259,6 +259,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [showOutgoingCables, setShowOutgoingCables] = useState(true);
 
   // Shared studio canvas background color with RackForge 3D
+  const projectManagerOpen = useRackStore((s) => s.projectManagerOpen);
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
   const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
   const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
