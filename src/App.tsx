@@ -51,6 +51,8 @@ export const App: React.FC = () => {
   const dcRacks = useRackStore((s) => s.dcRacks);
   const dcLinks = useRackStore((s) => s.dcLinks);
   const customTemplates = useRackStore((s) => s.customTemplates);
+  const elecPanels = useElectricalStore((s) => s.panels);
+  const elecActivePanelId = useElectricalStore((s) => s.activePanelId);
   const elecEnclosure = useElectricalStore((s) => s.enclosure);
   const elecModules = useElectricalStore((s) => s.modules);
   const elecWires = useElectricalStore((s) => s.wires);
@@ -186,6 +188,8 @@ export const App: React.FC = () => {
     dcRacks,
     dcLinks,
     customTemplates,
+    elecPanels,
+    elecActivePanelId,
     elecEnclosure,
     elecModules,
     elecWires,

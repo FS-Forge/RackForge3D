@@ -53,12 +53,25 @@ export interface OutgoingCable {
   id: string;
   name: string;
   exitSide: 'top' | 'bottom';
+  /** Specific staggered gland slot ID (e.g. 'top-r0-1', 'top-r1-2', 'bottom-r0-0') */
+  glandSlotId?: string;
   phases: 1 | 3;
   gaugeMm2: number;
   isWetZone?: boolean;
   /** Optional linked breaker/RCBO moduleId for auto-routing & Test Bench sync */
   linkedModuleId?: string;
   appliances: CableApplianceItem[];
+}
+
+export interface ElectricalPanelEntry {
+  id: string;
+  code: string;
+  enclosure: EnclosureConfig;
+  modules: PlacedDinModule[];
+  wires: DinWire[];
+  outgoingCables: OutgoingCable[];
+  /** Optional upstream panel ID when this panel is fed from another panel in multi-panel setup */
+  feedFromPanelId?: string;
 }
 
 export interface DinWire {
@@ -191,6 +204,9 @@ export interface ElectricalProjectData {
   modules: PlacedDinModule[];
   wires?: DinWire[];
   outgoingCables?: OutgoingCable[];
+  /** Multi-panel project list (when >= 1 panels are stored) */
+  panels?: ElectricalPanelEntry[];
+  activePanelId?: string;
   wizardInput?: WizardInput;
   disclaimerAccepted?: boolean;
 }

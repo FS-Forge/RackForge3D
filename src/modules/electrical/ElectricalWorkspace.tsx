@@ -49,6 +49,7 @@ import { DinModuleThumbnail } from './DinModuleThumbnail';
 import './electrical.css';
 import { ElecCameraPreset, ElectricalScene3D } from './ElectricalScene3D';
 import { ElectricalWizardModal } from './ElectricalWizardModal';
+import { mapOutgoingCablesToGlands } from './glandLayout';
 import { OutgoingCableDialog } from './OutgoingCableDialog';
 import { maxBreakerForCopperCable, runPueAudit } from './pueEngine';
 import {
@@ -239,11 +240,14 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   >(null);
   const [hoverSlot, setHoverSlot] = useState<{ railIndex: number; slotM: number } | null>(null);
 
+  const panels = useElectricalStore((s) => s.panels);
+  const activePanelId = useElectricalStore((s) => s.activePanelId);
   const enclosure = useElectricalStore((s) => s.enclosure);
   const modules = useElectricalStore((s) => s.modules);
   const wires = useElectricalStore((s) => s.wires);
   const outgoingCables = useElectricalStore((s) => s.outgoingCables);
   const editingCableId = useElectricalStore((s) => s.editingCableId);
+  const overflowPromptOpen = useElectricalStore((s) => s.overflowPromptOpen);
   const wizardInput = useElectricalStore((s) => s.wizardInput);
   const selectedModuleId = useElectricalStore((s) => s.selectedModuleId);
   const selectedWireId = useElectricalStore((s) => s.selectedWireId);
@@ -270,9 +274,15 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const clearPanel = useElectricalStore((s) => s.clearPanel);
   const testRcdTrip = useElectricalStore((s) => s.testRcdTrip);
   const openCableDialog = useElectricalStore((s) => s.openCableDialog);
+  const setOverflowPromptOpen = useElectricalStore((s) => s.setOverflowPromptOpen);
   const addOutgoingCable = useElectricalStore((s) => s.addOutgoingCable);
   const updateOutgoingCable = useElectricalStore((s) => s.updateOutgoingCable);
   const removeOutgoingCable = useElectricalStore((s) => s.removeOutgoingCable);
+  const selectPanel = useElectricalStore((s) => s.selectPanel);
+  const addSecondaryPanel = useElectricalStore((s) => s.addSecondaryPanel);
+  const removePanel = useElectricalStore((s) => s.removePanel);
+  const renamePanelCode = useElectricalStore((s) => s.renamePanelCode);
+  const setPanelFeedSource = useElectricalStore((s) => s.setPanelFeedSource);
   const acceptDisclaimer = useElectricalStore((s) => s.acceptDisclaimer);
   const setToast = useElectricalStore((s) => s.setToast);
   const undo = useElectricalStore((s) => s.undo);
@@ -620,6 +630,26 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     [outgoingCables, editingCableId]
   );
 
+  const glandLayout = useMemo(
+    () => mapOutgoingCablesToGlands(enclosure, outgoingCables),
+    [enclosure, outgoingCables]
+  );
+
+  const livePanels = useMemo(
+    () =>
+      panels.map((p) =>
+        p.id === activePanelId
+          ? { ...p, enclosure, modules, wires, outgoingCables }
+          : p
+      ),
+    [panels, activePanelId, enclosure, modules, wires, outgoingCables]
+  );
+
+  const activePanelEntry = useMemo(
+    () => livePanels.find((p) => p.id === activePanelId) ?? livePanels[0],
+    [livePanels, activePanelId]
+  );
+
   const filteredCatalog = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
     return DIN_CATALOG.filter((item) => {
@@ -878,6 +908,46 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         </div>
       </header>
 
+      {/* Multi-Panel Switcher Strip (always accessible when >1 panel or to manage panels) */}
+      {livePanels.length > 1 && (
+        <div className="elec-panels-bar">
+          <div className="elec-panels-tabs">
+            {livePanels.map((p) => {
+              const src = p.feedFromPanelId
+                ? livePanels.find((x) => x.id === p.feedFromPanelId)
+                : null;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`elec-panel-tab ${p.id === activePanelId ? 'active' : ''}`}
+                  onClick={() => selectPanel(p.id)}
+                >
+                  <strong>{p.code}</strong>
+                  <span>{p.enclosure.totalModules}М</span>
+                  {src && <span className="elec-panel-feed-pill">← {src.code}</span>}
+                </button>
+              );
+            })}
+            {livePanels.length < 6 && (
+              <button
+                type="button"
+                className="elec-panel-add-btn"
+                onClick={() => addSecondaryPanel({ feedFromActive: true })}
+                title="Добавить ещё один щит рядом в 3D"
+              >
+                <Plus size={12} />
+                Щит
+              </button>
+            )}
+          </div>
+          <span className="hint-line" style={{ margin: 0 }}>
+            Щитов в проекте: {livePanels.length} · клик по щиту в 3D или вкладке переключает
+            редактирование
+          </span>
+        </div>
+      )}
+
       {/* Mandatory Electrical Safety Disclaimer */}
       {!disclaimerAccepted && (
         <div className="elec-disclaimer-bar">
@@ -1117,6 +1187,69 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             {/* TAB 2: Enclosure Settings, Display Checkboxes, Presets & Clear Panel (matching Rack tab!) */}
             {leftTab === 'enclosure' && (
               <div className="rack-settings">
+                <div className="elec-panels-card">
+                  <div className="field-row">
+                    <label>Щиты проекта ({livePanels.length}/6)</label>
+                    {livePanels.length < 6 && (
+                      <button
+                        type="button"
+                        className="cam-btn"
+                        onClick={() => addSecondaryPanel({ feedFromActive: true })}
+                      >
+                        <Plus size={12} />
+                        Добавить щит
+                      </button>
+                    )}
+                  </div>
+                  <div className="elec-row-2">
+                    <div className="field">
+                      <label>Код щита</label>
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={activePanelEntry?.code ?? 'ЩР-1'}
+                        onChange={(e) =>
+                          activePanelEntry && renamePanelCode(activePanelEntry.id, e.target.value)
+                        }
+                      />
+                    </div>
+                    {livePanels.length > 1 && activePanelEntry && (
+                      <div className="field">
+                        <label>Источник ввода</label>
+                        <select
+                          className="text-input"
+                          value={activePanelEntry.feedFromPanelId ?? ''}
+                          onChange={(e) =>
+                            setPanelFeedSource(
+                              activePanelEntry.id,
+                              e.target.value || undefined
+                            )
+                          }
+                        >
+                          <option value="">Внешний ввод</option>
+                          {livePanels
+                            .filter((p) => p.id !== activePanelEntry.id)
+                            .map((p) => (
+                              <option key={p.id} value={p.id}>
+                                От {p.code}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                  {livePanels.length > 1 && activePanelEntry && (
+                    <button
+                      type="button"
+                      className="cam-btn"
+                      style={{ color: '#ef4444' }}
+                      onClick={() => removePanel(activePanelEntry.id)}
+                    >
+                      Удалить щит {activePanelEntry.code}
+                    </button>
+                  )}
+                </div>
+
                 <div className="field">
                   <label>Название щита</label>
                   <input
@@ -1511,6 +1644,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
           {viewMode === '3d' ? (
             <section className="viewport-stage" onClick={(e) => e.stopPropagation()}>
               <ElectricalScene3D
+                panels={livePanels}
+                activePanelId={activePanelId}
                 enclosure={enclosure}
                 modules={modules}
                 wires={wires}
@@ -1532,6 +1667,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 canvasBgColor={canvasBgColor}
                 cameraPreset={elecCamPreset}
                 cameraTrigger={elecCamTrigger}
+                onSelectPanel={(pid) => selectPanel(pid)}
                 onSelectModule={(id) => {
                   selectModule(id);
                   if (id && rightTab !== 'testbench') setRightTab('inspector');
@@ -1545,6 +1681,9 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 onClickTerminal={(ref) => clickTerminal(ref)}
                 onOpenCableDialog={(cid) => openCableDialog(cid)}
                 onAddOutgoingCable={() => addOutgoingCable()}
+                onAddCableAtSlot={(side, glandSlotId) =>
+                  addOutgoingCable({ exitSide: side, glandSlotId })
+                }
               />
 
               {/* Unified Viewport HUD (matching RackScene ViewportHud!) */}
@@ -2582,12 +2721,95 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
       <OutgoingCableDialog
         cable={editingCable}
+        assignedSlot={editingCable ? glandLayout.cableToSlot.get(editingCable.id) ?? null : null}
         enclosure={enclosure}
         modules={modules}
         onUpdate={updateOutgoingCable}
         onRemove={removeOutgoingCable}
         onClose={() => openCableDialog(null)}
       />
+
+      {/* Cable Gland Overflow Prompt Modal (offers bottom gland / wider 54М enclosure / 2nd panel ЩР-2) */}
+      {overflowPromptOpen &&
+        createPortal(
+          <div className="modal-backdrop" onMouseDown={() => setOverflowPromptOpen(false)}>
+            <div
+              className="modal-card"
+              style={{ maxWidth: 480 }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="modal-header">
+                <div className="modal-title-row">
+                  <AlertTriangle size={18} style={{ color: '#f59e0b' }} />
+                  <h2>Все верхние кабельные вводы заняты</h2>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setOverflowPromptOpen(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.45, color: 'var(--text-secondary)' }}>
+                  На верхней стенке щита <strong>{activePanelEntry?.code ?? 'ЩР-1'}</strong>{' '}
+                  заняты все свободные вводы в 2 шахматных ряда (свободно сверху:{' '}
+                  <strong>{glandLayout.freeTopSlots.length}</strong>, снизу:{' '}
+                  <strong>{glandLayout.freeBottomSlots.length}</strong>). Выберите безопасный
+                  вариант:
+                </p>
+                <div className="elec-overflow-actions">
+                  {glandLayout.freeBottomSlots.length > 0 && (
+                    <button
+                      type="button"
+                      className="secondary-btn full"
+                      onClick={() => addOutgoingCable({ exitSide: 'bottom' })}
+                    >
+                      <Cable size={14} />
+                      Добавить кабель в нижний ввод (свободно {glandLayout.freeBottomSlots.length})
+                    </button>
+                  )}
+                  {enclosure.modulesPerRail < 18 && (
+                    <button
+                      type="button"
+                      className="secondary-btn full"
+                      onClick={() => {
+                        applyEnclosurePreset('box-54m');
+                        addOutgoingCable({ exitSide: 'top' });
+                      }}
+                    >
+                      <Layers size={14} />
+                      Увеличить корпус до 54М (18М в ряд — больше вводов)
+                    </button>
+                  )}
+                  {livePanels.length < 6 && (
+                    <button
+                      type="button"
+                      className="tool-btn primary"
+                      style={{ justifyContent: 'center', padding: '9px 12px' }}
+                      onClick={() => addSecondaryPanel({ feedFromActive: true })}
+                    >
+                      <Plus size={14} />
+                      Добавить второй щит (ЩР-{livePanels.length + 1}) с питанием от{' '}
+                      {activePanelEntry?.code ?? 'ЩР-1'}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="tool-btn"
+                  onClick={() => setOverflowPromptOpen(false)}
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

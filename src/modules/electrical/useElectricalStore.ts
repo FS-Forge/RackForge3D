@@ -4,6 +4,7 @@ import { minInternalWireForBreaker } from './pueEngine';
 import {
   DinTerminalRef,
   DinWire,
+  ElectricalPanelEntry,
   ElectricalProjectData,
   EnclosureConfig,
   OutgoingCable,
@@ -12,6 +13,7 @@ import {
   WireRole,
   WizardInput,
 } from './types';
+import { mapOutgoingCablesToGlands } from './glandLayout';
 import {
   autoGeneratePanelWires,
   buildDefaultOutgoingCables,
@@ -35,11 +37,14 @@ interface ElectricalSnapshot {
 }
 
 export interface ElectricalStoreState {
+  panels: ElectricalPanelEntry[];
+  activePanelId: string;
   enclosure: EnclosureConfig;
   modules: PlacedDinModule[];
   wires: DinWire[];
   outgoingCables: OutgoingCable[];
   editingCableId: string | null;
+  overflowPromptOpen: boolean;
   wizardInput: WizardInput;
   selectedModuleId: string | null;
   selectedWireId: string | null;
@@ -77,9 +82,16 @@ export interface ElectricalStoreState {
   testRcdTrip: (moduleId: string, isEnergized: boolean) => boolean;
 
   openCableDialog: (cableId: string | null) => void;
-  addOutgoingCable: (partial?: Partial<Omit<OutgoingCable, 'id'>>) => string;
+  setOverflowPromptOpen: (open: boolean) => void;
+  addOutgoingCable: (partial?: Partial<Omit<OutgoingCable, 'id'>>) => string | null;
   updateOutgoingCable: (cableId: string, patch: Partial<OutgoingCable>) => void;
   removeOutgoingCable: (cableId: string) => void;
+
+  selectPanel: (panelId: string) => void;
+  addSecondaryPanel: (opts?: { feedFromActive?: boolean; copySupply?: boolean }) => string;
+  removePanel: (panelId: string) => void;
+  renamePanelCode: (panelId: string, code: string) => void;
+  setPanelFeedSource: (panelId: string, feedFromPanelId?: string) => void;
 
   undo: () => void;
   redo: () => void;
@@ -186,13 +198,48 @@ const initialWires = autoGeneratePanelWires(
   initialPanel.modules,
   initialOutgoing
 );
+const INITIAL_PANEL_ID = 'panel-1';
+const initialPanels: ElectricalPanelEntry[] = [
+  {
+    id: INITIAL_PANEL_ID,
+    code: 'ЩР-1',
+    enclosure: initialPanel.enclosure,
+    modules: initialPanel.modules,
+    wires: initialWires,
+    outgoingCables: initialOutgoing,
+  },
+];
+
+function syncActivePanelIntoList(state: {
+  panels: ElectricalPanelEntry[];
+  activePanelId: string;
+  enclosure: EnclosureConfig;
+  modules: PlacedDinModule[];
+  wires: DinWire[];
+  outgoingCables: OutgoingCable[];
+}): ElectricalPanelEntry[] {
+  return state.panels.map((p) =>
+    p.id === state.activePanelId
+      ? {
+          ...p,
+          enclosure: state.enclosure,
+          modules: state.modules,
+          wires: state.wires,
+          outgoingCables: state.outgoingCables,
+        }
+      : p
+  );
+}
 
 export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
+  panels: initialPanels,
+  activePanelId: INITIAL_PANEL_ID,
   enclosure: initialPanel.enclosure,
   modules: initialPanel.modules,
   wires: initialWires,
   outgoingCables: initialOutgoing,
   editingCableId: null,
+  overflowPromptOpen: false,
   wizardInput: DEFAULT_WIZARD_INPUT,
   selectedModuleId: null,
   selectedWireId: null,
@@ -335,15 +382,40 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
     })),
 
   openCableDialog: (editingCableId) => set({ editingCableId }),
+  setOverflowPromptOpen: (overflowPromptOpen) => set({ overflowPromptOpen }),
 
   addOutgoingCable: (partial) => {
     const state = get();
+    const desiredSide = partial?.exitSide ?? 'top';
+    const layout = mapOutgoingCablesToGlands(state.enclosure, state.outgoingCables);
+    const hasFreeOnSide =
+      desiredSide === 'bottom'
+        ? layout.freeBottomSlots.length > 0
+        : layout.freeTopSlots.length > 0;
+
+    // If requested side has no free staggered gland slots left -> prompt user to expand enclosure or add 2nd panel!
+    if (!partial?.glandSlotId && !hasFreeOnSide) {
+      set({
+        overflowPromptOpen: true,
+        statusToast:
+          desiredSide === 'top'
+            ? 'Все верхние кабельные вводы заняты — увеличьте корпус, используйте нижний ввод или добавьте второй щит'
+            : 'Все нижние кабельные вводы заняты — добавьте второй щит или увеличьте корпус',
+      });
+      return null;
+    }
+
     const id = `out-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const idx = state.outgoingCables.length + 1;
+    const assignedSlotId =
+      partial?.glandSlotId ??
+      (desiredSide === 'bottom' ? layout.freeBottomSlots[0]?.id : layout.freeTopSlots[0]?.id);
+
     const newCable: OutgoingCable = {
       id,
       name: partial?.name ?? `Линия #${idx}`,
-      exitSide: partial?.exitSide ?? 'top',
+      exitSide: desiredSide,
+      glandSlotId: assignedSlotId,
       phases: partial?.phases ?? 1,
       gaugeMm2: partial?.gaugeMm2 ?? 2.5,
       isWetZone: partial?.isWetZone ?? false,
@@ -359,10 +431,181 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
       outgoingCables: nextCables,
       wires: nextWires,
       editingCableId: id,
+      overflowPromptOpen: false,
       statusToast: `Добавлен отходящий кабель: ${newCable.name}`,
     });
     return id;
   },
+
+  selectPanel: (panelId) =>
+    set((state) => {
+      if (panelId === state.activePanelId) return state;
+      const synced = syncActivePanelIntoList(state);
+      const target = synced.find((p) => p.id === panelId);
+      if (!target) return state;
+      return {
+        panels: synced,
+        activePanelId: target.id,
+        enclosure: { ...target.enclosure },
+        modules: target.modules.map((m) => ({ ...m })),
+        wires: target.wires.map((w) => ({ ...w, from: { ...w.from }, to: { ...w.to } })),
+        outgoingCables: target.outgoingCables.map((c) => ({
+          ...c,
+          appliances: c.appliances.map((a) => ({ ...a })),
+        })),
+        selectedModuleId: null,
+        selectedWireId: null,
+        editingCableId: null,
+        pendingTerminal: null,
+        historyPast: [],
+        historyFuture: [],
+        statusToast: `Выбран щит ${target.code} (${target.enclosure.name})`,
+      };
+    }),
+
+  addSecondaryPanel: (opts) => {
+    const state = get();
+    if (state.panels.length >= 6) {
+      set({ statusToast: 'Максимум 6 щитов в одном проекте' });
+      return state.activePanelId;
+    }
+    const synced = syncActivePanelIntoList(state);
+    const nextIdx = synced.length + 1;
+    const newId = `panel-${Date.now().toString(36)}-${nextIdx}`;
+    const code = `ЩР-${nextIdx}`;
+    const feedFrom = opts?.feedFromActive === false ? undefined : state.activePanelId;
+
+    const newEnc: EnclosureConfig = {
+      ...state.enclosure,
+      name: `${code} · Дополнительный щит`,
+      railsCount: 2,
+      modulesPerRail: 12,
+      totalModules: 24,
+      incomingBreakerA: Math.min(state.enclosure.incomingBreakerA, 32),
+      hasPeJumperViolation: false,
+      groundedToPipesViolation: false,
+    };
+
+    const starterMods: PlacedDinModule[] = [
+      {
+        id: `${newId}-in`,
+        templateId:
+          newEnc.supplyType === '3p-400' ? 'mcb-3p-c25' : 'mcb-2p-c32',
+        railIndex: 0,
+        slotM: 0,
+        label: `Ввод ${code}`,
+        zone: 'Ввод',
+        phase: newEnc.supplyType === '3p-400' ? '3P' : 'L1',
+        cableMm2: 6,
+        isOn: true,
+        humanNote: feedFrom
+          ? 'Вводной автомат дополнительного щита — питается перемычкой от основного щита.'
+          : 'Вводной автомат независимого щита.',
+      },
+      {
+        id: `${newId}-rcd`,
+        templateId: 'rcd-2p-40-30a',
+        railIndex: 0,
+        slotM: newEnc.supplyType === '3p-400' ? 4 : 3,
+        label: 'УЗО 30мА',
+        zone: 'Группа 1',
+        phase: 'L1',
+        neutralBusId: 'N1',
+        isOn: true,
+      },
+      {
+        id: `${newId}-mcb1`,
+        templateId: 'mcb-1p-c16',
+        railIndex: 0,
+        slotM: newEnc.supplyType === '3p-400' ? 6 : 5,
+        label: 'Розетки доп.',
+        zone: 'Линия 1',
+        phase: 'L1',
+        cableMm2: 2.5,
+        loadW: 2000,
+        rcdGroupId: `${newId}-rcd`,
+        neutralBusId: 'N1',
+        isOn: true,
+      },
+    ];
+    const starterOutgoing = buildDefaultOutgoingCables(starterMods);
+    const starterWires = autoGeneratePanelWires(newEnc, starterMods, starterOutgoing);
+
+    const newEntry: ElectricalPanelEntry = {
+      id: newId,
+      code,
+      enclosure: newEnc,
+      modules: starterMods,
+      wires: starterWires,
+      outgoingCables: starterOutgoing,
+      feedFromPanelId: feedFrom,
+    };
+
+    set({
+      panels: [...synced, newEntry],
+      activePanelId: newId,
+      enclosure: newEnc,
+      modules: starterMods,
+      wires: starterWires,
+      outgoingCables: starterOutgoing,
+      selectedModuleId: null,
+      selectedWireId: null,
+      editingCableId: null,
+      overflowPromptOpen: false,
+      pendingTerminal: null,
+      historyPast: [],
+      historyFuture: [],
+      statusToast: `Добавлен второй щит ${code}${feedFrom ? ' (с питанием от предыдущего)' : ''}`,
+    });
+    return newId;
+  },
+
+  removePanel: (panelId) =>
+    set((state) => {
+      if (state.panels.length <= 1) {
+        return { statusToast: 'В проекте должен оставаться хотя бы один щит' };
+      }
+      const synced = syncActivePanelIntoList(state);
+      const nextPanels = synced
+        .filter((p) => p.id !== panelId)
+        .map((p) => (p.feedFromPanelId === panelId ? { ...p, feedFromPanelId: undefined } : p));
+      const target =
+        state.activePanelId === panelId
+          ? nextPanels[0]
+          : nextPanels.find((p) => p.id === state.activePanelId) ?? nextPanels[0];
+      return {
+        panels: nextPanels,
+        activePanelId: target.id,
+        enclosure: { ...target.enclosure },
+        modules: target.modules.map((m) => ({ ...m })),
+        wires: target.wires.map((w) => ({ ...w, from: { ...w.from }, to: { ...w.to } })),
+        outgoingCables: target.outgoingCables.map((c) => ({
+          ...c,
+          appliances: c.appliances.map((a) => ({ ...a })),
+        })),
+        selectedModuleId: null,
+        selectedWireId: null,
+        editingCableId: null,
+        statusToast: 'Щит удалён из проекта',
+      };
+    }),
+
+  renamePanelCode: (panelId, code) =>
+    set((state) => ({
+      panels: syncActivePanelIntoList(state).map((p) =>
+        p.id === panelId ? { ...p, code: code.trim() || p.code } : p
+      ),
+    })),
+
+  setPanelFeedSource: (panelId, feedFromPanelId) =>
+    set((state) => ({
+      panels: syncActivePanelIntoList(state).map((p) =>
+        p.id === panelId ? { ...p, feedFromPanelId } : p
+      ),
+      statusToast: feedFromPanelId
+        ? 'Настроен межщитовой питающий кабель'
+        : 'Щит переведён на независимый внешний ввод',
+    })),
 
   updateOutgoingCable: (cableId, patch) =>
     set((state) => {
@@ -741,6 +984,44 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
     }),
 
   loadElectricalProject: (data) => {
+    if (Array.isArray(data.panels) && data.panels.length > 0) {
+      const normalized = data.panels.map((p) => ({
+        ...p,
+        enclosure: { ...p.enclosure },
+        modules: Array.isArray(p.modules) ? p.modules.map((m) => ({ ...m })) : [],
+        outgoingCables: Array.isArray(p.outgoingCables)
+          ? p.outgoingCables.map((c) => ({
+              ...c,
+              appliances: Array.isArray(c.appliances) ? c.appliances.map((a) => ({ ...a })) : [],
+            }))
+          : buildDefaultOutgoingCables(p.modules ?? []),
+        wires:
+          Array.isArray(p.wires) && p.wires.length > 0
+            ? p.wires.map((w) => ({ ...w, from: { ...w.from }, to: { ...w.to } }))
+            : autoGeneratePanelWires(p.enclosure, p.modules ?? [], p.outgoingCables ?? []),
+      }));
+      const active =
+        normalized.find((p) => p.id === data.activePanelId) ?? normalized[0];
+      set({
+        panels: normalized,
+        activePanelId: active.id,
+        enclosure: { ...active.enclosure },
+        modules: active.modules,
+        wires: active.wires,
+        outgoingCables: active.outgoingCables,
+        editingCableId: null,
+        overflowPromptOpen: false,
+        wizardInput: data.wizardInput ?? DEFAULT_WIZARD_INPUT,
+        selectedModuleId: null,
+        selectedWireId: null,
+        pendingTerminal: null,
+        historyPast: [],
+        historyFuture: [],
+        statusToast: `Открыт проект (${normalized.length} щит.): ${active.enclosure.name}`,
+      });
+      return;
+    }
+
     const mods = Array.isArray(data.modules) ? data.modules.map((m) => ({ ...m })) : [];
     const outgoing = Array.isArray(data.outgoingCables)
       ? data.outgoingCables.map((c) => ({
@@ -752,12 +1033,23 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
       Array.isArray(data.wires) && data.wires.length > 0
         ? data.wires.map((w) => ({ ...w, from: { ...w.from }, to: { ...w.to } }))
         : autoGeneratePanelWires(data.enclosure, mods, outgoing);
-    set({
+    const singlePanel: ElectricalPanelEntry = {
+      id: INITIAL_PANEL_ID,
+      code: 'ЩР-1',
       enclosure: { ...data.enclosure },
+      modules: mods,
+      wires,
+      outgoingCables: outgoing,
+    };
+    set({
+      panels: [singlePanel],
+      activePanelId: INITIAL_PANEL_ID,
+      enclosure: singlePanel.enclosure,
       modules: mods,
       outgoingCables: outgoing,
       wires,
       editingCableId: null,
+      overflowPromptOpen: false,
       wizardInput: data.wizardInput ?? DEFAULT_WIZARD_INPUT,
       selectedModuleId: null,
       selectedWireId: null,
@@ -770,6 +1062,7 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
 
   exportElectricalProject: () => {
     const state = get();
+    const syncedPanels = syncActivePanelIntoList(state);
     return {
       version: 1,
       savedAt: new Date().toISOString(),
@@ -780,6 +1073,8 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
         ...c,
         appliances: c.appliances.map((a) => ({ ...a })),
       })),
+      panels: syncedPanels,
+      activePanelId: state.activePanelId,
       wizardInput: state.wizardInput,
       disclaimerAccepted: state.disclaimerAccepted,
     };

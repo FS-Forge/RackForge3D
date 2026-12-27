@@ -1321,3 +1321,118 @@
 .elec-2d-cable-chip.active {
   border-color: var(--accent);
 }
+
+/* === Multi-Panel Switcher Strip, 3D Badges & Gland Knockout Hints === */
+.elec-panels-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.elec-panels-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.elec-panel-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.elec-panel-tab.active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.16);
+  color: var(--text-primary);
+}
+
+.elec-panel-feed-pill {
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: #f59e0b;
+}
+
+.elec-panel-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.elec-panel-add-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.elec-panels-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.elec-3d-panel-badge {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1.5px solid rgba(148, 163, 184, 0.55);
+  color: #f8fafc;
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+}
+
+.elec-3d-panel-badge.active {
+  border-color: #38bdf8;
+  background: rgba(14, 116, 144, 0.92);
+  cursor: default;
+}
+
+.elec-3d-panel-badge span {
+  font-size: 8.5px;
+  color: #cbd5e1;
+}
+
+.elec-3d-gland-hint {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(2, 132, 199, 0.95);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.elec-overflow-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}

@@ -204,6 +204,29 @@ export function computeProjectMeta(data: RackProjectFile): {
   meta: StoredProjectRecord['meta'];
 } {
   if (data.electrical) {
+    const panels = data.electrical.panels;
+    if (Array.isArray(panels) && panels.length > 0) {
+      const units = panels.reduce((s, p) => s + p.enclosure.totalModules, 0);
+      const deviceCount = panels.reduce((s, p) => s + (p.modules?.length ?? 0), 0);
+      const cableCount = panels.reduce(
+        (s, p) => s + (p.outgoingCables?.length ?? p.modules.filter((m) => Boolean(m.cableMm2)).length),
+        0
+      );
+      const totalLoadW = panels.reduce(
+        (s, p) => s + p.modules.reduce((ms, m) => ms + Math.max(0, m.loadW ?? 0), 0),
+        0
+      );
+      return {
+        kind: 'electrical',
+        meta: {
+          units,
+          rackCount: panels.length,
+          deviceCount,
+          cableCount,
+          powerW: Math.round(totalLoadW * 0.65),
+        },
+      };
+    }
     const enc = data.electrical.enclosure;
     const mods = data.electrical.modules ?? [];
     const totalLoadW = mods.reduce((sum, m) => sum + Math.max(0, m.loadW ?? 0), 0);
@@ -211,9 +234,9 @@ export function computeProjectMeta(data: RackProjectFile): {
       kind: 'electrical',
       meta: {
         units: enc.totalModules,
-        rackCount: enc.railsCount,
+        rackCount: 1,
         deviceCount: mods.length,
-        cableCount: mods.filter((m) => Boolean(m.cableMm2)).length,
+        cableCount: data.electrical.outgoingCables?.length ?? mods.filter((m) => Boolean(m.cableMm2)).length,
         powerW: Math.round(totalLoadW * 0.65),
       },
     };

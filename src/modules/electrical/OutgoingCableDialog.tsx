@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { resolveDinTemplate } from './catalog';
+import { GlandSlotSpec } from './glandLayout';
 import { maxBreakerForCopperCable, minCableForBreaker } from './pueEngine';
 import { CableApplianceItem, EnclosureConfig, OutgoingCable, PlacedDinModule } from './types';
 
@@ -60,6 +61,7 @@ const LOAD_GROUPS: { id: ApplianceCatalogItem['group']; label: string }[] = [
 
 interface OutgoingCableDialogProps {
   cable: OutgoingCable | null;
+  assignedSlot?: GlandSlotSpec | null;
   enclosure: EnclosureConfig;
   modules: PlacedDinModule[];
   onUpdate: (cableId: string, patch: Partial<OutgoingCable>) => void;
@@ -73,6 +75,7 @@ interface OutgoingCableDialogProps {
  */
 export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
   cable,
+  assignedSlot,
   enclosure,
   modules,
   onUpdate,
@@ -280,19 +283,24 @@ export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
           </div>
 
           <div className="field">
-            <label>Вывод из корпуса</label>
+            <label>
+              Вывод из корпуса
+              {assignedSlot
+                ? ` (${assignedSlot.row === 0 ? 'задний' : 'передний'} ряд #${assignedSlot.indexInRow + 1})`
+                : ''}
+            </label>
             <div className="segmented full">
               <button
                 type="button"
                 className={`seg-btn ${cable.exitSide === 'top' ? 'active' : ''}`}
-                onClick={() => onUpdate(cable.id, { exitSide: 'top' })}
+                onClick={() => onUpdate(cable.id, { exitSide: 'top', glandSlotId: undefined })}
               >
                 Сверху
               </button>
               <button
                 type="button"
                 className={`seg-btn ${cable.exitSide === 'bottom' ? 'active' : ''}`}
-                onClick={() => onUpdate(cable.id, { exitSide: 'bottom' })}
+                onClick={() => onUpdate(cable.id, { exitSide: 'bottom', glandSlotId: undefined })}
               >
                 Снизу
               </button>
