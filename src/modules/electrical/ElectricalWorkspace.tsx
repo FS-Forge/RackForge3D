@@ -551,6 +551,38 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     [wires, selectedWireId]
   );
 
+  // Direct upstream (feeding) & downstream (fed) neighbors for selected module (highlighted in 2D + clickable in Inspector!)
+  const selectedNeighbors = useMemo(() => {
+    const upstreamIds = new Set<string>();
+    const downstreamIds = new Set<string>();
+    const wireIds = new Set<string>();
+    if (!selectedModuleId) {
+      return { upstreamIds, downstreamIds, wireIds };
+    }
+    for (const w of wires) {
+      const fromSel = w.from.moduleId === selectedModuleId;
+      const toSel = w.to.moduleId === selectedModuleId;
+      if (!fromSel && !toSel) continue;
+      wireIds.add(w.id);
+      const myRef = fromSel ? w.from : w.to;
+      const peerRef = fromSel ? w.to : w.from;
+      if (peerRef.moduleId === BUS_N_ID || peerRef.moduleId === BUS_PE_ID) continue;
+      if (w.kind === 'comb') {
+        if (toSel) upstreamIds.add(peerRef.moduleId);
+        else downstreamIds.add(peerRef.moduleId);
+      } else if (myRef.terminalId.startsWith('top')) {
+        upstreamIds.add(peerRef.moduleId);
+      } else if (myRef.terminalId.startsWith('bot')) {
+        downstreamIds.add(peerRef.moduleId);
+      } else if (toSel) {
+        upstreamIds.add(peerRef.moduleId);
+      } else {
+        downstreamIds.add(peerRef.moduleId);
+      }
+    }
+    return { upstreamIds, downstreamIds, wireIds };
+  }, [selectedModuleId, wires]);
+
   const formatTerminalOwner = (moduleId: string, terminalId: string) => {
     if (moduleId === BUS_N_ID) return `Шина N (#${Number(terminalId.split('-')[1] ?? 0) + 1})`;
     if (moduleId === BUS_PE_ID) return `Шина PE (#${Number(terminalId.split('-')[1] ?? 0) + 1})`;
@@ -1682,11 +1714,13 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                           const cableT = sim.cableTempC[mod.id] ?? 24;
                           const isCableHot = cableT >= 70;
                           const thermPct = sim.thermalTripPct[mod.id] ?? 0;
+                          const isUpstream = selectedNeighbors.upstreamIds.has(mod.id);
+                          const isDownstream = selectedNeighbors.downstreamIds.has(mod.id);
 
                           return (
                             <div
                               key={mod.id}
-                              className={`elec-din-module ${isSel ? 'selected' : ''} ${sev === 'error' || isCableHot ? 'has-error' : ''} ${!isEnergized ? 'de-energized' : ''}`}
+                              className={`elec-din-module ${isSel ? 'selected' : ''} ${isUpstream ? 'trace-upstream' : isDownstream ? 'trace-downstream' : ''} ${sev === 'error' || isCableHot ? 'has-error' : ''} ${!isEnergized ? 'de-energized' : ''}`}
                               style={{
                                 left: `${leftPx}px`,
                                 width: `${wPx}px`,
@@ -2216,6 +2250,57 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                     <Zap size={14} style={{ color: '#f59e0b' }} />
                     Нажать кнопку ТЕСТ («T»)
                   </button>
+                )}
+
+                {(selectedNeighbors.upstreamIds.size > 0 ||
+                  selectedNeighbors.downstreamIds.size > 0) && (
+                  <div className="elec-trace-card">
+                    <div className="elec-trace-title">
+                      Прямые связи цепи ({selectedNeighbors.wireIds.size} пров.)
+                    </div>
+                    {selectedNeighbors.upstreamIds.size > 0 && (
+                      <div className="elec-trace-row">
+                        <span className="elec-trace-lbl upstream">↓ Питание от:</span>
+                        <div className="elec-trace-chips">
+                          {Array.from(selectedNeighbors.upstreamIds).map((uid) => {
+                            const m = modules.find((x) => x.id === uid);
+                            if (!m) return null;
+                            return (
+                              <button
+                                key={uid}
+                                type="button"
+                                className="elec-trace-chip upstream"
+                                onClick={() => selectModule(uid)}
+                              >
+                                {m.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {selectedNeighbors.downstreamIds.size > 0 && (
+                      <div className="elec-trace-row">
+                        <span className="elec-trace-lbl downstream">↑ Питает далее:</span>
+                        <div className="elec-trace-chips">
+                          {Array.from(selectedNeighbors.downstreamIds).map((did) => {
+                            const m = modules.find((x) => x.id === did);
+                            if (!m) return null;
+                            return (
+                              <button
+                                key={did}
+                                type="button"
+                                className="elec-trace-chip downstream"
+                                onClick={() => selectModule(did)}
+                              >
+                                {m.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 <div className="elec-human-hint-box">

@@ -223,56 +223,92 @@ const CombBusbar3D: React.FC<{
   yTop: number;
   zClamp: number;
   isSelected: boolean;
+  isTraceHighlighted: boolean;
+  isDimmed: boolean;
   onSelect: () => void;
-}> = React.memo(({ xStart, xEnd, pinXs, yTop, zClamp, isSelected, onSelect }) => {
-  const [hovered, setHovered] = useState(false);
-  const barLen = Math.max(MOD_W, xEnd - xStart + MOD_W * 0.72);
-  const cx = (xStart + xEnd) / 2;
-  const barY = yTop + 0.0105;
+}> = React.memo(
+  ({
+    xStart,
+    xEnd,
+    pinXs,
+    yTop,
+    zClamp,
+    isSelected,
+    isTraceHighlighted,
+    isDimmed,
+    onSelect,
+  }) => {
+    const [hovered, setHovered] = useState(false);
+    const barLen = Math.max(MOD_W, xEnd - xStart + MOD_W * 0.72);
+    const cx = (xStart + xEnd) / 2;
+    const barY = yTop + 0.0105;
 
-  return (
-    <group
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        setHovered(true);
-        document.body.style.cursor = 'pointer';
-      }}
-      onPointerOut={(e) => {
-        e.stopPropagation();
-        setHovered(false);
-        document.body.style.cursor = 'auto';
-      }}
-      onClick={(e) => {
-        e.stopPropagation();
-        onSelect();
-      }}
-    >
-      {/* Off-white/light-gray insulated PVC comb spine (like photo #1) */}
-      <mesh position={[cx, barY, zClamp]} castShadow>
-        <boxGeometry args={[barLen, 0.0095, 0.0075]} />
-        <meshStandardMaterial
-          color={isSelected ? '#38bdf8' : hovered ? '#f8fafc' : '#e5e9f0'}
-          roughness={0.34}
-          metalness={0.05}
-        />
-      </mesh>
-      {/* Left & Right insulating end caps */}
-      {[-barLen / 2 - 0.0014, barLen / 2 + 0.0014].map((ex, i) => (
-        <mesh key={i} position={[cx + ex, barY, zClamp]}>
-          <boxGeometry args={[0.0028, 0.0102, 0.0082]} />
-          <meshStandardMaterial color="#94a3b8" roughness={0.4} />
+    return (
+      <group
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          setHovered(true);
+          document.body.style.cursor = 'pointer';
+        }}
+        onPointerOut={(e) => {
+          e.stopPropagation();
+          setHovered(false);
+          document.body.style.cursor = 'auto';
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+      >
+        <mesh position={[cx, barY, zClamp]} castShadow>
+          <boxGeometry args={[barLen, 0.0095, 0.0075]} />
+          <meshStandardMaterial
+            color={
+              isSelected
+                ? '#38bdf8'
+                : isTraceHighlighted
+                  ? '#fbbf24'
+                  : hovered
+                    ? '#f8fafc'
+                    : '#e5e9f0'
+            }
+            emissive={isTraceHighlighted ? '#f59e0b' : isSelected ? '#0ea5e9' : '#000000'}
+            emissiveIntensity={isTraceHighlighted ? 0.65 : isSelected ? 0.5 : 0}
+            roughness={0.34}
+            metalness={0.05}
+            transparent={isDimmed}
+            opacity={isDimmed ? 0.28 : 1}
+          />
         </mesh>
-      ))}
-      {/* Solid flat copper PIN prongs descending into each breaker clamp slot */}
-      {pinXs.map((px, i) => (
-        <mesh key={`pin-${i}`} position={[px, yTop + 0.002, zClamp]} castShadow>
-          <boxGeometry args={[0.0038, 0.013, 0.0018]} />
-          <meshStandardMaterial color="#d97706" roughness={0.24} metalness={0.9} />
-        </mesh>
-      ))}
-    </group>
-  );
-});
+        {[-barLen / 2 - 0.0014, barLen / 2 + 0.0014].map((ex, i) => (
+          <mesh key={i} position={[cx + ex, barY, zClamp]}>
+            <boxGeometry args={[0.0028, 0.0102, 0.0082]} />
+            <meshStandardMaterial
+              color="#94a3b8"
+              roughness={0.4}
+              transparent={isDimmed}
+              opacity={isDimmed ? 0.28 : 1}
+            />
+          </mesh>
+        ))}
+        {pinXs.map((px, i) => (
+          <mesh key={`pin-${i}`} position={[px, yTop + 0.002, zClamp]} castShadow>
+            <boxGeometry args={[0.0038, 0.013, 0.0018]} />
+            <meshStandardMaterial
+              color="#d97706"
+              emissive={isTraceHighlighted ? '#f59e0b' : '#000000'}
+              emissiveIntensity={isTraceHighlighted ? 0.7 : 0}
+              roughness={0.24}
+              metalness={0.9}
+              transparent={isDimmed}
+              opacity={isDimmed ? 0.3 : 1}
+            />
+          </mesh>
+        ))}
+      </group>
+    );
+  }
+);
 
 /** Realistic 3D DIN Module with enlarged toggle hitbox, working RCD/RCBO TEST ("T") button, and 2x-click selection */
 const DinModule3D: React.FC<{
@@ -282,6 +318,7 @@ const DinModule3D: React.FC<{
   y: number;
   zBase: number;
   isSelected: boolean;
+  traceRelation: 'upstream' | 'downstream' | null;
   isEnergized: boolean;
   hasError: boolean;
   wiringMode: boolean;
@@ -304,6 +341,7 @@ const DinModule3D: React.FC<{
     y,
     zBase,
     isSelected,
+    traceRelation,
     isEnergized,
     hasError,
     wiringMode,
@@ -658,17 +696,39 @@ const DinModule3D: React.FC<{
           </mesh>
         )}
 
-        {/* Clean Selection or Error Frame ONLY (zero hover wireframe flicker!) */}
-        {(isSelected || hasError) && (
+        {/* Clean Selection, Circuit Trace (Upstream/Downstream), or Error Frame */}
+        {(isSelected || traceRelation || hasError) && (
           <mesh position={[0, 0, MOD_D / 2]}>
             <boxGeometry args={[w + 0.0024, MOD_H + 0.0024, MOD_D + 0.003]} />
             <meshBasicMaterial
-              color={hasError ? '#ef4444' : '#3b82f6'}
+              color={
+                hasError
+                  ? '#ef4444'
+                  : isSelected
+                    ? '#3b82f6'
+                    : traceRelation === 'upstream'
+                      ? '#f59e0b'
+                      : '#10b981'
+              }
               wireframe
               transparent
-              opacity={0.88}
+              opacity={0.92}
             />
           </mesh>
+        )}
+
+        {/* Compact 3D Circuit Trace Role Tag on Direct Upstream / Downstream Neighbor */}
+        {traceRelation && !simActive && (
+          <Html
+            position={[0, MOD_H / 2 + 0.015, frontZ + 0.012]}
+            center
+            zIndexRange={[18, 1]}
+            style={{ pointerEvents: 'none' }}
+          >
+            <div className={`elec-3d-trace-tag ${traceRelation}`}>
+              {traceRelation === 'upstream' ? '↓ Питает' : '↑ Питается'}
+            </div>
+          </Html>
         )}
 
         {/* Subtle dimming overlay when circuit is de-energized */}
@@ -706,17 +766,20 @@ const OrthogonalWire3D: React.FC<{
   wire: DinWire;
   points: THREE.Vector3[];
   isSelected: boolean;
+  isTraceHighlighted: boolean;
+  isDimmed: boolean;
   onSelect: () => void;
-}> = React.memo(({ wire, points, isSelected, onSelect }) => {
+}> = React.memo(({ wire, points, isSelected, isTraceHighlighted, isDimmed, onSelect }) => {
   const [hovered, setHovered] = useState(false);
 
   const { geom, startPt, endPt } = useMemo(() => {
     const curvePath = buildRoundedOrthogonalPath(points, 0.0055);
-    const radius = Math.min(0.0024, 0.0014 + (wire.gaugeMm2 || 6) * 0.00012);
+    const baseRadius = Math.min(0.0024, 0.0014 + (wire.gaugeMm2 || 6) * 0.00012);
+    const radius = isTraceHighlighted || isSelected ? baseRadius * 1.28 : baseRadius;
     const segs = Math.max(20, points.length * 10);
     const g = new THREE.TubeGeometry(curvePath, segs, radius, 7, false);
     return { geom: g, startPt: points[0], endPt: points[points.length - 1] };
-  }, [points, wire.gaugeMm2]);
+  }, [points, wire.gaugeMm2, isTraceHighlighted, isSelected]);
 
   useEffect(() => {
     return () => geom.dispose();
@@ -745,14 +808,28 @@ const OrthogonalWire3D: React.FC<{
           color={wire.color}
           roughness={0.34}
           metalness={0.08}
-          emissive={isSelected || hovered ? wire.color : '#000000'}
-          emissiveIntensity={isSelected ? 0.85 : hovered ? 0.4 : 0}
+          emissive={
+            isSelected || isTraceHighlighted || hovered
+              ? isTraceHighlighted
+                ? '#fbbf24'
+                : wire.color
+              : '#000000'
+          }
+          emissiveIntensity={isSelected ? 0.95 : isTraceHighlighted ? 0.85 : hovered ? 0.4 : 0}
+          transparent={isDimmed}
+          opacity={isDimmed ? 0.22 : 1}
         />
       </mesh>
       {[startPt, endPt].map((pt, idx) => (
         <mesh key={idx} position={[pt.x, pt.y, pt.z]}>
           <cylinderGeometry args={[0.0023, 0.0023, 0.0055, 8]} />
-          <meshStandardMaterial color="#cbd5e1" roughness={0.22} metalness={0.88} />
+          <meshStandardMaterial
+            color="#cbd5e1"
+            roughness={0.22}
+            metalness={0.88}
+            transparent={isDimmed}
+            opacity={isDimmed ? 0.25 : 1}
+          />
         </mesh>
       ))}
     </group>
@@ -1190,6 +1267,49 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     busPEX,
   ]);
 
+  // Direct circuit trace for selected module: connected wires + direct upstream (feeding) & downstream (fed) breakers
+  const circuitTrace = useMemo(() => {
+    const wireIds = new Set<string>();
+    const upstreamIds = new Set<string>();
+    const downstreamIds = new Set<string>();
+
+    if (!selectedModuleId) {
+      return { active: false, wireIds, upstreamIds, downstreamIds };
+    }
+
+    for (const w of wires) {
+      const fromIsSel = w.from.moduleId === selectedModuleId;
+      const toIsSel = w.to.moduleId === selectedModuleId;
+      if (!fromIsSel && !toIsSel) continue;
+
+      wireIds.add(w.id);
+      const myRef = fromIsSel ? w.from : w.to;
+      const peerRef = fromIsSel ? w.to : w.from;
+
+      if (peerRef.moduleId === BUS_N_ID || peerRef.moduleId === BUS_PE_ID) continue;
+
+      if (w.kind === 'comb') {
+        if (toIsSel) upstreamIds.add(peerRef.moduleId);
+        else downstreamIds.add(peerRef.moduleId);
+      } else if (myRef.terminalId.startsWith('top')) {
+        upstreamIds.add(peerRef.moduleId);
+      } else if (myRef.terminalId.startsWith('bot')) {
+        downstreamIds.add(peerRef.moduleId);
+      } else if (toIsSel) {
+        upstreamIds.add(peerRef.moduleId);
+      } else {
+        downstreamIds.add(peerRef.moduleId);
+      }
+    }
+
+    return {
+      active: wireIds.size > 0,
+      wireIds,
+      upstreamIds,
+      downstreamIds,
+    };
+  }, [selectedModuleId, wires]);
+
   const bodyHex = isNku ? '#cbd5e1' : '#f1f5f9';
   const interiorHex = isNku ? '#64748b' : '#cbd5e1';
 
@@ -1449,32 +1569,42 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
 
         {/* Solid 3D PIN Comb Busbars (Шины-гребёнки, like photo #1!) */}
         <group name="din-comb-busbars">
-          {combBars.map((cb, idx) => (
-            <CombBusbar3D
-              key={`combbar-${idx}`}
-              wireIds={cb.wireIds}
-              xStart={cb.xStart}
-              xEnd={cb.xEnd}
-              pinXs={cb.pinXs}
-              yTop={cb.yTop}
-              zClamp={wireEntryZ}
-              isSelected={Boolean(selectedWireId && cb.wireIds.includes(selectedWireId))}
-              onSelect={() => onSelectWire(cb.wireIds[0])}
-            />
-          ))}
+          {combBars.map((cb, idx) => {
+            const highlighted = cb.wireIds.some((id) => circuitTrace.wireIds.has(id));
+            return (
+              <CombBusbar3D
+                key={`combbar-${idx}`}
+                wireIds={cb.wireIds}
+                xStart={cb.xStart}
+                xEnd={cb.xEnd}
+                pinXs={cb.pinXs}
+                yTop={cb.yTop}
+                zClamp={wireEntryZ}
+                isSelected={Boolean(selectedWireId && cb.wireIds.includes(selectedWireId))}
+                isTraceHighlighted={highlighted}
+                isDimmed={circuitTrace.active && !highlighted}
+                onSelect={() => onSelectWire(cb.wireIds[0])}
+              />
+            );
+          })}
         </group>
 
         {/* Orthogonal 90° PuGV Wiring Harnesses + Black Cable Ties (like photo #2!) */}
         <group name="din-internal-wires">
-          {routedPuGVWires.map(({ wire, points }) => (
-            <OrthogonalWire3D
-              key={wire.id}
-              wire={wire}
-              points={points}
-              isSelected={selectedWireId === wire.id}
-              onSelect={() => onSelectWire(wire.id)}
-            />
-          ))}
+          {routedPuGVWires.map(({ wire, points }) => {
+            const highlighted = circuitTrace.wireIds.has(wire.id);
+            return (
+              <OrthogonalWire3D
+                key={wire.id}
+                wire={wire}
+                points={points}
+                isSelected={selectedWireId === wire.id}
+                isTraceHighlighted={highlighted}
+                isDimmed={circuitTrace.active && !highlighted}
+                onSelect={() => onSelectWire(wire.id)}
+              />
+            );
+          })}
 
           {/* Black nylon cable ties (стяжки) holding vertical side wire harnesses */}
           {cableTies.map((t, i) => (
@@ -1500,6 +1630,13 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               y={y}
               zBase={modZBase}
               isSelected={selectedModuleId === mod.id}
+              traceRelation={
+                circuitTrace.upstreamIds.has(mod.id)
+                  ? 'upstream'
+                  : circuitTrace.downstreamIds.has(mod.id)
+                    ? 'downstream'
+                    : null
+              }
               isEnergized={energizedMap.get(mod.id) ?? true}
               hasError={moduleIssueMap.get(mod.id) === 'error'}
               wiringMode={wiringMode}

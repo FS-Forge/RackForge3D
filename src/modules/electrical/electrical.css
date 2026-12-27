@@ -982,3 +982,95 @@
 .elec-2d-test-btn:hover {
   background: #fde047;
 }
+
+/* Circuit trace highlight (Upstream = amber, Downstream = emerald) */
+.elec-din-module.trace-upstream {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.72), 0 6px 14px rgba(245, 158, 11, 0.25);
+  z-index: 5;
+}
+
+.elec-din-module.trace-downstream {
+  border-color: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.72), 0 6px 14px rgba(16, 185, 129, 0.25);
+  z-index: 5;
+}
+
+.elec-3d-trace-tag {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.elec-3d-trace-tag.upstream {
+  background: #f59e0b;
+  color: #0f172a;
+}
+
+.elec-3d-trace-tag.downstream {
+  background: #10b981;
+  color: #052e16;
+}
+
+.elec-trace-card {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.elec-trace-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.elec-trace-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.elec-trace-lbl {
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.elec-trace-lbl.upstream {
+  color: #f59e0b;
+}
+
+.elec-trace-lbl.downstream {
+  color: #10b981;
+}
+
+.elec-trace-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.elec-trace-chip {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.elec-trace-chip.upstream {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.elec-trace-chip.downstream {
+  border-color: rgba(16, 185, 129, 0.55);
+}
