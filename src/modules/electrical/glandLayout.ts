@@ -38,8 +38,9 @@ export function computeEnclosureGlandSlots(enclosure: EnclosureConfig): GlandSlo
   const pitch = usableSpan / Math.max(1, rearCount - 1);
   const frontCount = Math.max(3, rearCount - 1);
 
-  const zRear = 0.012; // closer to backplate
-  const zFront = 0.036; // closer to door (staggered 24 mm forward!)
+  // Both staggered cable entry rows sit cleanly in the 35mm rear wiring cavity BEHIND the DIN rails (railZ = 0.048)
+  const zRear = -0.028; // ~7mm off backplate (Z ≈ 0.020)
+  const zFront = -0.012; // ~12mm behind DIN rail (Z ≈ 0.036, staggered 16mm forward of rear row)
 
   const slots: GlandSlotSpec[] = [];
 

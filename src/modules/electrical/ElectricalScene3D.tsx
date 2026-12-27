@@ -114,9 +114,10 @@ function computeEnclosureDims(enclosure: EnclosureConfig): EnclosureDims {
   const boxW = railSpanW + sidePad * 2;
   const railsTotalSpan = (enclosure.railsCount - 1) * RAIL_PITCH_Y + MOD_H;
   const boxH = Math.max(0.32, railsTotalSpan + topPad + bottomBusSpace);
-  const boxD = 0.124;
+  // Deep 152mm enclosure with a dedicated 35mm rear wiring cavity BEHIND the DIN frame!
+  const boxD = 0.152;
   const backWallZ = 0.01;
-  const railZ = backWallZ + 0.018;
+  const railZ = backWallZ + 0.038; // 0.048m -> 35mm clear wiring space between backplate (0.013) and DIN rail (0.048)
   const modZBase = railZ + 0.007;
   const wireEntryZ = modZBase + 0.036;
   const topRailCenterY = boxH / 2 - topPad - MOD_H / 2;
@@ -985,25 +986,27 @@ const DinModule3D: React.FC<{
   }
 );
 
-/** Crisp Orthogonal 90° PuGV Wire Mesh with NSHVI Crimp Ferrules */
+/** Crisp Orthogonal 90° (ВВГнг) or Smooth Waterfall (ПуГВ) Wire Mesh with NSHVI Crimp Ferrules */
 const OrthogonalWire3D: React.FC<{
   wire: DinWire;
   points: THREE.Vector3[];
+  cornerRadius: number;
   isSelected: boolean;
   isTraceHighlighted: boolean;
   isDimmed: boolean;
   onSelect: () => void;
-}> = React.memo(({ wire, points, isSelected, isTraceHighlighted, isDimmed, onSelect }) => {
-  const [hovered, setHovered] = useState(false);
+}> = React.memo(
+  ({ wire, points, cornerRadius, isSelected, isTraceHighlighted, isDimmed, onSelect }) => {
+    const [hovered, setHovered] = useState(false);
 
-  const { geom, startPt, endPt } = useMemo(() => {
-    const curvePath = buildRoundedOrthogonalPath(points, 0.0055);
-    const baseRadius = Math.min(0.0024, 0.0014 + (wire.gaugeMm2 || 6) * 0.00012);
-    const radius = isTraceHighlighted || isSelected ? baseRadius * 1.28 : baseRadius;
-    const segs = Math.max(20, points.length * 10);
-    const g = new THREE.TubeGeometry(curvePath, segs, radius, 7, false);
-    return { geom: g, startPt: points[0], endPt: points[points.length - 1] };
-  }, [points, wire.gaugeMm2, isTraceHighlighted, isSelected]);
+    const { geom, startPt, endPt } = useMemo(() => {
+      const curvePath = buildRoundedOrthogonalPath(points, cornerRadius);
+      const baseRadius = Math.min(0.0024, 0.0014 + (wire.gaugeMm2 || 6) * 0.00012);
+      const radius = isTraceHighlighted || isSelected ? baseRadius * 1.28 : baseRadius;
+      const segs = Math.max(28, points.length * 14);
+      const g = new THREE.TubeGeometry(curvePath, segs, radius, 8, false);
+      return { geom: g, startPt: points[0], endPt: points[points.length - 1] };
+    }, [points, cornerRadius, wire.gaugeMm2, isTraceHighlighted, isSelected]);
 
   useEffect(() => {
     return () => geom.dispose();
@@ -1791,8 +1794,6 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     busPEX,
     busNX,
     busHalfW,
-    leftChannelX,
-    rightChannelX,
   } = dims;
 
   const getRailY = (railIndex: number) => topRailCenterY - railIndex * RAIL_PITCH_Y;
@@ -1847,12 +1848,12 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       const fromPos = new THREE.Vector3(
         src.offsetX + (srcFeedOut?.x ?? src.dims.boxW / 2 - 0.05),
         src.dims.boxH / 2 + 0.025,
-        src.dims.railZ + (srcFeedOut?.zOffset ?? 0.012)
+        src.dims.railZ + (srcFeedOut?.zOffset ?? -0.028)
       );
       const toPos = new THREE.Vector3(
         item.offsetX + (dstFeedIn?.x ?? -item.dims.boxW / 2 + 0.044),
         item.dims.boxH / 2 + 0.025,
-        item.dims.railZ + (dstFeedIn?.zOffset ?? 0.012)
+        item.dims.railZ + (dstFeedIn?.zOffset ?? -0.028)
       );
       feeders.push({
         id: `feed-${src.panel.id}-${item.panel.id}`,
@@ -1897,7 +1898,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         inFeedCores.findIndex((c) => c.id === ref.terminalId)
       );
       const slotX = inFeedSlot?.x ?? -boxW / 2 + 0.046;
-      const slotZ = railZ + (inFeedSlot?.zOffset ?? 0.012);
+      const slotZ = railZ + (inFeedSlot?.zOffset ?? -0.028);
       const x = slotX + (cIdx - (inFeedCores.length - 1) / 2) * FLAT_CORE_PITCH;
       return {
         pos: new THREE.Vector3(x, boxH / 2 - 0.0175, slotZ),
@@ -2024,14 +2025,13 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       };
     });
 
-    // 2. Route every regular PuGV wire strictly orthogonally via open-bay direct paths or nearest side trunk!
-    const wirePaths: { wire: DinWire; points: THREE.Vector3[] }[] = [];
+    // 2. Route every wire cleanly inside the 35mm rear cavity BEHIND the DIN rails:
+    //    - Solid-core ВВГнг (incoming/outgoing cables): strictly straight vertical/horizontal runs along the backplate (crisp r = 4.2mm)
+    //    - Soft internal PuGV jumpers (between DIN modules & busbars): smooth "waterfall" arcs (r = 11.5mm) diving behind the DIN rails!
+    const wirePaths: { wire: DinWire; points: THREE.Vector3[]; cornerRadius: number }[] = [];
     const bayLaneCounter = new Map<number, number>();
-    let leftVertLane = 0;
-    let rightVertLane = 0;
+    const glandLaneCounter = new Map<string, number>();
 
-    // Maps any terminal into its open horizontal wiring bay:
-    // 0 = top bay (above Rail 0), 1..railsCount-1 = inter-rail bays, railsCount = bottom bay (above N/PE busbars)
     const getTerminalBay = (railIdx: number, dirY: number): number => {
       if (railIdx < 0) return 0;
       if (railIdx >= enclosure.railsCount) return enclosure.railsCount;
@@ -2043,17 +2043,27 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       bayLaneCounter.set(bay, lane + 1);
       const slot = lane % 7;
       if (bay <= 0) {
-        // Open 68mm top bay between flat cables and Rail 0 top
-        return boxH / 2 - 0.036 - slot * 0.0044;
+        return boxH / 2 - 0.036 - slot * 0.0042;
       }
       if (bay >= enclosure.railsCount) {
-        // Open 73mm bottom bay between N/PE busbars and last rail bottom
-        return busBarY + 0.026 + slot * 0.0044;
+        return busBarY + 0.026 + slot * 0.0042;
       }
-      // Open 60mm inter-rail bay between rail (bay-1) bottom and rail (bay) top
       const midY = (getRailY(bay - 1) + getRailY(bay)) / 2;
       return midY + (slot - 3) * 0.004;
     };
+
+    const nextGlandY = (isTop: boolean): number => {
+      const key = isTop ? 'top' : 'bot';
+      const lane = glandLaneCounter.get(key) ?? 0;
+      glandLaneCounter.set(key, lane + 1);
+      const slot = lane % 6;
+      return isTop ? boxH / 2 - 0.031 - slot * 0.004 : -boxH / 2 + 0.031 + slot * 0.004;
+    };
+
+    // Z planes strictly inside the 35mm cavity BEHIND railZ (0.048):
+    // Backplate = 0.013 | ВВГнг straight plane = 0.017..0.024 | ПуГВ rear plane = 0.028..0.039 | DIN rail = 0.048
+    const backPlateBaseZ = backWallZ + 0.007; // 0.017m
+    const pugvRearBaseZ = backWallZ + 0.018;  // 0.028m
 
     regularWires.forEach((wire, idx) => {
       if (
@@ -2066,21 +2076,60 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       const b = resolveTerminal3D(wire.to);
       if (!a || !b) return;
 
-      // Parallel Z-layer behind front DIN nose (neat tight flat ribbon against the backplate)
-      const ribbonZ = railZ + 0.01 + (idx % 3) * 0.0036;
+      const fromIsCable =
+        wire.from.moduleId === IN_FEED_ID || isOutgoingCableRef(wire.from.moduleId);
+      const toIsCable =
+        wire.to.moduleId === IN_FEED_ID || isOutgoingCableRef(wire.to.moduleId);
+      const isVvgCable = fromIsCable || toIsCable;
+
       const aEntryZ = a.isGland ? a.pos.z : wireEntryZ;
       const bEntryZ = b.isGland ? b.pos.z : wireEntryZ;
-      const isBlueN = wire.role === 'N';
 
+      // === STYLE 1: Solid-Core ВВГнг (Incoming / Outgoing Cables) — Dead-Straight Along Backplate Behind DIN Rails! ===
+      if (isVvgCable) {
+        const zWall = backPlateBaseZ + (idx % 3) * 0.0036; // 0.017..0.0242m right against backplate!
+        const glandEnd = fromIsCable ? a : b;
+        const targetEnd = fromIsCable ? b : a;
+        const targetEntryZ = fromIsCable ? bEntryZ : aEntryZ;
+        const glandIsTop = glandEnd.railIndex < 0;
+        const yGland = nextGlandY(glandIsTop);
+        const yTargetTurn =
+          targetEnd.pos.y + targetEnd.dirY * (0.014 + (idx % 4) * 0.0034);
+
+        const pts: THREE.Vector3[] = [
+          glandEnd.pos.clone(),
+          new THREE.Vector3(glandEnd.pos.x, yGland, glandEnd.pos.z),
+          new THREE.Vector3(glandEnd.pos.x, yGland, zWall),
+        ];
+
+        // Crisp 90° horizontal alignment along backplate at gland level -> then dead-straight vertical run behind DIN rails!
+        if (Math.abs(glandEnd.pos.x - targetEnd.pos.x) > 0.002) {
+          pts.push(new THREE.Vector3(targetEnd.pos.x, yGland, zWall));
+        }
+
+        pts.push(
+          new THREE.Vector3(targetEnd.pos.x, yTargetTurn, zWall),
+          new THREE.Vector3(targetEnd.pos.x, yTargetTurn, targetEntryZ),
+          targetEnd.pos.clone()
+        );
+
+        wirePaths.push({
+          wire,
+          points: fromIsCable ? pts : pts.reverse(),
+          cornerRadius: 0.0042, // Crisp rigid solid-core bend
+        });
+        return;
+      }
+
+      // === STYLE 2: Soft Multi-Strand PuGV (Internal Panel Jumpers) — Smooth "Waterfall" Behind DIN Rails! ===
+      const zRear = pugvRearBaseZ + (idx % 4) * 0.0034; // 0.028..0.0382m (cleanly BEHIND railZ = 0.048!)
       const bayA = getTerminalBay(a.railIndex, a.dirY);
       const bayB = getTerminalBay(b.railIndex, b.dirY);
 
-      // Case A: Both terminals face the SAME open horizontal bay -> direct shortest 90° path (ZERO side-wall detour!)
-      // Covers: Top ВВОД -> Rail 0 top (left OR right!), Rail r bottom -> Rail r+1 top, last rail -> bottom N/PE busbars!
+      // Case 2A: Same open horizontal bay -> graceful waterfall arc in open bay (zero unnecessary depth dive)
       if (bayA === bayB) {
         const yRun = nextBayY(bayA);
-        const directZ = a.isGland && b.isGland ? Math.min(aEntryZ, bEntryZ) : ribbonZ + 0.006;
-        // If terminals are practically aligned vertically (same X), run straight with a minimal Z jog
+        const bayZ = railZ + 0.012 + (idx % 3) * 0.0034;
         if (Math.abs(a.pos.x - b.pos.x) < 0.003) {
           wirePaths.push({
             wire,
@@ -2090,6 +2139,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               new THREE.Vector3(b.pos.x, yRun, bEntryZ),
               b.pos.clone(),
             ],
+            cornerRadius: 0.011,
           });
         } else {
           wirePaths.push({
@@ -2097,96 +2147,78 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
             points: [
               a.pos.clone(),
               new THREE.Vector3(a.pos.x, yRun, aEntryZ),
-              new THREE.Vector3(a.pos.x, yRun, directZ),
-              new THREE.Vector3(b.pos.x, yRun, directZ),
+              new THREE.Vector3(a.pos.x, yRun, bayZ),
+              new THREE.Vector3(b.pos.x, yRun, bayZ),
               new THREE.Vector3(b.pos.x, yRun, bEntryZ),
               b.pos.clone(),
             ],
+            cornerRadius: 0.011,
           });
         }
         return;
       }
 
-      // Case B: Adjacent modules on same rail (bottom -> top neat U-loop behind DIN rail)
-      if (
-        a.railIndex === b.railIndex &&
-        a.railIndex >= 0 &&
-        a.railIndex < enclosure.railsCount &&
-        Math.abs(a.pos.x - b.pos.x) < 0.095
-      ) {
-        const yA = nextBayY(bayA);
-        const yB = nextBayY(bayB);
-        const midX = (a.pos.x + b.pos.x) / 2;
-        wirePaths.push({
-          wire,
-          points: [
-            a.pos.clone(),
-            new THREE.Vector3(a.pos.x, yA, aEntryZ),
-            new THREE.Vector3(a.pos.x, yA, ribbonZ),
-            new THREE.Vector3(midX, yA, ribbonZ),
-            new THREE.Vector3(midX, yB, ribbonZ),
-            new THREE.Vector3(b.pos.x, yB, ribbonZ),
-            new THREE.Vector3(b.pos.x, yB, bEntryZ),
-            b.pos.clone(),
-          ],
-        });
-        return;
+      // Case 2B: Behind-DIN-Rail Waterfall Jumper (e.g. Input MCB bottom -> adjacent MCB top, or Rail 0 -> Rail 1/2/Busbar!)
+      // Drops gracefully ("waterfall") out of terminal A -> curves BEHIND DIN rail to zRear -> runs straight behind breakers ->
+      // curves smoothly forward ("waterfall") into terminal B!
+      const yA = a.pos.y + a.dirY * (0.018 + (idx % 3) * 0.0036);
+      const yB = b.pos.y + b.dirY * (0.018 + (idx % 3) * 0.0036);
+
+      const pts: THREE.Vector3[] = [
+        a.pos.clone(),
+        new THREE.Vector3(a.pos.x, yA, aEntryZ),
+        new THREE.Vector3(a.pos.x, yA, zRear),
+      ];
+
+      if (Math.abs(a.pos.x - b.pos.x) > 0.002) {
+        pts.push(new THREE.Vector3(b.pos.x, yA, zRear));
       }
 
-      // Case C: Cross-rail / full-height vertical run -> pick NEAREST side bundle trunk (left vs right) by shortest path!
-      const distLeft = Math.abs(a.pos.x - leftChannelX) + Math.abs(b.pos.x - leftChannelX);
-      const distRight = Math.abs(a.pos.x - rightChannelX) + Math.abs(b.pos.x - rightChannelX);
-      const useRightSide = distRight + (isBlueN ? -0.015 : 0.005) < distLeft;
-      const vLane = useRightSide ? rightVertLane++ : leftVertLane++;
-      const channelX = useRightSide
-        ? rightChannelX + ((vLane % 4) - 1.5) * 0.0038
-        : leftChannelX + ((vLane % 4) - 1.5) * 0.0038;
-
-      const yA = nextBayY(bayA);
-      const yB = nextBayY(bayB);
+      pts.push(
+        new THREE.Vector3(b.pos.x, yB, zRear),
+        new THREE.Vector3(b.pos.x, yB, bEntryZ),
+        b.pos.clone()
+      );
 
       wirePaths.push({
         wire,
-        points: [
-          a.pos.clone(),
-          new THREE.Vector3(a.pos.x, yA, aEntryZ),
-          new THREE.Vector3(a.pos.x, yA, ribbonZ),
-          new THREE.Vector3(channelX, yA, ribbonZ),
-          new THREE.Vector3(channelX, yB, ribbonZ),
-          new THREE.Vector3(b.pos.x, yB, ribbonZ),
-          new THREE.Vector3(b.pos.x, yB, bEntryZ),
-          b.pos.clone(),
-        ],
+        points: pts,
+        cornerRadius: 0.0115, // Lush soft PuGV waterfall arc like real cabinet photo #2!
       });
     });
 
-    // 3. Place black nylon cable ties ONLY along segments that actually carry >= 2 vertical wires!
+    // 3. Place compact rear cable-routing clips ONLY where >= 2 parallel wires share a vertical run on the backplate
     const ties: { pos: [number, number, number] }[] = [];
-    const tieStep = 0.048;
-    const leftRanges: [number, number][] = [];
-    const rightRanges: [number, number][] = [];
+    const verticalClusters = new Map<number, [number, number][]>();
     for (const wp of wirePaths) {
-      if (wp.points.length >= 5) {
-        const vx = wp.points[3].x;
-        const yMin = Math.min(wp.points[3].y, wp.points[4].y);
-        const yMax = Math.max(wp.points[3].y, wp.points[4].y);
-        if (Math.abs(vx - leftChannelX) < 0.018) leftRanges.push([yMin, yMax]);
-        else if (Math.abs(vx - rightChannelX) < 0.018) rightRanges.push([yMin, yMax]);
-      }
-    }
-    const addTiesForSide = (sideX: number, ranges: [number, number][]) => {
-      if (ranges.length === 0) return;
-      const maxY = Math.max(...ranges.map((r) => r[1])) - 0.012;
-      const minY = Math.min(...ranges.map((r) => r[0])) + 0.012;
-      for (let ty = maxY; ty >= minY; ty -= tieStep) {
-        const countHere = ranges.filter(([a, b]) => ty >= a && ty <= b).length;
-        if (countHere >= 2) {
-          ties.push({ pos: [sideX, ty, railZ + 0.014] });
+      for (let i = 0; i < wp.points.length - 1; i++) {
+        const p1 = wp.points[i];
+        const p2 = wp.points[i + 1];
+        if (
+          Math.abs(p1.x - p2.x) < 0.002 &&
+          Math.abs(p1.z - p2.z) < 0.002 &&
+          Math.abs(p1.y - p2.y) > 0.07 &&
+          p1.z < railZ - 0.005
+        ) {
+          const bucket = Math.round(p1.x / 0.018);
+          const list = verticalClusters.get(bucket) ?? [];
+          list.push([Math.min(p1.y, p2.y), Math.max(p1.y, p2.y)]);
+          verticalClusters.set(bucket, list);
         }
       }
-    };
-    addTiesForSide(leftChannelX, leftRanges);
-    addTiesForSide(rightChannelX, rightRanges);
+    }
+    verticalClusters.forEach((ranges, bucket) => {
+      if (ranges.length < 2) return;
+      const cx = bucket * 0.018;
+      const maxY = Math.max(...ranges.map((r) => r[1])) - 0.018;
+      const minY = Math.min(...ranges.map((r) => r[0])) + 0.018;
+      for (let ty = maxY; ty >= minY; ty -= 0.07) {
+        const countHere = ranges.filter(([a, b]) => ty >= a && ty <= b).length;
+        if (countHere >= 2) {
+          ties.push({ pos: [cx, ty, backPlateBaseZ + 0.005] });
+        }
+      }
+    });
 
     return { combBars: combBarList, routedPuGVWires: wirePaths, cableTies: ties };
   }, [
@@ -2364,12 +2396,22 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           <meshStandardMaterial color={interiorHex} roughness={0.52} metalness={0.35} />
         </mesh>
 
-        {/* Left & Right Slotted Steel DIN Mounting Uprights (like photo #2!) */}
-        {[-railSpanW / 2 - 0.011, railSpanW / 2 + 0.011].map((ux, i) => (
-          <mesh key={`upright-${i}`} position={[ux, 0.02, railZ - 0.004]}>
-            <boxGeometry args={[0.011, boxH - 0.06, 0.008]} />
-            <meshStandardMaterial color="#94a3b8" roughness={0.32} metalness={0.82} />
-          </mesh>
+        {/* Left & Right Deep Steel DIN Mounting Frame Uprights + Standoff Brackets (35mm rear cavity!) */}
+        {[-railSpanW / 2 - 0.012, railSpanW / 2 + 0.012].map((ux, i) => (
+          <group key={`upright-${i}`}>
+            {/* Front steel DIN mounting rail vertical bar */}
+            <mesh position={[ux, 0.02, railZ - 0.004]}>
+              <boxGeometry args={[0.012, boxH - 0.06, 0.008]} />
+              <meshStandardMaterial color="#94a3b8" roughness={0.32} metalness={0.82} />
+            </mesh>
+            {/* Top & bottom steel standoff legs holding DIN frame 35mm proud of backplate */}
+            {[boxH / 2 - 0.045, -boxH / 2 + 0.045].map((ly, j) => (
+              <mesh key={`leg-${j}`} position={[ux, ly, (backWallZ + railZ) / 2]}>
+                <boxGeometry args={[0.012, 0.016, railZ - backWallZ]} />
+                <meshStandardMaterial color="#64748b" roughness={0.36} metalness={0.8} />
+              </mesh>
+            ))}
+          </group>
         ))}
 
         {/* === Top-Left Incoming Feeder Flat Cable in Cross-Section (ВВОД: L1/L2/L3 + N + PE) === */}
@@ -2484,7 +2526,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         {/* Direct "+" Button on top-right rim of the 3D shield to add a new Outgoing Cable */}
         {showOutgoingCables && (
           <Html
-            position={[boxW / 2 - 0.025, boxH / 2 + 0.056, railZ + 0.036]}
+            position={[boxW / 2 - 0.025, boxH / 2 + 0.056, railZ - 0.012]}
             center
             zIndexRange={[15, 1]}
             style={{ pointerEvents: 'auto' }}
@@ -2666,15 +2708,16 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           })}
         </group>
 
-        {/* Orthogonal 90° PuGV Wiring Harnesses + Black Cable Ties (like photo #2!) */}
+        {/* Orthogonal ВВГнг (backplate) + Waterfall PuGV (behind DIN rails) Wiring Harnesses */}
         <group name="din-internal-wires">
-          {routedPuGVWires.map(({ wire, points }) => {
+          {routedPuGVWires.map(({ wire, points, cornerRadius }) => {
             const highlighted = circuitTrace.wireIds.has(wire.id);
             return (
               <OrthogonalWire3D
                 key={wire.id}
                 wire={wire}
                 points={points}
+                cornerRadius={cornerRadius}
                 isSelected={selectedWireId === wire.id}
                 isTraceHighlighted={highlighted}
                 isDimmed={circuitTrace.active && !highlighted}
