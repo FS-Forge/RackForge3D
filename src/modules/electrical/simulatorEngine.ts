@@ -1,6 +1,6 @@
 import { resolveDinTemplate } from './catalog';
 import { maxBreakerForCopperCable } from './pueEngine';
-import { EnclosureConfig, PlacedDinModule } from './types';
+import { EnclosureConfig, OutgoingCable, PlacedDinModule } from './types';
 
 export interface AppliancePreset {
   id: string;
@@ -179,7 +179,8 @@ export function stepSimulationTick(
   sim: SimulationState,
   enclosure: EnclosureConfig,
   modules: PlacedDinModule[],
-  dtSec: number
+  dtSec: number,
+  outgoingCables: OutgoingCable[] = []
 ): { nextSim: SimulationState; trippedModuleIds: string[] } {
   const energized = computeEnergizedModules(modules, sim.rknTripped);
   const liveCurrentA: Record<string, number> = {};
@@ -220,6 +221,13 @@ export function stepSimulationTick(
       let totalW = 0;
       for (const aid of appIds) {
         totalW += APPLIANCE_MAP[aid]?.powerW ?? 0;
+      }
+      // Include active appliances configured on linked Outgoing Cables!
+      for (const cab of outgoingCables) {
+        if (cab.linkedModuleId !== mod.id) continue;
+        for (const ap of cab.appliances) {
+          if (ap.active) totalW += ap.powerW;
+        }
       }
       // If neutral break raises voltage to 380V on active resistive loads, current jumps proportionally
       const voltFactor = vEff / 230;

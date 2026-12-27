@@ -6,6 +6,7 @@ import {
   DinWire,
   ElectricalProjectData,
   EnclosureConfig,
+  OutgoingCable,
   PhaseId,
   PlacedDinModule,
   WireRole,
@@ -13,7 +14,9 @@ import {
 } from './types';
 import {
   autoGeneratePanelWires,
+  buildDefaultOutgoingCables,
   checkTerminalCompatibility,
+  makeOutgoingCableModuleId,
   resolveTerminalRole,
   WIRE_ROLE_COLORS,
 } from './wireRouting';
@@ -28,12 +31,15 @@ interface ElectricalSnapshot {
   enclosure: EnclosureConfig;
   modules: PlacedDinModule[];
   wires: DinWire[];
+  outgoingCables: OutgoingCable[];
 }
 
 export interface ElectricalStoreState {
   enclosure: EnclosureConfig;
   modules: PlacedDinModule[];
   wires: DinWire[];
+  outgoingCables: OutgoingCable[];
+  editingCableId: string | null;
   wizardInput: WizardInput;
   selectedModuleId: string | null;
   selectedWireId: string | null;
@@ -70,6 +76,11 @@ export interface ElectricalStoreState {
   clearPanel: () => void;
   testRcdTrip: (moduleId: string, isEnergized: boolean) => boolean;
 
+  openCableDialog: (cableId: string | null) => void;
+  addOutgoingCable: (partial?: Partial<Omit<OutgoingCable, 'id'>>) => string;
+  updateOutgoingCable: (cableId: string, patch: Partial<OutgoingCable>) => void;
+  removeOutgoingCable: (cableId: string) => void;
+
   undo: () => void;
   redo: () => void;
 
@@ -96,12 +107,17 @@ const MAX_HISTORY = 30;
 function cloneSnap(
   enclosure: EnclosureConfig,
   modules: PlacedDinModule[],
-  wires: DinWire[]
+  wires: DinWire[],
+  outgoingCables: OutgoingCable[]
 ): ElectricalSnapshot {
   return {
     enclosure: { ...enclosure },
     modules: modules.map((m) => ({ ...m })),
     wires: wires.map((w) => ({ ...w, from: { ...w.from }, to: { ...w.to } })),
+    outgoingCables: outgoingCables.map((c) => ({
+      ...c,
+      appliances: c.appliances.map((a) => ({ ...a })),
+    })),
   };
 }
 
@@ -109,7 +125,7 @@ function pushHist(state: ElectricalStoreState) {
   return {
     historyPast: [
       ...state.historyPast,
-      cloneSnap(state.enclosure, state.modules, state.wires),
+      cloneSnap(state.enclosure, state.modules, state.wires, state.outgoingCables),
     ].slice(-MAX_HISTORY),
     historyFuture: [],
   };
@@ -164,12 +180,19 @@ export function findFreeDinSlot(
 }
 
 const initialPanel = generatePanelFromWizard(DEFAULT_WIZARD_INPUT);
-const initialWires = autoGeneratePanelWires(initialPanel.enclosure, initialPanel.modules);
+const initialOutgoing = buildDefaultOutgoingCables(initialPanel.modules);
+const initialWires = autoGeneratePanelWires(
+  initialPanel.enclosure,
+  initialPanel.modules,
+  initialOutgoing
+);
 
 export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
   enclosure: initialPanel.enclosure,
   modules: initialPanel.modules,
   wires: initialWires,
+  outgoingCables: initialOutgoing,
+  editingCableId: null,
   wizardInput: DEFAULT_WIZARD_INPUT,
   selectedModuleId: null,
   selectedWireId: null,
@@ -275,13 +298,17 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
 
   autoRouteWires: () =>
     set((state) => {
-      const nextWires = autoGeneratePanelWires(state.enclosure, state.modules);
+      const nextWires = autoGeneratePanelWires(
+        state.enclosure,
+        state.modules,
+        state.outgoingCables
+      );
       return {
         ...pushHist(state),
         wires: nextWires,
         selectedWireId: null,
         pendingTerminal: null,
-        statusToast: `Авторазводка ПуГВ и гребёнок выполнена (${nextWires.length} соед.)`,
+        statusToast: `Авторазводка ПуГВ, гребёнок и кабелей выполнена (${nextWires.length} соед.)`,
       };
     }),
 
@@ -299,11 +326,94 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
       ...pushHist(state),
       modules: [],
       wires: [],
+      outgoingCables: [],
+      editingCableId: null,
       selectedModuleId: null,
       selectedWireId: null,
       pendingTerminal: null,
       statusToast: 'Щиток очищен — корпус и DIN-рейки свободны (отмена — Ctrl+Z)',
     })),
+
+  openCableDialog: (editingCableId) => set({ editingCableId }),
+
+  addOutgoingCable: (partial) => {
+    const state = get();
+    const id = `out-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const idx = state.outgoingCables.length + 1;
+    const newCable: OutgoingCable = {
+      id,
+      name: partial?.name ?? `Линия #${idx}`,
+      exitSide: partial?.exitSide ?? 'top',
+      phases: partial?.phases ?? 1,
+      gaugeMm2: partial?.gaugeMm2 ?? 2.5,
+      isWetZone: partial?.isWetZone ?? false,
+      linkedModuleId: partial?.linkedModuleId,
+      appliances: partial?.appliances ?? [],
+    };
+    const nextCables = [...state.outgoingCables, newCable];
+    const nextWires = newCable.linkedModuleId
+      ? autoGeneratePanelWires(state.enclosure, state.modules, nextCables)
+      : state.wires;
+    set({
+      ...pushHist(state),
+      outgoingCables: nextCables,
+      wires: nextWires,
+      editingCableId: id,
+      statusToast: `Добавлен отходящий кабель: ${newCable.name}`,
+    });
+    return id;
+  },
+
+  updateOutgoingCable: (cableId, patch) =>
+    set((state) => {
+      const nextCables = state.outgoingCables.map((c) =>
+        c.id === cableId ? { ...c, ...patch } : c
+      );
+      const updated = nextCables.find((c) => c.id === cableId);
+      // Sync cable cross-section & loadW back onto the linked breaker so PUE engine validates it immediately!
+      let nextModules = state.modules;
+      if (updated?.linkedModuleId) {
+        const totalActiveW = updated.appliances
+          .filter((a) => a.active)
+          .reduce((sum, a) => sum + a.powerW, 0);
+        nextModules = state.modules.map((m) =>
+          m.id === updated.linkedModuleId
+            ? {
+                ...m,
+                cableMm2: updated.gaugeMm2,
+                isWetZone: updated.isWetZone ?? m.isWetZone,
+                loadW: totalActiveW > 0 ? totalActiveW : m.loadW,
+              }
+            : m
+        );
+      }
+      const needReroute =
+        patch.linkedModuleId !== undefined ||
+        patch.phases !== undefined ||
+        patch.exitSide !== undefined;
+      return {
+        ...pushHist(state),
+        outgoingCables: nextCables,
+        modules: nextModules,
+        wires: needReroute
+          ? autoGeneratePanelWires(state.enclosure, nextModules, nextCables)
+          : state.wires,
+      };
+    }),
+
+  removeOutgoingCable: (cableId) =>
+    set((state) => {
+      const cabModId = makeOutgoingCableModuleId(cableId);
+      return {
+        ...pushHist(state),
+        outgoingCables: state.outgoingCables.filter((c) => c.id !== cableId),
+        wires: state.wires.filter(
+          (w) => w.from.moduleId !== cabModId && w.to.moduleId !== cabModId
+        ),
+        editingCableId: state.editingCableId === cableId ? null : state.editingCableId,
+        statusToast: 'Отходящий кабель удалён',
+      };
+    }),
 
   testRcdTrip: (moduleId, isEnergized) => {
     const state = get();
@@ -334,9 +444,10 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
         enclosure: prev.enclosure,
         modules: prev.modules,
         wires: prev.wires,
+        outgoingCables: prev.outgoingCables,
         historyPast: state.historyPast.slice(0, -1),
         historyFuture: [
-          cloneSnap(state.enclosure, state.modules, state.wires),
+          cloneSnap(state.enclosure, state.modules, state.wires, state.outgoingCables),
           ...state.historyFuture,
         ].slice(0, MAX_HISTORY),
         statusToast: 'Отменено (Ctrl+Z)',
@@ -351,9 +462,10 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
         enclosure: next.enclosure,
         modules: next.modules,
         wires: next.wires,
+        outgoingCables: next.outgoingCables,
         historyPast: [
           ...state.historyPast,
-          cloneSnap(state.enclosure, state.modules, state.wires),
+          cloneSnap(state.enclosure, state.modules, state.wires, state.outgoingCables),
         ].slice(-MAX_HISTORY),
         historyFuture: state.historyFuture.slice(1),
         statusToast: 'Возвращено (Ctrl+Y)',
@@ -418,7 +530,7 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
         ...pushHist(state),
         enclosure: nextEnc,
         modules: placed,
-        wires: autoGeneratePanelWires(nextEnc, placed),
+        wires: autoGeneratePanelWires(nextEnc, placed, state.outgoingCables),
         statusToast: `Выбран корпус: ${preset.name}`,
       };
     });
@@ -426,18 +538,21 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
 
   applyWizard: (input) => {
     const generated = generatePanelFromWizard(input);
-    const wires = autoGeneratePanelWires(generated.enclosure, generated.modules);
+    const outgoing = buildDefaultOutgoingCables(generated.modules);
+    const wires = autoGeneratePanelWires(generated.enclosure, generated.modules, outgoing);
     set((state) => ({
       ...pushHist(state),
       wizardInput: input,
       enclosure: generated.enclosure,
       modules: generated.modules,
+      outgoingCables: outgoing,
       wires,
+      editingCableId: null,
       selectedModuleId: null,
       selectedWireId: null,
       pendingTerminal: null,
       workMode: 'engineer',
-      statusToast: `Щит собран по ПУЭ (${generated.modules.length} апп., ${wires.length} проводов ПуГВ)`,
+      statusToast: `Щит собран по ПУЭ (${generated.modules.length} апп., ${outgoing.length} отходящих кабелей)`,
     }));
   },
 
@@ -620,21 +735,29 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
       return {
         ...pushHist(state),
         modules: nextModules,
-        wires: autoGeneratePanelWires(state.enclosure, nextModules),
+        wires: autoGeneratePanelWires(state.enclosure, nextModules, state.outgoingCables),
         statusToast: `Фазы сбалансированы: L1 ${(phaseSums.L1 / 1000).toFixed(1)} / L2 ${(phaseSums.L2 / 1000).toFixed(1)} / L3 ${(phaseSums.L3 / 1000).toFixed(1)} кВт`,
       };
     }),
 
   loadElectricalProject: (data) => {
     const mods = Array.isArray(data.modules) ? data.modules.map((m) => ({ ...m })) : [];
+    const outgoing = Array.isArray(data.outgoingCables)
+      ? data.outgoingCables.map((c) => ({
+          ...c,
+          appliances: Array.isArray(c.appliances) ? c.appliances.map((a) => ({ ...a })) : [],
+        }))
+      : buildDefaultOutgoingCables(mods);
     const wires =
       Array.isArray(data.wires) && data.wires.length > 0
         ? data.wires.map((w) => ({ ...w, from: { ...w.from }, to: { ...w.to } }))
-        : autoGeneratePanelWires(data.enclosure, mods);
+        : autoGeneratePanelWires(data.enclosure, mods, outgoing);
     set({
       enclosure: { ...data.enclosure },
       modules: mods,
+      outgoingCables: outgoing,
       wires,
+      editingCableId: null,
       wizardInput: data.wizardInput ?? DEFAULT_WIZARD_INPUT,
       selectedModuleId: null,
       selectedWireId: null,
@@ -653,6 +776,10 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
       enclosure: { ...state.enclosure },
       modules: state.modules.map((m) => ({ ...m })),
       wires: state.wires.map((w) => ({ ...w, from: { ...w.from }, to: { ...w.to } })),
+      outgoingCables: state.outgoingCables.map((c) => ({
+        ...c,
+        appliances: c.appliances.map((a) => ({ ...a })),
+      })),
       wizardInput: state.wizardInput,
       disclaimerAccepted: state.disclaimerAccepted,
     };

@@ -54,6 +54,7 @@ export const App: React.FC = () => {
   const elecEnclosure = useElectricalStore((s) => s.enclosure);
   const elecModules = useElectricalStore((s) => s.modules);
   const elecWires = useElectricalStore((s) => s.wires);
+  const elecOutgoing = useElectricalStore((s) => s.outgoingCables);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -188,6 +189,7 @@ export const App: React.FC = () => {
     elecEnclosure,
     elecModules,
     elecWires,
+    elecOutgoing,
     persistCurrentProject,
   ]);
 

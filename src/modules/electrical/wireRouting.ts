@@ -4,6 +4,7 @@ import {
   DinTerminalRef,
   DinWire,
   EnclosureConfig,
+  OutgoingCable,
   PhaseId,
   PlacedDinModule,
   WireRole,
@@ -11,6 +12,20 @@ import {
 
 export const BUS_N_ID = '__bus_n__';
 export const BUS_PE_ID = '__bus_pe__';
+export const IN_FEED_ID = '__in_feed__';
+export const OUT_CABLE_PREFIX = 'out:';
+
+export function isOutgoingCableRef(moduleId: string): boolean {
+  return moduleId.startsWith(OUT_CABLE_PREFIX);
+}
+
+export function getOutgoingCableId(moduleId: string): string {
+  return moduleId.slice(OUT_CABLE_PREFIX.length);
+}
+
+export function makeOutgoingCableModuleId(cableId: string): string {
+  return `${OUT_CABLE_PREFIX}${cableId}`;
+}
 
 export const WIRE_ROLE_COLORS: Record<WireRole, string> = {
   L1: '#b45309', // Коричневый / L1 (ГОСТ 33542)
@@ -29,6 +44,14 @@ export function resolveTerminalRole(
 ): WireRole {
   if (ref.moduleId === BUS_N_ID) return 'N';
   if (ref.moduleId === BUS_PE_ID) return 'PE';
+  if (ref.moduleId === IN_FEED_ID || isOutgoingCableRef(ref.moduleId)) {
+    const tid = ref.terminalId.toLowerCase();
+    if (tid.endsWith('-l2')) return 'L2';
+    if (tid.endsWith('-l3')) return 'L3';
+    if (tid.endsWith('-n')) return 'N';
+    if (tid.endsWith('-pe')) return 'PE';
+    return 'L1';
+  }
   const mod = modules.find((m) => m.id === ref.moduleId);
   if (!mod) return 'L1';
   const tpl = resolveDinTemplate(mod.templateId);
@@ -64,7 +87,11 @@ export function checkTerminalCompatibility(
   // PE break prohibition (ПУЭ 1.7.145)
   if (roleA === 'PE' || roleB === 'PE') {
     const otherModId = roleA === 'PE' ? to.moduleId : from.moduleId;
-    if (otherModId !== BUS_PE_ID) {
+    if (
+      otherModId !== BUS_PE_ID &&
+      otherModId !== IN_FEED_ID &&
+      !isOutgoingCableRef(otherModId)
+    ) {
       const targetMod = modules.find((m) => m.id === otherModId);
       const tpl = targetMod ? resolveDinTemplate(targetMod.templateId) : null;
       if (
@@ -179,9 +206,63 @@ function phaseToRole(phase: PhaseId): WireRole {
  * Input MCB -> RKN -> Cross-module / Master Switch -> RCDs -> Group MCBs (via PIN comb busbars)
  * plus Blue N links from RCDs to top Neutral busbar.
  */
+/**
+ * Generates default outgoing cables (ВВГнг-LS) matching all outgoing group MCBs / RCBOs.
+ */
+export function buildDefaultOutgoingCables(modules: PlacedDinModule[]): OutgoingCable[] {
+  const cables: OutgoingCable[] = [];
+  for (const mod of modules) {
+    if (mod.railIndex === 0 && mod.slotM === 0) continue; // skip main input breaker
+    const tpl = resolveDinTemplate(mod.templateId);
+    if (!tpl || (tpl.kind !== 'mcb' && tpl.kind !== 'rcbo')) continue;
+    const is3P = tpl.poles >= 3 || mod.phase === '3P';
+    const lbl = mod.label.toLowerCase();
+    const defaultApps: OutgoingCable['appliances'] = [];
+    if (lbl.includes('свет')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'led-light', name: 'Освещение LED', powerW: 250, active: true });
+    } else if (lbl.includes('кухн') || lbl.includes('фартук')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'kettle', name: 'Электрочайник', powerW: 2200, active: true });
+      defaultApps.push({ id: `ap-${mod.id}-2`, presetId: 'microwave', name: 'Микроволновка', powerW: 1400, active: false });
+    } else if (lbl.includes('духов')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'oven', name: 'Духовой шкаф', powerW: 3200, active: true });
+    } else if (lbl.includes('вароч')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'cooktop', name: 'Варочная панель', powerW: 5200, active: true });
+    } else if (lbl.includes('стирал')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'washer', name: 'Стиральная машина', powerW: 2100, active: true });
+    } else if (lbl.includes('бойлер') || lbl.includes('водонаг')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'boiler', name: 'Бойлер', powerW: 2000, active: true });
+    } else if (lbl.includes('холодил')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'fridge', name: 'Холодильник', powerW: 350, active: true });
+      defaultApps.push({ id: `ap-${mod.id}-2`, presetId: 'router-nas', name: 'Роутер / NAS', powerW: 80, active: true });
+    } else if (lbl.includes('посудом')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'dishwasher', name: 'Посудомойка', powerW: 2000, active: true });
+    } else if (lbl.includes('кондиц')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'ac', name: 'Кондиционер', powerW: 1400, active: true });
+    } else if (lbl.includes('розет')) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'pc', name: 'ПК + Монитор', powerW: 600, active: true });
+      defaultApps.push({ id: `ap-${mod.id}-2`, presetId: 'iron', name: 'Утюг', powerW: 2400, active: false });
+    } else if (mod.loadW && mod.loadW > 0) {
+      defaultApps.push({ id: `ap-${mod.id}-1`, presetId: 'custom', name: mod.label, powerW: mod.loadW, active: true });
+    }
+
+    cables.push({
+      id: `cab-${mod.id}`,
+      name: mod.label,
+      exitSide: 'top',
+      phases: is3P ? 3 : 1,
+      gaugeMm2: mod.cableMm2 ?? (tpl.ratedA && tpl.ratedA <= 10 ? 1.5 : 2.5),
+      isWetZone: mod.isWetZone,
+      linkedModuleId: mod.id,
+      appliances: defaultApps,
+    });
+  }
+  return cables;
+}
+
 export function autoGeneratePanelWires(
   enclosure: EnclosureConfig,
-  modules: PlacedDinModule[]
+  modules: PlacedDinModule[],
+  outgoingCables: OutgoingCable[] = []
 ): DinWire[] {
   if (modules.length === 0) return [];
   const wires: DinWire[] = [];
@@ -254,6 +335,85 @@ export function autoGeneratePanelWires(
       );
     }
   };
+
+  // 0. Incoming Feeder Cable (Top-Left Gland) -> Main Input Breaker + Bottom PE Busbar!
+  if (inputMod) {
+    const inTpl = resolveDinTemplate(inputMod.templateId);
+    const inGauge = enclosure.incomingCableMm2 || gaugeMain;
+    if (is3P) {
+      const poles = Math.min(3, inTpl?.widthM ?? 3);
+      (['L1', 'L2', 'L3'] as WireRole[]).slice(0, poles).forEach((role, pIdx) => {
+        pushWire(
+          { moduleId: IN_FEED_ID, terminalId: `in-${role.toLowerCase()}` },
+          { moduleId: inputMod.id, terminalId: `top-${pIdx}` },
+          role,
+          inGauge,
+          'wire',
+          `Ввод ${role}`
+        );
+      });
+      // Incoming N -> 4th pole of 4P input OR directly to Blue N Busbar
+      if (inTpl && inTpl.widthM >= 4) {
+        pushWire(
+          { moduleId: IN_FEED_ID, terminalId: 'in-n' },
+          { moduleId: inputMod.id, terminalId: 'top-3' },
+          'N',
+          inGauge,
+          'wire',
+          'Ввод N'
+        );
+      } else {
+        pushWire(
+          { moduleId: IN_FEED_ID, terminalId: 'in-n' },
+          { moduleId: BUS_N_ID, terminalId: 'n-0' },
+          'N',
+          inGauge,
+          'wire',
+          'Ввод N → шина N'
+        );
+      }
+    } else {
+      pushWire(
+        { moduleId: IN_FEED_ID, terminalId: 'in-l1' },
+        { moduleId: inputMod.id, terminalId: 'top-0' },
+        'L1',
+        inGauge,
+        'wire',
+        'Ввод L1'
+      );
+      if (inTpl && inTpl.widthM >= 2) {
+        pushWire(
+          { moduleId: IN_FEED_ID, terminalId: 'in-n' },
+          { moduleId: inputMod.id, terminalId: 'top-1' },
+          'N',
+          inGauge,
+          'wire',
+          'Ввод N'
+        );
+      } else {
+        pushWire(
+          { moduleId: IN_FEED_ID, terminalId: 'in-n' },
+          { moduleId: BUS_N_ID, terminalId: 'n-0' },
+          'N',
+          inGauge,
+          'wire',
+          'Ввод N → шина N'
+        );
+      }
+    }
+
+    // Incoming PE -> Bottom PE busbar (when not 2-wire TN-C old fund!)
+    if (enclosure.earthing !== 'tn-c') {
+      pushWire(
+        { moduleId: IN_FEED_ID, terminalId: 'in-pe' },
+        { moduleId: BUS_PE_ID, terminalId: 'pe-0' },
+        'PE',
+        inGauge,
+        'wire',
+        'Ввод PE → шина PE'
+      );
+    }
+  }
 
   // 1. Main Backbone Chain: Input -> RKN -> Cross -> Master Switch
   let mainFeedNode: PlacedDinModule | undefined = inputMod;
@@ -438,6 +598,72 @@ export function autoGeneratePanelWires(
       `Прямое питание ${mcb.label}`
     );
   }
+
+  // 6. Outgoing Consumer Cables (ВВГнг-LS) -> Linked MCB / RCBO bottom + N busbar + PE busbar
+  outgoingCables.forEach((cab, idx) => {
+    if (!cab.linkedModuleId) return;
+    const mod = modules.find((m) => m.id === cab.linkedModuleId);
+    if (!mod) return;
+    const tpl = resolveDinTemplate(mod.templateId);
+    if (!tpl) return;
+    const cabModId = makeOutgoingCableModuleId(cab.id);
+
+    if (cab.phases === 3 && tpl.widthM >= 3) {
+      (['L1', 'L2', 'L3'] as WireRole[]).forEach((role, pIdx) => {
+        pushWire(
+          { moduleId: mod.id, terminalId: `bot-${pIdx}` },
+          { moduleId: cabModId, terminalId: `out-${role.toLowerCase()}` },
+          role,
+          cab.gaugeMm2,
+          'wire',
+          `Отходящий ${cab.name} (${role})`
+        );
+      });
+    } else {
+      const phRole = phaseToRole(mod.phase);
+      pushWire(
+        { moduleId: mod.id, terminalId: 'bot-0' },
+        { moduleId: cabModId, terminalId: `out-${phRole.toLowerCase()}` },
+        phRole,
+        cab.gaugeMm2,
+        'wire',
+        `Отходящий ${cab.name} (${phRole})`
+      );
+    }
+
+    // Outgoing N -> RCBO bottom N terminal OR bottom blue N busbar
+    if (tpl.kind === 'rcbo' && tpl.widthM >= 2) {
+      pushWire(
+        { moduleId: mod.id, terminalId: `bot-${tpl.widthM - 1}` },
+        { moduleId: cabModId, terminalId: 'out-n' },
+        'N',
+        cab.gaugeMm2,
+        'wire',
+        `Отходящий ${cab.name} (N)`
+      );
+    } else {
+      pushWire(
+        { moduleId: BUS_N_ID, terminalId: `n-${Math.min(9, (idx % 8) + 2)}` },
+        { moduleId: cabModId, terminalId: 'out-n' },
+        'N',
+        cab.gaugeMm2,
+        'wire',
+        `Отходящий ${cab.name} (N)`
+      );
+    }
+
+    // Outgoing PE -> bottom brass PE busbar (when earthing has PE)
+    if (enclosure.earthing !== 'tn-c') {
+      pushWire(
+        { moduleId: BUS_PE_ID, terminalId: `pe-${Math.min(9, (idx % 8) + 1)}` },
+        { moduleId: cabModId, terminalId: 'out-pe' },
+        'PE',
+        cab.gaugeMm2,
+        'wire',
+        `Отходящий ${cab.name} (PE)`
+      );
+    }
+  });
 
   return wires;
 }

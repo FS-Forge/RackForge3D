@@ -49,6 +49,7 @@ import { DinModuleThumbnail } from './DinModuleThumbnail';
 import './electrical.css';
 import { ElecCameraPreset, ElectricalScene3D } from './ElectricalScene3D';
 import { ElectricalWizardModal } from './ElectricalWizardModal';
+import { OutgoingCableDialog } from './OutgoingCableDialog';
 import { maxBreakerForCopperCable, runPueAudit } from './pueEngine';
 import {
   APPLIANCE_MAP,
@@ -72,7 +73,13 @@ import {
   SupplyType,
 } from './types';
 import { canPlaceDinModule, useElectricalStore } from './useElectricalStore';
-import { BUS_N_ID, BUS_PE_ID } from './wireRouting';
+import {
+  BUS_N_ID,
+  BUS_PE_ID,
+  getOutgoingCableId,
+  IN_FEED_ID,
+  isOutgoingCableRef,
+} from './wireRouting';
 
 interface ElectricalWorkspaceProps {
   projectName: string;
@@ -215,6 +222,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [doorOpen, setDoorOpen] = useState(true);
   const [showPlastron, setShowPlastron] = useState(false);
   const [showInternalWires, setShowInternalWires] = useState(true);
+  const [showOutgoingCables, setShowOutgoingCables] = useState(true);
 
   // Shared studio canvas background color with RackForge 3D
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
@@ -234,6 +242,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const enclosure = useElectricalStore((s) => s.enclosure);
   const modules = useElectricalStore((s) => s.modules);
   const wires = useElectricalStore((s) => s.wires);
+  const outgoingCables = useElectricalStore((s) => s.outgoingCables);
+  const editingCableId = useElectricalStore((s) => s.editingCableId);
   const wizardInput = useElectricalStore((s) => s.wizardInput);
   const selectedModuleId = useElectricalStore((s) => s.selectedModuleId);
   const selectedWireId = useElectricalStore((s) => s.selectedWireId);
@@ -259,6 +269,10 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const clearWires = useElectricalStore((s) => s.clearWires);
   const clearPanel = useElectricalStore((s) => s.clearPanel);
   const testRcdTrip = useElectricalStore((s) => s.testRcdTrip);
+  const openCableDialog = useElectricalStore((s) => s.openCableDialog);
+  const addOutgoingCable = useElectricalStore((s) => s.addOutgoingCable);
+  const updateOutgoingCable = useElectricalStore((s) => s.updateOutgoingCable);
+  const removeOutgoingCable = useElectricalStore((s) => s.removeOutgoingCable);
   const acceptDisclaimer = useElectricalStore((s) => s.acceptDisclaimer);
   const setToast = useElectricalStore((s) => s.setToast);
   const undo = useElectricalStore((s) => s.undo);
@@ -399,7 +413,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
           prev,
           store.enclosure,
           store.modules,
-          0.2
+          0.2,
+          store.outgoingCables
         );
         if (trippedModuleIds.length > 0) {
           trippedModuleIds.forEach((id) => {
@@ -584,6 +599,14 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   }, [selectedModuleId, wires]);
 
   const formatTerminalOwner = (moduleId: string, terminalId: string) => {
+    if (moduleId === IN_FEED_ID) {
+      return `Вводной кабель (${terminalId.replace('in-', '').toUpperCase()})`;
+    }
+    if (isOutgoingCableRef(moduleId)) {
+      const cid = getOutgoingCableId(moduleId);
+      const cab = outgoingCables.find((c) => c.id === cid);
+      return `Кабель «${cab?.name ?? cid}» (${terminalId.replace('out-', '').toUpperCase()})`;
+    }
     if (moduleId === BUS_N_ID) return `Шина N (#${Number(terminalId.split('-')[1] ?? 0) + 1})`;
     if (moduleId === BUS_PE_ID) return `Шина PE (#${Number(terminalId.split('-')[1] ?? 0) + 1})`;
     const mod = modules.find((m) => m.id === moduleId);
@@ -591,6 +614,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     const pole = (Number(terminalId.split('-')[1] ?? 0) || 0) + 1;
     return `${mod?.label ?? moduleId} (${side} #${pole})`;
   };
+
+  const editingCable = useMemo(
+    () => outgoingCables.find((c) => c.id === editingCableId) ?? null,
+    [outgoingCables, editingCableId]
+  );
 
   const filteredCatalog = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
@@ -1283,6 +1311,14 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                       />
                       Провода ПуГВ и шины-гребёнки
                     </label>
+                    <label className="check-row">
+                      <input
+                        type="checkbox"
+                        checked={showOutgoingCables}
+                        onChange={(e) => setShowOutgoingCables(e.target.checked)}
+                      />
+                      Отходящие кабели ВВГнг и кнопка «+»
+                    </label>
                   </div>
                 </div>
 
@@ -1478,6 +1514,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 enclosure={enclosure}
                 modules={modules}
                 wires={wires}
+                outgoingCables={outgoingCables}
+                editingCableId={editingCableId}
                 selectedModuleId={selectedModuleId}
                 selectedWireId={selectedWireId}
                 wiringMode={wiringMode}
@@ -1489,6 +1527,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 doorOpen={doorOpen}
                 showPlastron={showPlastron}
                 showInternalWires={showInternalWires}
+                showOutgoingCables={showOutgoingCables}
                 theme={theme}
                 canvasBgColor={canvasBgColor}
                 cameraPreset={elecCamPreset}
@@ -1504,6 +1543,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 onToggleSwitch={(id) => toggleModuleSwitch(id)}
                 onTestRcd={(id) => handleTestRcd(id)}
                 onClickTerminal={(ref) => clickTerminal(ref)}
+                onOpenCableDialog={(cid) => openCableDialog(cid)}
+                onAddOutgoingCable={() => addOutgoingCable()}
               />
 
               {/* Unified Viewport HUD (matching RackScene ViewportHud!) */}
@@ -1615,6 +1656,41 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   >
                     ПУЭ: {audit.score}/100 ({audit.errorCount} ош.)
                   </span>
+                </div>
+
+                {/* Top Bar in 2D: Incoming Feeder Badge + Configurable Outgoing Cables + "+" Button */}
+                <div className="elec-2d-cables-bar">
+                  <span className="elec-3d-feed-tag">
+                    ВВОД {enclosure.supplyType === '3p-400' ? '380В (5ж)' : enclosure.earthing === 'tn-c' ? '230В (2ж)' : '230В (3ж)'}
+                  </span>
+                  {outgoingCables.map((cab) => {
+                    const activeW = cab.appliances
+                      .filter((a) => a.active)
+                      .reduce((s, a) => s + a.powerW, 0);
+                    return (
+                      <button
+                        key={cab.id}
+                        type="button"
+                        className={`elec-2d-cable-chip ${editingCableId === cab.id ? 'active' : ''}`}
+                        onClick={() => openCableDialog(cab.id)}
+                      >
+                        <Cable size={11} style={{ color: '#f59e0b' }} />
+                        <strong>{cab.name}</strong>
+                        <span className="mono-badge">
+                          {activeW > 0 ? `${(activeW / 1000).toFixed(1)}кВт` : `${cab.gaugeMm2}мм²`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="cam-btn"
+                    onClick={() => addOutgoingCable()}
+                    title="Добавить отходящий кабель и задать нагрузки"
+                  >
+                    <Plus size={12} />
+                    Кабель
+                  </button>
                 </div>
 
                 {/* DIN Rails (35 mm) */}
@@ -2502,6 +2578,15 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         initialInput={wizardInput}
         onApply={applyWizard}
         onClose={() => setWizardOpen(false)}
+      />
+
+      <OutgoingCableDialog
+        cable={editingCable}
+        enclosure={enclosure}
+        modules={modules}
+        onUpdate={updateOutgoingCable}
+        onRemove={removeOutgoingCable}
+        onClose={() => openCableDialog(null)}
       />
     </div>
   );

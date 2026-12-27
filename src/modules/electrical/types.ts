@@ -35,10 +35,30 @@ export type PhaseId = 'L1' | 'L2' | 'L3' | '3P';
 export type WireRole = 'L1' | 'L2' | 'L3' | 'N' | 'PE';
 
 export interface DinTerminalRef {
-  /** Module ID, or virtual enclosure busbar ID: '__bus_n__' | '__bus_pe__' | '__in_feed__' */
+  /** Module ID, or virtual ID: '__bus_n__' | '__bus_pe__' | '__in_feed__' | 'out:<cableId>' */
   moduleId: string;
-  /** Terminal ID on the module/busbar, e.g. 'top-0', 'bot-0', 'n-0', 'pe-0' */
+  /** Terminal ID on the module/busbar/cable, e.g. 'top-0', 'bot-0', 'in-l1', 'out-l1', 'n-0' */
   terminalId: string;
+}
+
+export interface CableApplianceItem {
+  id: string;
+  presetId: string;
+  name: string;
+  powerW: number;
+  active: boolean;
+}
+
+export interface OutgoingCable {
+  id: string;
+  name: string;
+  exitSide: 'top' | 'bottom';
+  phases: 1 | 3;
+  gaugeMm2: number;
+  isWetZone?: boolean;
+  /** Optional linked breaker/RCBO moduleId for auto-routing & Test Bench sync */
+  linkedModuleId?: string;
+  appliances: CableApplianceItem[];
 }
 
 export interface DinWire {
@@ -170,6 +190,7 @@ export interface ElectricalProjectData {
   enclosure: EnclosureConfig;
   modules: PlacedDinModule[];
   wires?: DinWire[];
+  outgoingCables?: OutgoingCable[];
   wizardInput?: WizardInput;
   disclaimerAccepted?: boolean;
 }

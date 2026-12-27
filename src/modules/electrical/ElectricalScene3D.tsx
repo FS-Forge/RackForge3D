@@ -21,13 +21,19 @@ import {
   DinTerminalRef,
   DinWire,
   EnclosureConfig,
+  OutgoingCable,
   PhaseId,
   PlacedDinModule,
+  WireRole,
 } from './types';
 import {
   BUS_N_ID,
   BUS_PE_ID,
   checkTerminalCompatibility,
+  getOutgoingCableId,
+  IN_FEED_ID,
+  isOutgoingCableRef,
+  makeOutgoingCableModuleId,
   resolveTerminalRole,
   WIRE_ROLE_COLORS,
 } from './wireRouting';
@@ -38,6 +44,8 @@ interface ElectricalScene3DProps {
   enclosure: EnclosureConfig;
   modules: PlacedDinModule[];
   wires: DinWire[];
+  outgoingCables: OutgoingCable[];
+  editingCableId: string | null;
   selectedModuleId: string | null;
   selectedWireId: string | null;
   wiringMode: boolean;
@@ -49,6 +57,7 @@ interface ElectricalScene3DProps {
   doorOpen: boolean;
   showPlastron: boolean;
   showInternalWires: boolean;
+  showOutgoingCables: boolean;
   theme: 'dark' | 'light';
   canvasBgColor: string | null;
   cameraPreset: ElecCameraPreset;
@@ -58,6 +67,8 @@ interface ElectricalScene3DProps {
   onToggleSwitch: (id: string) => void;
   onTestRcd: (id: string) => void;
   onClickTerminal: (ref: DinTerminalRef) => void;
+  onOpenCableDialog: (cableId: string) => void;
+  onAddOutgoingCable: () => void;
 }
 
 const MOD_W = DIN_MODULE_WIDTH_MM / 1000; // 0.0175 m (17.5 mm)
@@ -978,6 +989,8 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   enclosure,
   modules,
   wires,
+  outgoingCables,
+  editingCableId,
   selectedModuleId,
   selectedWireId,
   wiringMode,
@@ -989,6 +1002,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   doorOpen,
   showPlastron,
   showInternalWires,
+  showOutgoingCables,
   theme,
   canvasBgColor,
   cameraPreset,
@@ -998,6 +1012,8 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   onToggleSwitch,
   onTestRcd,
   onClickTerminal,
+  onOpenCableDialog,
+  onAddOutgoingCable,
 }) => {
   const bgColor = resolveCanvasBgColor(theme, canvasBgColor);
   const isLight = isLightHexColor(bgColor);
@@ -1036,9 +1052,113 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   const leftChannelX = -railSpanW / 2 - 0.028;
   const rightChannelX = railSpanW / 2 + 0.028;
 
+  // Top-left incoming feeder gland position & conductor list
+  const inFeedX = -boxW / 2 + 0.046;
+  const inFeedY = boxH / 2 - 0.022;
+  const inFeedZ = railZ + 0.02;
+  const inFeedCores: { id: string; role: WireRole }[] = useMemo(() => {
+    const list: { id: string; role: WireRole }[] =
+      enclosure.supplyType === '3p-400'
+        ? [
+            { id: 'in-l1', role: 'L1' },
+            { id: 'in-l2', role: 'L2' },
+            { id: 'in-l3', role: 'L3' },
+            { id: 'in-n', role: 'N' },
+          ]
+        : [
+            { id: 'in-l1', role: 'L1' },
+            { id: 'in-n', role: 'N' },
+          ];
+    if (enclosure.earthing !== 'tn-c') {
+      list.push({ id: 'in-pe', role: 'PE' });
+    }
+    return list;
+  }, [enclosure.supplyType, enclosure.earthing]);
+
+  // Compute evenly spaced X positions for top & bottom outgoing cable glands
+  const topOutgoingCables = useMemo(
+    () => outgoingCables.filter((c) => c.exitSide !== 'bottom'),
+    [outgoingCables]
+  );
+  const bottomOutgoingCables = useMemo(
+    () => outgoingCables.filter((c) => c.exitSide === 'bottom'),
+    [outgoingCables]
+  );
+
+  const getOutgoingCableX = (cab: OutgoingCable): number => {
+    if (cab.exitSide === 'bottom') {
+      const idx = bottomOutgoingCables.findIndex((c) => c.id === cab.id);
+      const n = Math.max(1, bottomOutgoingCables.length);
+      const spanStart = -boxW / 2 + 0.06;
+      const spanEnd = boxW / 2 - 0.06;
+      return n === 1 ? 0 : spanStart + (idx / (n - 1)) * (spanEnd - spanStart);
+    }
+    const idx = topOutgoingCables.findIndex((c) => c.id === cab.id);
+    const n = Math.max(1, topOutgoingCables.length);
+    // Reserve left 0.095m for top-left incoming feeder cable and right 0.07m for "+ Кабель" button
+    const spanStart = -boxW / 2 + 0.115;
+    const spanEnd = boxW / 2 - 0.085;
+    if (spanEnd <= spanStart) return 0;
+    return n === 1
+      ? (spanStart + spanEnd) / 2
+      : spanStart + (idx / Math.max(1, n - 1)) * (spanEnd - spanStart);
+  };
+
+  const getOutgoingCores = (cab: OutgoingCable): { id: string; role: WireRole }[] => {
+    const list: { id: string; role: WireRole }[] =
+      cab.phases === 3
+        ? [
+            { id: 'out-l1', role: 'L1' },
+            { id: 'out-l2', role: 'L2' },
+            { id: 'out-l3', role: 'L3' },
+            { id: 'out-n', role: 'N' },
+          ]
+        : [
+            { id: 'out-l1', role: 'L1' },
+            { id: 'out-n', role: 'N' },
+          ];
+    if (enclosure.earthing !== 'tn-c') {
+      list.push({ id: 'out-pe', role: 'PE' });
+    }
+    return list;
+  };
+
   const resolveTerminal3D = (
     ref: DinTerminalRef
   ): { pos: THREE.Vector3; dirY: number; railIndex: number } | null => {
+    if (ref.moduleId === IN_FEED_ID) {
+      const cIdx = Math.max(
+        0,
+        inFeedCores.findIndex((c) => c.id === ref.terminalId)
+      );
+      const x = inFeedX + (cIdx - (inFeedCores.length - 1) / 2) * 0.0085;
+      return {
+        pos: new THREE.Vector3(x, inFeedY - 0.012, inFeedZ),
+        dirY: -1,
+        railIndex: -1,
+      };
+    }
+
+    if (isOutgoingCableRef(ref.moduleId)) {
+      const cabId = getOutgoingCableId(ref.moduleId);
+      const cab = outgoingCables.find((c) => c.id === cabId);
+      if (!cab) return null;
+      const cx = getOutgoingCableX(cab);
+      const cores = getOutgoingCores(cab);
+      const cIdx = Math.max(
+        0,
+        cores.findIndex((c) => c.id === ref.terminalId)
+      );
+      const x = cx + (cIdx - (cores.length - 1) / 2) * 0.007;
+      const isBottom = cab.exitSide === 'bottom';
+      const y = isBottom ? -boxH / 2 + 0.03 : boxH / 2 - 0.03;
+      return {
+        pos: new THREE.Vector3(x, y, inFeedZ),
+        dirY: isBottom ? 1 : -1,
+        railIndex: isBottom ? enclosure.railsCount : -1,
+      };
+    }
+
     if (ref.moduleId === BUS_N_ID || ref.moduleId === BUS_PE_ID) {
       const idx = Math.min(
         busTerminalsCount - 1,
@@ -1140,6 +1260,9 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       const key = `${railIdx}:${dirY}`;
       const lane = horizLaneCounter.get(key) ?? 0;
       horizLaneCounter.set(key, lane + 1);
+      if (railIdx < 0) {
+        return boxH / 2 - 0.044 - (lane % 5) * 0.004;
+      }
       if (railIdx >= enclosure.railsCount) {
         return busBarY + 0.02 + (lane % 4) * 0.0042;
       }
@@ -1148,6 +1271,12 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     };
 
     regularWires.forEach((wire, idx) => {
+      if (
+        !showOutgoingCables &&
+        (isOutgoingCableRef(wire.from.moduleId) || isOutgoingCableRef(wire.to.moduleId))
+      ) {
+        return;
+      }
       const a = resolveTerminal3D(wire.from);
       const b = resolveTerminal3D(wire.to);
       if (!a || !b) return;
@@ -1254,10 +1383,13 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     return { combBars: combBarList, routedPuGVWires: wirePaths, cableTies: ties };
   }, [
     showInternalWires,
+    showOutgoingCables,
     wires,
     modules,
+    outgoingCables,
     enclosure.railsCount,
     enclosure.earthing,
+    enclosure.supplyType,
     railSpanW,
     boxW,
     boxH,
@@ -1416,6 +1548,234 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           </mesh>
         ))}
 
+        {/* === Top-Left Incoming Feeder Cable (ВВОД: L1/L2/L3 + N + PE) === */}
+        <group name="incoming-feeder-cable" position={[inFeedX, boxH / 2, inFeedZ]}>
+          {/* Black outer ВВГнг-LS jacket coming down from riser */}
+          <mesh position={[0, 0.032, 0]} castShadow>
+            <cylinderGeometry args={[0.0095, 0.0095, 0.064, 14]} />
+            <meshStandardMaterial color="#181d25" roughness={0.55} />
+          </mesh>
+          {/* PG21 threaded cable gland collar on top enclosure wall */}
+          <mesh position={[0, 0.002, 0]}>
+            <cylinderGeometry args={[0.0135, 0.0135, 0.016, 12]} />
+            <meshStandardMaterial color="#334155" roughness={0.38} metalness={0.45} />
+          </mesh>
+          {/* Black heat-shrink breakout boot inside cabinet */}
+          <mesh position={[0, -0.014, 0]}>
+            <cylinderGeometry args={[0.0105, 0.013, 0.014, 12]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.65} />
+          </mesh>
+          {/* Individual clickable conductor breakout tips (L1/L2/L3/N/PE) */}
+          {inFeedCores.map((core, cIdx) => {
+            const cx = (cIdx - (inFeedCores.length - 1) / 2) * 0.0085;
+            const ref: DinTerminalRef = { moduleId: IN_FEED_ID, terminalId: core.id };
+            const isPend =
+              pendingTerminal?.moduleId === IN_FEED_ID &&
+              pendingTerminal?.terminalId === core.id;
+            const isBlocked =
+              Boolean(pendingTerminal) &&
+              !isPend &&
+              !checkTerminalCompatibility(pendingTerminal!, ref, modules).ok;
+            return (
+              <group key={core.id} position={[cx, -0.028, 0]}>
+                <mesh>
+                  <cylinderGeometry args={[0.0024, 0.0024, 0.016, 8]} />
+                  <meshStandardMaterial color={WIRE_ROLE_COLORS[core.role]} roughness={0.36} />
+                </mesh>
+                {(wiringMode || isPend) && (
+                  <mesh
+                    position={[0, -0.006, 0.003]}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClickTerminal(ref);
+                    }}
+                  >
+                    <ringGeometry args={[0.0032, 0.0052, 16]} />
+                    <meshBasicMaterial
+                      color={
+                        isPend
+                          ? '#f59e0b'
+                          : isBlocked
+                            ? '#ef4444'
+                            : WIRE_ROLE_COLORS[core.role]
+                      }
+                      transparent
+                      opacity={isBlocked ? 0.35 : 0.95}
+                      side={THREE.DoubleSide}
+                    />
+                  </mesh>
+                )}
+              </group>
+            );
+          })}
+          {/* Floating Feeder Badge */}
+          <Html
+            position={[0, 0.072, 0]}
+            center
+            zIndexRange={[15, 1]}
+            style={{ pointerEvents: 'none' }}
+          >
+            <div className="elec-3d-feed-tag">
+              ВВОД {enclosure.supplyType === '3p-400' ? '380В (5ж)' : enclosure.earthing === 'tn-c' ? '230В (2ж)' : '230В (3ж)'}
+            </div>
+          </Html>
+        </group>
+
+        {/* === Configurable Outgoing Consumer Cables (ВВГнг-LS) + Top "+" Button === */}
+        {showOutgoingCables &&
+          outgoingCables.map((cab) => {
+            const cx = getOutgoingCableX(cab);
+            const isBot = cab.exitSide === 'bottom';
+            const wallY = isBot ? -boxH / 2 : boxH / 2;
+            const dir = isBot ? -1 : 1;
+            const cores = getOutgoingCores(cab);
+            const cabModId = makeOutgoingCableModuleId(cab.id);
+            const activeW = cab.appliances
+              .filter((a) => a.active)
+              .reduce((s, a) => s + a.powerW, 0);
+            const linkedTemp = cab.linkedModuleId
+              ? sim.cableTempC[cab.linkedModuleId] ?? 24
+              : 24;
+            const isHot = sim.active && linkedTemp >= 58;
+            const isFire = sim.active && linkedTemp >= 70;
+            const showFuturePeCap =
+              enclosure.earthing === 'tn-c' && enclosure.cableCoresMode === '3-wire-future-pe';
+
+            return (
+              <group key={cab.id} position={[cx, wallY, inFeedZ]}>
+                {/* Black ВВГнг-LS cable jacket exiting enclosure */}
+                <mesh
+                  position={[0, dir * 0.028, 0]}
+                  castShadow
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenCableDialog(cab.id);
+                  }}
+                >
+                  <cylinderGeometry args={[0.0062, 0.0062, 0.056, 10]} />
+                  <meshStandardMaterial
+                    color={isFire ? '#ef4444' : isHot ? '#f97316' : '#1e2430'}
+                    emissive={isFire ? '#ef4444' : isHot ? '#f97316' : '#000000'}
+                    emissiveIntensity={isFire ? 1.5 : isHot ? 0.7 : 0}
+                    roughness={0.5}
+                  />
+                </mesh>
+                {/* Cable gland nut */}
+                <mesh position={[0, dir * 0.002, 0]}>
+                  <cylinderGeometry args={[0.0092, 0.0092, 0.013, 10]} />
+                  <meshStandardMaterial color="#475569" roughness={0.4} metalness={0.45} />
+                </mesh>
+                {/* Inner conductor breakout stubs + clickable terminal rings */}
+                {cores.map((core, cIdx) => {
+                  const ox = (cIdx - (cores.length - 1) / 2) * 0.007;
+                  const ref: DinTerminalRef = { moduleId: cabModId, terminalId: core.id };
+                  const isPend =
+                    pendingTerminal?.moduleId === cabModId &&
+                    pendingTerminal?.terminalId === core.id;
+                  const isBlocked =
+                    Boolean(pendingTerminal) &&
+                    !isPend &&
+                    !checkTerminalCompatibility(pendingTerminal!, ref, modules).ok;
+                  return (
+                    <group key={core.id} position={[ox, -dir * 0.022, 0]}>
+                      <mesh>
+                        <cylinderGeometry args={[0.0018, 0.0018, 0.016, 8]} />
+                        <meshStandardMaterial
+                          color={WIRE_ROLE_COLORS[core.role]}
+                          roughness={0.38}
+                        />
+                      </mesh>
+                      {(wiringMode || isPend) && (
+                        <mesh
+                          position={[0, -dir * 0.006, 0.003]}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onClickTerminal(ref);
+                          }}
+                        >
+                          <ringGeometry args={[0.0028, 0.0046, 14]} />
+                          <meshBasicMaterial
+                            color={
+                              isPend
+                                ? '#f59e0b'
+                                : isBlocked
+                                  ? '#ef4444'
+                                  : WIRE_ROLE_COLORS[core.role]
+                            }
+                            transparent
+                            opacity={isBlocked ? 0.35 : 0.95}
+                            side={THREE.DoubleSide}
+                          />
+                        </mesh>
+                      )}
+                    </group>
+                  );
+                })}
+
+                {/* Isolated yellow-green PE wire with black heat-shrink cap ("3 жилы на вырост" in TN-C) */}
+                {showFuturePeCap && (
+                  <group position={[0.012, -dir * 0.02, 0.004]} rotation={[0, 0, -dir * 0.45]}>
+                    <mesh>
+                      <cylinderGeometry args={[0.0016, 0.0016, 0.014, 8]} />
+                      <meshStandardMaterial color="#84cc16" roughness={0.4} />
+                    </mesh>
+                    <mesh position={[0, -dir * 0.008, 0]}>
+                      <cylinderGeometry args={[0.0024, 0.0024, 0.007, 8]} />
+                      <meshStandardMaterial color="#0f172a" roughness={0.6} />
+                    </mesh>
+                  </group>
+                )}
+
+                {/* Clickable Cable Label Pill (opens Draggable Cable & Load Dialog!) */}
+                <Html
+                  position={[0, dir * 0.066, 0]}
+                  center
+                  zIndexRange={[14, 1]}
+                  style={{ pointerEvents: 'auto' }}
+                >
+                  <button
+                    type="button"
+                    className={`elec-3d-cable-pill ${editingCableId === cab.id ? 'editing' : ''} ${isFire ? 'fire' : ''}`}
+                    title={`${cab.name} (${cab.gaugeMm2} мм²) — клик для настройки нагрузок`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCableDialog(cab.id);
+                    }}
+                  >
+                    <strong>{cab.name}</strong>
+                    <span>
+                      {activeW > 0
+                        ? `${(activeW / 1000).toFixed(1)} кВт`
+                        : `${cab.gaugeMm2}мм²`}
+                    </span>
+                  </button>
+                </Html>
+              </group>
+            );
+          })}
+
+        {/* Direct "+" Button on top-right rim of the 3D shield to add a new Outgoing Cable */}
+        {showOutgoingCables && (
+          <Html
+            position={[boxW / 2 - 0.03, boxH / 2 + 0.048, inFeedZ]}
+            center
+            zIndexRange={[15, 1]}
+            style={{ pointerEvents: 'auto' }}
+          >
+            <button
+              type="button"
+              className="elec-3d-add-cable-btn"
+              title="Добавить новый отходящий кабель (название, сечение и бытовые нагрузки)"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAddOutgoingCable();
+              }}
+            >
+              + Кабель
+            </button>
+          </Html>
+        )}
+
         {/* Bottom DIN Carrier Bar for N & PE Terminal Blocks */}
         <mesh position={[0, busBarY, railZ]}>
           <boxGeometry args={[boxW - 0.055, 0.024, 0.005]} />
@@ -1471,18 +1831,6 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               </mesh>
             );
           })}
-          {/* Outgoing N drop wires only when modules are present in panel */}
-          {showInternalWires &&
-            modules.length >= 2 &&
-            Array.from({ length: Math.min(8, modules.length) }, (_, i) => {
-              const sx = -busHalfW + ((i + 0.5) / busTerminalsCount) * (busHalfW * 2);
-              return (
-                <mesh key={`n-drop-${i}`} position={[sx, -0.019, -0.002]}>
-                  <cylinderGeometry args={[0.0017, 0.0017, 0.022, 6]} />
-                  <meshStandardMaterial color="#2563eb" roughness={0.38} />
-                </mesh>
-              );
-            })}
         </group>
 
         {/* Bottom Brass Ground Terminal Block (PE) — Hidden in 2-wire TN-C old fund! */}
@@ -1535,18 +1883,6 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                 </mesh>
               );
             })}
-            {/* Outgoing PE drop wires only when modules are present */}
-            {showInternalWires &&
-              modules.length >= 2 &&
-              Array.from({ length: Math.min(8, modules.length) }, (_, i) => {
-                const sx = -busHalfW + ((i + 0.5) / busTerminalsCount) * (busHalfW * 2);
-                return (
-                  <mesh key={`pe-drop-${i}`} position={[sx, -0.019, -0.002]}>
-                    <cylinderGeometry args={[0.0017, 0.0017, 0.022, 6]} />
-                    <meshStandardMaterial color="#84cc16" roughness={0.38} />
-                  </mesh>
-                );
-              })}
           </group>
         )}
 
