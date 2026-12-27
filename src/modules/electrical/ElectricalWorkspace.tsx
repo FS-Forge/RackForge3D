@@ -236,6 +236,12 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [tourPromptOpen, setTourPromptOpen] = useState(false);
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
 
+  // Shared studio canvas background color & manager state with RackForge 3D
+  const projectManagerOpen = useRackStore((s) => s.projectManagerOpen);
+  const canvasBgColor = useRackStore((s) => s.canvasBgColor);
+  const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
+  const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
+
   useEffect(() => {
     if (projectManagerOpen || typeof window === 'undefined') return;
     if (window.localStorage.getItem('rackforge-elec-tour-seen-v1') === '1') return;
@@ -257,12 +263,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [showPlastron, setShowPlastron] = useState(false);
   const [showInternalWires, setShowInternalWires] = useState(true);
   const [showOutgoingCables, setShowOutgoingCables] = useState(true);
-
-  // Shared studio canvas background color with RackForge 3D
-  const projectManagerOpen = useRackStore((s) => s.projectManagerOpen);
-  const canvasBgColor = useRackStore((s) => s.canvasBgColor);
-  const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
-  const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
 
   // Interactive Test Bench state
   const [sim, setSim] = useState<SimulationState>(() => createInitialSimulationState());
