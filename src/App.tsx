@@ -1,18 +1,25 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Package, SlidersHorizontal } from 'lucide-react';
 import './styles/project-manager.css';
 import './styles/mobile.css';
-import { DatacenterWorkspace } from './components/DatacenterWorkspace';
 import { DeviceContextAndSpecs } from './components/DeviceContextAndSpecs';
-import { GostDrawingWorkspace } from './components/GostDrawingWorkspace';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LeftPanel } from './components/LeftPanel';
 import { ProjectManager } from './components/ProjectManager';
 import { Rack2DWorkspace } from './components/Rack2DWorkspace';
 import { TopBar } from './components/TopBar';
 import { ViewportHud } from './components/ViewportHud';
+import { useElectricalStore } from './modules/electrical/useElectricalStore';
 import { DragDropHandlers, RackScene, ScreenshotCaptureFn } from './scene/RackScene';
 import { useRackStore } from './store/useRackStore';
+
+const DatacenterWorkspace = lazy(() =>
+  import('./components/DatacenterWorkspace').then((m) => ({ default: m.DatacenterWorkspace }))
+);
+const GostDrawingWorkspace = lazy(() =>
+  import('./components/GostDrawingWorkspace').then((m) => ({ default: m.GostDrawingWorkspace }))
+);
+const ElectricalWorkspace = lazy(() => import('./modules/electrical/ElectricalWorkspace'));
 import {
   compressThumbnailDataUrl,
   computeProjectMeta,
@@ -30,8 +37,11 @@ export const App: React.FC = () => {
   const [mobileDrawer, setMobileDrawer] = useState<'none' | 'left' | 'right'>('none');
 
   const theme = useRackStore((s) => s.theme);
+  const toggleTheme = useRackStore((s) => s.toggleTheme);
   const mode = useRackStore((s) => s.mode);
   const currentProjectId = useRackStore((s) => s.currentProjectId);
+  const currentProjectName = useRackStore((s) => s.currentProjectName);
+  const projectSaveStatus = useRackStore((s) => s.projectSaveStatus);
   const projectManagerOpen = useRackStore((s) => s.projectManagerOpen);
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
@@ -41,6 +51,8 @@ export const App: React.FC = () => {
   const dcRacks = useRackStore((s) => s.dcRacks);
   const dcLinks = useRackStore((s) => s.dcLinks);
   const customTemplates = useRackStore((s) => s.customTemplates);
+  const elecEnclosure = useElectricalStore((s) => s.enclosure);
+  const elecModules = useElectricalStore((s) => s.modules);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -172,6 +184,8 @@ export const App: React.FC = () => {
     dcRacks,
     dcLinks,
     customTemplates,
+    elecEnclosure,
+    elecModules,
     persistCurrentProject,
   ]);
 
@@ -216,7 +230,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (store.projectManagerOpen) return;
+      if (store.projectManagerOpen || store.mode === 'electrical') return;
 
       const target = e.target as HTMLElement | null;
       const isEditingText =
@@ -262,6 +276,30 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [persistCurrentProject]);
 
+  if (mode === 'electrical') {
+    return (
+      <>
+        <Suspense
+          fallback={
+            <div className="pm-loading" style={{ height: '100vh' }}>
+              Загрузка модуля «Электрощиты DIN»...
+            </div>
+          }
+        >
+          <ElectricalWorkspace
+            projectName={currentProjectName}
+            saveStatus={projectSaveStatus}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onOpenProjectManager={handleOpenProjectManager}
+            onManualSave={handleManualSave}
+          />
+        </Suspense>
+        <ProjectManager />
+      </>
+    );
+  }
+
   return (
     <div className="app-shell">
       <TopBar
@@ -270,15 +308,19 @@ export const App: React.FC = () => {
         onManualSave={handleManualSave}
       />
       {mode === 'dc' ? (
-        <DatacenterWorkspace
-          onRegisterScreenshot={registerScreenshot}
-          onRegisterDragDrop={registerDragDrop}
-          onViewportDragOver={handleViewportDragOver}
-          onViewportDrop={handleViewportDrop}
-        />
+        <Suspense fallback={<div className="pm-loading">Загрузка Зала ЦОД...</div>}>
+          <DatacenterWorkspace
+            onRegisterScreenshot={registerScreenshot}
+            onRegisterDragDrop={registerDragDrop}
+            onViewportDragOver={handleViewportDragOver}
+            onViewportDrop={handleViewportDrop}
+          />
+        </Suspense>
       ) : mode === 'gost' ? (
         <main className="workspace">
-          <GostDrawingWorkspace />
+          <Suspense fallback={<div className="pm-loading">Загрузка чертежа ГОСТ...</div>}>
+            <GostDrawingWorkspace />
+          </Suspense>
         </main>
       ) : (
         <main className="workspace">

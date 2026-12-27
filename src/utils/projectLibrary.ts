@@ -1,4 +1,5 @@
 import { resolveDeviceTemplate } from '../data/catalog';
+import { resolveDinTemplate } from '../modules/electrical/catalog';
 import { RackProjectFile } from '../types/rack';
 import { computeRackStats } from './geometry';
 
@@ -13,7 +14,7 @@ export interface StoredProjectRecord {
   name: string;
   folderId: string | null;
   starred?: boolean;
-  kind: 'rack' | 'datacenter';
+  kind: 'rack' | 'datacenter' | 'electrical';
   createdAt: string;
   updatedAt: string;
   /** Compact transparent WebP/PNG or SVG data URL for project card thumbnail */
@@ -199,9 +200,24 @@ export async function deleteFolder(id: string): Promise<void> {
 }
 
 export function computeProjectMeta(data: RackProjectFile): {
-  kind: 'rack' | 'datacenter';
+  kind: 'rack' | 'datacenter' | 'electrical';
   meta: StoredProjectRecord['meta'];
 } {
+  if (data.electrical) {
+    const enc = data.electrical.enclosure;
+    const mods = data.electrical.modules ?? [];
+    const totalLoadW = mods.reduce((sum, m) => sum + Math.max(0, m.loadW ?? 0), 0);
+    return {
+      kind: 'electrical',
+      meta: {
+        units: enc.totalModules,
+        rackCount: enc.railsCount,
+        deviceCount: mods.length,
+        cableCount: mods.filter((m) => Boolean(m.cableMm2)).length,
+        powerW: Math.round(totalLoadW * 0.65),
+      },
+    };
+  }
   if (data.datacenter && data.datacenter.racks.length > 0) {
     let deviceCount = 0;
     let cableCount = data.datacenter.links.length;
@@ -297,6 +313,51 @@ export function generateSchematicThumbnail(
   const rackShellStroke = isLight ? '#94a3b8' : '#64748b';
   const rackInnerFill = isLight ? '#f1f5f9' : '#0f141c';
   const textMuted = isLight ? '#475569' : '#94a3b8';
+
+  if (data.electrical) {
+    const enc = data.electrical.enclosure;
+    const mods = data.electrical.modules ?? [];
+    const boxW = 248;
+    const boxH = 162;
+    const bx = (w - boxW) / 2;
+    const by = 18;
+    const rails = Math.max(1, Math.min(4, enc.railsCount));
+    const railStepY = (boxH - 28) / rails;
+    const slotW = (boxW - 24) / Math.max(1, enc.modulesPerRail);
+
+    const railLines = Array.from({ length: rails }, (_, ri) => {
+      const ry = by + 16 + ri * railStepY + railStepY / 2;
+      return `<rect x="${bx + 12}" y="${(ry - 3).toFixed(1)}" width="${boxW - 24}" height="6" rx="1" fill="#64748b" fill-opacity="0.45"/>`;
+    }).join('');
+
+    const modRects = mods
+      .map((m) => {
+        if (m.railIndex >= rails) return '';
+        const tpl = resolveDinTemplate(m.templateId);
+        const wm = tpl?.widthM ?? 1;
+        const x = bx + 12 + m.slotM * slotW + 0.8;
+        const mw = Math.max(4, wm * slotW - 1.6);
+        const mh = Math.min(28, railStepY - 7);
+        const y = by + 16 + m.railIndex * railStepY + (railStepY - mh) / 2;
+        const accent = tpl?.accentColor ?? '#f59e0b';
+        return `<g>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${mw.toFixed(1)}" height="${mh.toFixed(1)}" rx="1.5" fill="${isLight ? '#ffffff' : '#e2e8f0'}" stroke="#64748b" stroke-width="0.7"/>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${mw.toFixed(1)}" height="3" rx="1" fill="${accent}"/>
+        </g>`;
+      })
+      .join('');
+
+    const subText = `${enc.totalModules}М · ${enc.supplyType === '3p-400' ? '380В' : '230В'} · ${enc.earthing.toUpperCase()}`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}">
+      <rect width="${w}" height="${h}" fill="${bgColor}"/>
+      <rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="7" fill="${rackShellFill}" stroke="#f59e0b" stroke-width="2"/>
+      <rect x="${bx + 8}" y="${by + 10}" width="${boxW - 16}" height="${boxH - 20}" rx="4" fill="${rackInnerFill}"/>
+      ${railLines}
+      ${modRects}
+      <text x="${w / 2}" y="${h - 8}" text-anchor="middle" fill="${textMuted}" font-size="11" font-family="Consolas,monospace">${subText}</text>
+    </svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
 
   if (isDc && data.datacenter) {
     const rowA = data.datacenter.racks.filter((r) => r.row !== 'B').slice(0, 4);

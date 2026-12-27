@@ -1,0 +1,635 @@
+/* === Electrical Panel Module (v2.0-alpha) — Isolated Scoped Styles === */
+
+.elec-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+
+.elec-disclaimer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 14px;
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.4);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.elec-disclaimer-bar strong {
+  color: #f59e0b;
+}
+
+.elec-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Center DIN Enclosure Stage */
+.elec-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(circle at 50% 25%, rgba(56, 189, 248, 0.06), transparent 62%),
+    var(--bg-canvas);
+  overflow: hidden;
+  position: relative;
+}
+
+.elec-stage-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 20px 24px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.elec-enclosure-frame {
+  background: var(--bg-panel);
+  border: 2px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 16px 18px 18px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 580px;
+}
+
+.elec-enclosure-frame.nku {
+  border-color: #64748b;
+  background: linear-gradient(180deg, rgba(100, 116, 139, 0.12), var(--bg-panel));
+}
+
+.elec-enclosure-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.elec-enclosure-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.elec-enclosure-title strong {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.elec-enclosure-title span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.elec-busbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.elec-bus-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 10.5px;
+}
+
+.elec-bus-pill.n-bus {
+  background: rgba(37, 99, 235, 0.18);
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  color: #60a5fa;
+}
+
+.elec-bus-pill.pe-bus {
+  background: rgba(22, 163, 74, 0.18);
+  border: 1px solid rgba(34, 197, 94, 0.55);
+  color: #4ade80;
+}
+
+.elec-bus-pill.pe-disabled {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px dashed rgba(245, 158, 11, 0.65);
+  color: #fbbf24;
+}
+
+[data-theme='light'] .elec-bus-pill.n-bus {
+  color: #1d4ed8;
+}
+
+[data-theme='light'] .elec-bus-pill.pe-bus {
+  color: #15803d;
+}
+
+[data-theme='light'] .elec-bus-pill.pe-disabled {
+  color: #b45309;
+}
+
+/* Single DIN Rail 35mm Row */
+.elec-rail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.elec-rail-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.elec-rail-track {
+  position: relative;
+  height: 124px;
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  overflow: visible;
+}
+
+.elec-din-metal-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 22px;
+  transform: translateY(-50%);
+  background: linear-gradient(180deg, #94a3b8 0%, #cbd5e1 22%, #64748b 50%, #cbd5e1 78%, #475569 100%);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.elec-slot-cell {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-right: 1px dashed rgba(148, 163, 184, 0.18);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 3px;
+  font-size: 9px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  transition: background 0.12s;
+}
+
+.elec-slot-cell.hover-ok {
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid #10b981;
+}
+
+.elec-slot-cell.hover-bad {
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid #ef4444;
+}
+
+/* Realistic 2D DIN Module Card */
+.elec-din-module {
+  position: absolute;
+  top: 6px;
+  bottom: 16px;
+  border-radius: 5px;
+  border: 1.5px solid #94a3b8;
+  background: #eef2f6;
+  color: #0f172a;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 4px 3px 5px;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  transition: transform 0.1s, box-shadow 0.12s, opacity 0.15s;
+  z-index: 3;
+}
+
+.elec-din-module:hover {
+  z-index: 5;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.36);
+}
+
+.elec-din-module.selected {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.65), 0 8px 18px rgba(0, 0, 0, 0.35);
+  z-index: 6;
+}
+
+.elec-din-module.has-error {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.72), 0 6px 14px rgba(239, 68, 68, 0.28);
+}
+
+.elec-din-module.de-energized {
+  opacity: 0.56;
+  filter: grayscale(0.35);
+}
+
+.elec-mod-phase-bar {
+  height: 4px;
+  border-radius: 2px;
+  width: 100%;
+}
+
+.elec-mod-vendor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  font-size: 8px;
+  font-weight: 800;
+  color: #334155;
+  padding: 0 2px;
+  overflow: hidden;
+}
+
+.elec-mod-rating {
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.elec-mod-toggle-btn {
+  margin: 2px auto;
+  width: 78%;
+  height: 22px;
+  border-radius: 3px;
+  border: 1px solid #334155;
+  background: #1e293b;
+  color: #f8fafc;
+  font-size: 8.5px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.16);
+}
+
+.elec-mod-toggle-btn.off {
+  background: #475569;
+  color: #cbd5e1;
+}
+
+.elec-mod-status-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #ef4444;
+}
+
+.elec-mod-status-led.off {
+  background: #22c55e;
+}
+
+.elec-mod-label {
+  font-size: 8.5px;
+  font-weight: 700;
+  text-align: center;
+  color: #1e293b;
+  line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 1px;
+}
+
+.elec-mod-cable-chip {
+  font-size: 8px;
+  font-family: var(--font-mono);
+  text-align: center;
+  color: #475569;
+  background: rgba(15, 23, 42, 0.07);
+  border-radius: 3px;
+  padding: 1px 2px;
+}
+
+.elec-mod-err-dot {
+  position: absolute;
+  top: -6px;
+  right: -5px;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+/* Bottom Telemetry & Phase Balance Strip */
+.elec-bottom-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.elec-phase-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.elec-phase-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.elec-phase-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+/* Human Hint Card */
+.elec-human-hint-box {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--text-primary);
+}
+
+.elec-human-hint-box strong {
+  display: block;
+  margin-bottom: 3px;
+  color: #10b981;
+  font-size: 11px;
+}
+
+/* PUE Issues List */
+.elec-issue-card {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  border-left-width: 3px;
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.elec-issue-card.error {
+  border-left-color: #ef4444;
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.elec-issue-card.warning {
+  border-left-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.elec-issue-card.info {
+  border-left-color: #38bdf8;
+}
+
+.elec-issue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.elec-issue-card strong {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.elec-issue-card p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--text-secondary);
+}
+
+.elec-issue-fix {
+  font-size: 10.5px;
+  color: #10b981;
+  font-weight: 600;
+}
+
+/* Wizard Modal */
+.elec-wizard-modal {
+  width: min(860px, 95vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.elec-wizard-body {
+  padding: 14px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.elec-preset-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.elec-wizard-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 14px;
+}
+
+.elec-wizard-section {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.elec-wizard-section h3 {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.elec-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.elec-chip {
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.elec-chip.active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.16);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.elec-tnc-box {
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.elec-tnc-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #f59e0b;
+}
+
+.elec-tnc-box p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.elec-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.elec-consumers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 330px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.elec-consumer-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.elec-consumer-row input {
+  margin-top: 2px;
+}
+
+.elec-consumer-row strong {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.elec-consumer-row span {
+  display: block;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.elec-wizard-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.elec-wizard-preview-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+}
+
+.elec-wizard-preview-text span {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 820px) {
+  .elec-wizard-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,3 +1,5 @@
+import type { ElectricalProjectData } from '../modules/electrical/types';
+
 export type DeviceCategory =
   | 'switches'
   | 'routers'
@@ -52,7 +54,7 @@ export type RearDoorType = 'none' | 'mesh' | 'solid';
 
 export type CameraPreset = 'iso' | 'front' | 'rear' | 'side';
 
-export type AppMode = 'build' | '2d' | 'cable' | 'gost' | 'dc';
+export type AppMode = 'build' | '2d' | 'cable' | 'gost' | 'dc' | 'electrical';
 
 export type DatacenterLayout = 'cold-aisle' | 'single-row';
 export type DatacenterRow = 'A' | 'B';
@@ -333,4 +335,5 @@ export interface RackProjectFile {
   gost?: GostSettings;
   customTemplates?: DeviceTemplate[];
   datacenter?: DatacenterProjectData;
+  electrical?: ElectricalProjectData;
 }

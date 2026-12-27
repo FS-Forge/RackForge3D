@@ -7,6 +7,7 @@ import {
   unregisterCustomTemplate,
 } from '../data/catalog';
 import { FULL_47U_CABLES, FULL_47U_DEVICES, FULL_47U_RACK } from '../data/preset47u';
+import { useElectricalStore } from '../modules/electrical/useElectricalStore';
 import { RackConfig } from '../types/rack';
 import {
   buildTowerUpsData,
@@ -120,6 +121,21 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     })),
 
   openStoredProject: (id, name, data) => {
+    if (data.electrical) {
+      useElectricalStore.getState().loadElectricalProject(data.electrical);
+      set({
+        currentProjectId: id,
+        currentProjectName: name,
+        projectManagerOpen: false,
+        mode: 'electrical',
+        historyPast: [],
+        historyFuture: [],
+        projectSaveStatus: 'saved',
+        lastSavedAt: data.savedAt || new Date().toISOString(),
+        statusToast: `Открыт электрощит: ${name}`,
+      });
+      return;
+    }
     get().importProject(data);
     const hasDc = Boolean(data.datacenter && Array.isArray(data.datacenter.racks) && data.datacenter.racks.length > 0);
     set({
@@ -518,6 +534,17 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
 
   exportProject: () => {
     const state = get();
+    if (state.mode === 'electrical') {
+      const elecData = useElectricalStore.getState().exportElectricalProject();
+      return {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        rack: { ...state.rack, name: elecData.enclosure.name },
+        devices: [],
+        cables: [],
+        electrical: elecData,
+      };
+    }
     const syncedDcRacks =
       state.activeRackId && state.dcRacks.length > 0
         ? state.dcRacks.map((r) =>

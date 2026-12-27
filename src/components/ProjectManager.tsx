@@ -44,7 +44,7 @@ import {
   StoredProjectRecord,
 } from '../utils/projectLibrary';
 
-type FilterScope = 'all' | 'starred' | 'rack' | 'datacenter' | `folder:${string}`;
+type FilterScope = 'all' | 'starred' | 'rack' | 'datacenter' | 'electrical' | `folder:${string}`;
 type SortMode = 'updated' | 'name' | 'power';
 
 interface TemplateOption {
@@ -52,7 +52,7 @@ interface TemplateOption {
   title: string;
   subtitle: string;
   badge: string;
-  kind: 'rack' | 'datacenter';
+  kind: 'rack' | 'datacenter' | 'electrical';
 }
 
 const TEMPLATE_OPTIONS: TemplateOption[] = [
@@ -97,6 +97,27 @@ const TEMPLATE_OPTIONS: TemplateOption[] = [
     subtitle: '2 ряда стоек, холодный коридор, InRow, кабельросты',
     badge: 'ЦОД 2×2',
     kind: 'datacenter',
+  },
+  {
+    id: 'elec-apt-230',
+    title: 'Электрощит квартиры (230В)',
+    subtitle: 'DIN-рейки, TN-C-S, УЗО 30/10 мА, РКН, Мастер-выключатель',
+    badge: 'DIN · 230В',
+    kind: 'electrical',
+  },
+  {
+    id: 'elec-old-fund-tnc',
+    title: 'Щит старого фонда (2 провода)',
+    subtitle: 'Режим TN-C (L+N без PE), 3 жилы «на вырост», защита Анти-авось',
+    badge: 'TN-C · L+N',
+    kind: 'electrical',
+  },
+  {
+    id: 'elec-house-380',
+    title: 'Электрощит дома (380В, 15 кВт)',
+    subtitle: '3 фазы L1/L2/L3 с автобалансом, кросс-модуль, 4P/2P УЗО',
+    badge: 'DIN · 380В',
+    kind: 'electrical',
   },
 ];
 
@@ -300,12 +321,13 @@ export const ProjectManager: React.FC = () => {
       if (scope === 'starred' && !p.starred) return false;
       if (scope === 'rack' && p.kind !== 'rack') return false;
       if (scope === 'datacenter' && p.kind !== 'datacenter') return false;
+      if (scope === 'electrical' && p.kind !== 'electrical') return false;
       if (scope.startsWith('folder:')) {
         const fid = scope.slice('folder:'.length);
         if (p.folderId !== fid) return false;
       }
       if (q) {
-        const hay = `${p.name} ${p.data.rack?.name ?? ''} ${p.kind === 'datacenter' ? 'цод зал' : 'шкаф стойка'}`.toLowerCase();
+        const hay = `${p.name} ${p.data.rack?.name ?? ''} ${p.kind === 'datacenter' ? 'цод зал' : p.kind === 'electrical' ? 'щит электрощит din электрика' : 'шкаф стойка'}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -328,6 +350,7 @@ export const ProjectManager: React.FC = () => {
     if (scope === 'starred') return 'Избранные проекты';
     if (scope === 'rack') return 'Шкафы 19"';
     if (scope === 'datacenter') return 'Залы ЦОД';
+    if (scope === 'electrical') return 'Электрощиты (DIN)';
     if (scope.startsWith('folder:')) {
       const fid = scope.slice('folder:'.length);
       return folders.find((f) => f.id === fid)?.name ?? 'Папка';
@@ -344,7 +367,7 @@ export const ProjectManager: React.FC = () => {
   const handleStartCreate = () => {
     const activeFolderId = scope.startsWith('folder:') ? scope.slice('folder:'.length) : '';
     setNewFolderId(activeFolderId);
-    setNewTemplate('empty-42u');
+    setNewTemplate(scope === 'electrical' ? 'elec-apt-230' : 'empty-42u');
     setNewName('');
     setCreateOpen(true);
   };
@@ -415,6 +438,7 @@ export const ProjectManager: React.FC = () => {
     const clonedData: RackProjectFile = JSON.parse(JSON.stringify(proj.data));
     if (clonedData.rack) clonedData.rack.name = copyName;
     if (clonedData.datacenter?.config) clonedData.datacenter.config.name = copyName;
+    if (clonedData.electrical?.enclosure) clonedData.electrical.enclosure.name = copyName;
     const copy: StoredProjectRecord = {
       ...proj,
       id: makeProjectId('proj'),
@@ -465,6 +489,14 @@ export const ProjectManager: React.FC = () => {
             },
           }
         : {}),
+      ...(proj.data.electrical
+        ? {
+            electrical: {
+              ...proj.data.electrical,
+              enclosure: { ...proj.data.electrical.enclosure, name: trimmed },
+            },
+          }
+        : {}),
     };
     const updated: StoredProjectRecord = {
       ...proj,
@@ -499,11 +531,18 @@ export const ProjectManager: React.FC = () => {
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        const parsed = JSON.parse(String(reader.result)) as RackProjectFile;
-        if (!parsed.rack || !Array.isArray(parsed.devices)) {
+        const rawParsed = JSON.parse(String(reader.result));
+        let parsed: RackProjectFile;
+        if (rawParsed && rawParsed.enclosure && Array.isArray(rawParsed.modules) && !rawParsed.rack) {
+          parsed = createTemplateProjectFile('elec-apt-230', rawParsed.enclosure.name);
+          parsed.electrical = rawParsed;
+        } else if (rawParsed && rawParsed.rack && Array.isArray(rawParsed.devices)) {
+          parsed = rawParsed as RackProjectFile;
+        } else {
           throw new Error('Неверный формат');
         }
         const name =
+          parsed.electrical?.enclosure?.name ||
           parsed.datacenter?.config?.name ||
           parsed.rack.name ||
           file.name.replace(/\.json$/i, '');
@@ -538,6 +577,7 @@ export const ProjectManager: React.FC = () => {
 
   const rackCount = projects.filter((p) => p.kind === 'rack').length;
   const dcCount = projects.filter((p) => p.kind === 'datacenter').length;
+  const elecCount = projects.filter((p) => p.kind === 'electrical').length;
   const starredCount = projects.filter((p) => p.starred).length;
 
   return (
@@ -646,6 +686,15 @@ export const ProjectManager: React.FC = () => {
                   <Building2 size={14} />
                   <span>Залы ЦОД</span>
                   <span className="pm-count-badge">{dcCount}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`pm-nav-item ${scope === 'electrical' ? 'active' : ''}`}
+                  onClick={() => setScope('electrical')}
+                >
+                  <Zap size={14} />
+                  <span>Электрощиты (DIN)</span>
+                  <span className="pm-count-badge">{elecCount}</span>
                 </button>
                 <button
                   type="button"
@@ -829,7 +878,7 @@ export const ProjectManager: React.FC = () => {
                     </div>
                     <div className="pm-card-caption">
                       <div className="pm-card-title">Новый проект</div>
-                      <div className="pm-card-meta">Шкаф 19&quot; или Зал ЦОД</div>
+                      <div className="pm-card-meta">Шкаф 19&quot;, ЦОД или Электрощит DIN</div>
                     </div>
                   </button>
 
@@ -855,7 +904,9 @@ export const ProjectManager: React.FC = () => {
                           <span className={`pm-kind-badge ${proj.kind}`}>
                             {proj.kind === 'datacenter'
                               ? `ЦОД · ${proj.meta.rackCount} ст.`
-                              : `${proj.meta.units}U`}
+                              : proj.kind === 'electrical'
+                                ? `DIN · ${proj.meta.units}М`
+                                : `${proj.meta.units}U`}
                           </span>
                           {isCurrent && <span className="pm-open-dot">Открыт</span>}
                           <div className="pm-thumb-actions">
@@ -976,7 +1027,9 @@ export const ProjectManager: React.FC = () => {
                               <span className={`pm-kind-pill ${proj.kind}`}>
                                 {proj.kind === 'datacenter'
                                   ? `ЦОД (${proj.meta.rackCount} ст.)`
-                                  : `Шкаф ${proj.meta.units}U`}
+                                  : proj.kind === 'electrical'
+                                    ? `Электрощит ${proj.meta.units}М`
+                                    : `Шкаф ${proj.meta.units}U`}
                               </span>
                             </td>
                             <td className="mono">{proj.meta.deviceCount}</td>
@@ -1257,7 +1310,7 @@ export const ProjectManager: React.FC = () => {
                       <div className="pm-tpl-top">
                         {tpl.kind === 'datacenter' ? (
                           <Building2 size={15} />
-                        ) : tpl.id === 'tower-ups-32u' ? (
+                        ) : tpl.kind === 'electrical' || tpl.id === 'tower-ups-32u' ? (
                           <Zap size={15} />
                         ) : (
                           <Server size={15} />

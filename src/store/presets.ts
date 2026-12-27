@@ -1,6 +1,12 @@
 import { FULL_47U_CABLES, FULL_47U_DEVICES, FULL_47U_RACK } from '../data/preset47u';
 import { createDatacenter2x2Preset } from '../data/presetDatacenter';
 import {
+  createHouse3PhaseWizardInput,
+  createOldFundWizardInput,
+  DEFAULT_WIZARD_INPUT,
+  generatePanelFromWizard,
+} from '../modules/electrical/wizardGenerator';
+import {
   CableConnection,
   GostSettings,
   PlacedDevice,
@@ -261,7 +267,10 @@ export type ProjectTemplateId =
   | 'demo-24u'
   | 'tower-ups-32u'
   | 'full-47u'
-  | 'datacenter-2x2';
+  | 'datacenter-2x2'
+  | 'elec-apt-230'
+  | 'elec-old-fund-tnc'
+  | 'elec-house-380';
 
 export function buildTowerUpsData(): { rack: RackConfig; devices: PlacedDevice[]; cables: CableConnection[] } {
   const rack: RackConfig = {
@@ -347,6 +356,35 @@ export function createTemplateProjectFile(
 ): RackProjectFile {
   const savedAt = new Date().toISOString();
   const title = customName?.trim();
+
+  if (
+    template === 'elec-apt-230' ||
+    template === 'elec-old-fund-tnc' ||
+    template === 'elec-house-380'
+  ) {
+    const wiz =
+      template === 'elec-old-fund-tnc'
+        ? createOldFundWizardInput()
+        : template === 'elec-house-380'
+          ? createHouse3PhaseWizardInput()
+          : DEFAULT_WIZARD_INPUT;
+    const generated = generatePanelFromWizard(wiz);
+    const panelName = title || generated.enclosure.name;
+    return {
+      version: 1,
+      savedAt,
+      rack: { ...DEMO_RACK, name: panelName },
+      devices: [],
+      cables: [],
+      electrical: {
+        version: 1,
+        savedAt,
+        enclosure: { ...generated.enclosure, name: panelName },
+        modules: generated.modules,
+        wizardInput: wiz,
+      },
+    };
+  }
 
   if (template === 'datacenter-2x2') {
     const preset = createDatacenter2x2Preset();

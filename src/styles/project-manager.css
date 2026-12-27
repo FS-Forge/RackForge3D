@@ -860,6 +860,21 @@
   color: #1d4ed8;
 }
 
+.pm-kind-pill.electrical {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+[data-theme='light'] .pm-kind-pill.electrical {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.pm-kind-badge.electrical {
+  background: rgba(245, 158, 11, 0.88);
+  color: #0f172a;
+}
+
 .pm-list-actions {
   display: flex;
   gap: 2px;
