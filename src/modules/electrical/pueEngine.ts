@@ -50,6 +50,7 @@ export function runPueAudit(
 
   const totalModulesUsed = modules.reduce((acc, m) => {
     const tpl = resolveDinTemplate(m.templateId);
+    if (tpl?.kind === 'blank') return acc; // Blanking plates occupy reserve slots cleanly
     return acc + (tpl?.widthM ?? 1);
   }, 0);
   const totalModulesCapacity = Math.max(1, enclosure.railsCount * enclosure.modulesPerRail);

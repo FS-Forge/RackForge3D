@@ -43,7 +43,11 @@ import {
   exportStandaloneHtml,
 } from '../utils/export';
 import { ExcelEstimateModal } from './ExcelEstimateModal';
-import { HelpGuideModal, InteractiveTourOverlay } from './HelpGuideModal';
+import {
+  FirstLaunchTourPrompt,
+  HelpGuideModal,
+  InteractiveTourOverlay,
+} from './HelpGuideModal';
 import { LabelsAndSearchModal } from './LabelsAndSearchModal';
 import { ProjectAuditModal } from './ProjectAuditModal';
 import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
@@ -75,7 +79,22 @@ export const TopBar: React.FC<TopBarProps> = ({
     tab: 'search' | 'labels';
   }>({ open: false, tab: 'search' });
   const [tourActive, setTourActive] = useState(false);
+  const [tourPromptOpen, setTourPromptOpen] = useState(false);
   const [exportingHtml, setExportingHtml] = useState(false);
+  const projectManagerOpen = useRackStore((s) => s.projectManagerOpen);
+
+  useEffect(() => {
+    if (projectManagerOpen || typeof window === 'undefined') return;
+    if (window.localStorage.getItem('rackforge-rack-tour-seen-v2') === '1') return;
+    const t = window.setTimeout(() => setTourPromptOpen(true), 600);
+    return () => window.clearTimeout(t);
+  }, [projectManagerOpen]);
+
+  const markRackTourSeen = () => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('rackforge-rack-tour-seen-v2', '1');
+    }
+  };
 
   useEffect(() => {
     if (!bgMenuOpen && !fileMenuOpen) return;
@@ -313,47 +332,52 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="topbar-right">
-        <button
-          type="button"
-          className={`tool-btn ${thermalMode ? 'thermal-active' : ''}`}
-          onClick={toggleThermalMode}
-          title="Включить 3D-теплокарту шкафа, расчёт охлаждения и потоки воздуха"
+        <div
+          data-tour="rack-analysis-btns"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
         >
-          <Flame size={14} />
-          Теплокарта
-        </button>
+          <button
+            type="button"
+            className={`tool-btn ${thermalMode ? 'thermal-active' : ''}`}
+            onClick={toggleThermalMode}
+            title="Включить 3D-теплокарту шкафа, расчёт охлаждения и потоки воздуха"
+          >
+            <Flame size={14} />
+            Теплокарта
+          </button>
 
-        <button
-          type="button"
-          className={`tool-btn ${showNotes ? 'notes-active' : ''}`}
-          onClick={toggleShowNotes}
-          title={
-            showNotes
-              ? 'Скрыть стикеры и заметки на оборудовании и шкафах (ПКМ → заметка)'
-              : 'Показать стикеры и заметки на оборудовании и шкафах'
-          }
-        >
-          <StickyNote size={14} />
-          Стикеры
-          {notesCount > 0 && <span className="notes-count-pill">{notesCount}</span>}
-        </button>
+          <button
+            type="button"
+            className={`tool-btn ${showNotes ? 'notes-active' : ''}`}
+            onClick={toggleShowNotes}
+            title={
+              showNotes
+                ? 'Скрыть стикеры и заметки на оборудовании и шкафах (ПКМ → заметка)'
+                : 'Показать стикеры и заметки на оборудовании и шкафах'
+            }
+          >
+            <StickyNote size={14} />
+            Стикеры
+            {notesCount > 0 && <span className="notes-count-pill">{notesCount}</span>}
+          </button>
 
-        <button
-          type="button"
-          className={`tool-btn ${auditSummary.errors > 0 ? 'audit-has-errors' : auditSummary.warnings > 0 ? 'audit-has-warns' : ''}`}
-          onClick={() => setAuditOpen(true)}
-          title="Инженерный аудит проекта: питание, A+B, PDU, ИБП, центр тяжести, патч-корды и M6"
-        >
-          {auditSummary.errors > 0 ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
-          Аудит
-          {(auditSummary.errors > 0 || auditSummary.warnings > 0) && (
-            <span
-              className={`audit-badge ${auditSummary.errors > 0 ? 'error' : 'warning'}`}
-            >
-              {auditSummary.errors > 0 ? auditSummary.errors : auditSummary.warnings}
-            </span>
-          )}
-        </button>
+          <button
+            type="button"
+            className={`tool-btn ${auditSummary.errors > 0 ? 'audit-has-errors' : auditSummary.warnings > 0 ? 'audit-has-warns' : ''}`}
+            onClick={() => setAuditOpen(true)}
+            title="Инженерный аудит проекта: питание, A+B, PDU, ИБП, глубина +110 мм, PoE и автокомпоновка"
+          >
+            {auditSummary.errors > 0 ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
+            Аудит
+            {(auditSummary.errors > 0 || auditSummary.warnings > 0) && (
+              <span
+                className={`audit-badge ${auditSummary.errors > 0 ? 'error' : 'warning'}`}
+              >
+                {auditSummary.errors > 0 ? auditSummary.errors : auditSummary.warnings}
+              </span>
+            )}
+          </button>
+        </div>
 
         <button
           type="button"
@@ -366,6 +390,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
+          data-tour="help-btn"
           className="icon-btn"
           onClick={() => setHelpOpen(true)}
           title="Быстрый старт, шпаргалка клавиш и интерактивный тур"
@@ -601,7 +626,26 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       <InteractiveTourOverlay
         active={tourActive}
-        onFinish={() => setTourActive(false)}
+        onFinish={() => {
+          markRackTourSeen();
+          setTourActive(false);
+        }}
+      />
+
+      <FirstLaunchTourPrompt
+        open={tourPromptOpen}
+        title="Добро пожаловать в RackForge 3D"
+        description="Пройдите короткий интерактивный тур по сборке шкафов, трассировке кабелей, теплокарте, аудиту и экспорту — займёт меньше минуты. В конце покажем, где в любой момент открыть справку и горячие клавиши."
+        stepsCount={8}
+        onStart={() => {
+          markRackTourSeen();
+          setTourPromptOpen(false);
+          setTourActive(true);
+        }}
+        onDismiss={() => {
+          markRackTourSeen();
+          setTourPromptOpen(false);
+        }}
       />
     </header>
   );

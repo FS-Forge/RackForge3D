@@ -12,10 +12,12 @@ import {
   Download,
   Flame,
   FolderKanban,
+  HelpCircle,
   Info,
   Layers,
   LayoutGrid,
   Moon,
+  Move,
   Palette,
   Plus,
   Power,
@@ -35,6 +37,10 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  FirstLaunchTourPrompt,
+  InteractiveTourOverlay,
+} from '../../components/HelpGuideModal';
+import {
   CANVAS_BG_PRESETS,
   resolveCanvasBgColor,
   useRackStore,
@@ -47,7 +53,15 @@ import {
 } from './catalog';
 import { DinModuleThumbnail } from './DinModuleThumbnail';
 import './electrical.css';
-import { ElecCameraPreset, ElectricalScene3D } from './ElectricalScene3D';
+import {
+  ELECTRICAL_TOUR_STEPS,
+  ElectricalHelpModal,
+} from './ElectricalHelpModal';
+import {
+  DinDragDropHandlers,
+  ElecCameraPreset,
+  ElectricalScene3D,
+} from './ElectricalScene3D';
 import { ElectricalWizardModal } from './ElectricalWizardModal';
 import { mapOutgoingCablesToGlands } from './glandLayout';
 import { OutgoingCableDialog } from './OutgoingCableDialog';
@@ -107,7 +121,7 @@ const DIN_CAT_GROUPS: { id: DinCatGroup; label: string }[] = [
   { id: 'mcb', label: 'Автоматические выключатели (ВА)' },
   { id: 'diff', label: 'УЗО и Дифавтоматы (АВДТ)' },
   { id: 'protect', label: 'РКН, Рубильники, Контакторы, УЗИП' },
-  { id: 'aux', label: 'Кросс-модули, Счётчики, БП и Шины' },
+  { id: 'aux', label: 'Кросс-модули, Счётчики, БП, Шины и Заглушки' },
 ];
 
 const VENDOR_ORDER: DinVendor[] = ['IEK', 'EKF', 'DEKraft', 'CHINT', 'Systeme Electric'];
@@ -196,9 +210,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   onManualSave,
 }) => {
   const bgPopoverRef = useRef<HTMLDivElement | null>(null);
+  const dinDragDropRef = useRef<DinDragDropHandlers | null>(null);
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [leftTab, setLeftTab] = useState<'catalog' | 'enclosure' | 'wires'>('catalog');
   const [rightTab, setRightTab] = useState<'inspector' | 'testbench'>('inspector');
+  const [movingModuleId, setMovingModuleId] = useState<string | null>(null);
 
   // Catalog search, accordions & pill filters (matching rack LeftPanel!)
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -212,10 +228,26 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [curveFilter, setCurveFilter] = useState<'all' | 'B' | 'C'>('all');
   const [diffFilter, setDiffFilter] = useState<'all' | '10' | '30' | '100'>('all');
 
-  // Modals & Popovers
+  // Modals, Tour & Popovers
   const [wizardOpen, setWizardOpen] = useState(false);
   const [pueModalOpen, setPueModalOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
+  const [tourPromptOpen, setTourPromptOpen] = useState(false);
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.localStorage.getItem('rackforge-elec-tour-seen-v1') === '1') return;
+    const t = window.setTimeout(() => setTourPromptOpen(true), 600);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  const markElecTourSeen = () => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('rackforge-elec-tour-seen-v1', '1');
+    }
+  };
 
   // 3D display toggles (controlled cleanly from LeftPanel "Щит" tab, just like racks!)
   const [elecCamPreset, setElecCamPreset] = useState<ElecCameraPreset>('iso');
@@ -351,8 +383,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
       }
       if (e.key === 'Escape') {
         cancelPendingTerminal();
+        setMovingModuleId(null);
         if (wiringMode) setWiringMode(false);
         if (pueModalOpen) setPueModalOpen(false);
+        if (helpOpen) setHelpOpen(false);
+        if (tourPromptOpen) setTourPromptOpen(false);
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -773,7 +808,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         </div>
 
         <div className="topbar-center">
-          <div className="segmented" role="tablist" aria-label="Режим работы щита">
+          <div className="segmented" role="tablist" aria-label="Режим работы щита" data-tour="elec-mode-tabs">
             <button
               type="button"
               className={`seg-btn ${viewMode === '2d' && !wiringMode ? 'active' : ''}`}
@@ -805,6 +840,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         <div className="topbar-right">
           <button
             type="button"
+            data-tour="elec-wizard-btn"
             className="tool-btn"
             onClick={() => setWizardOpen(true)}
             title="Мастер щитка — пошаговая безопасная автосборка по ПУЭ"
@@ -815,6 +851,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
           <button
             type="button"
+            data-tour="elec-testbench-btn"
             className={`tool-btn ${sim.active ? 'elec-sim-active' : ''}`}
             onClick={handleToggleTestBench}
             title="Интерактивный тест-стенд: приборы в розетки, кривые B/C/D, КЗ, УЗО, обрыв нуля 380В"
@@ -825,6 +862,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
           <button
             type="button"
+            data-tour="elec-pue-btn"
             className={`tool-btn ${audit.errorCount > 0 ? 'audit-has-errors' : audit.warningCount > 0 ? 'audit-has-warns' : ''}`}
             onClick={() => setPueModalOpen(true)}
             title="Инженерный аудит ПУЭ «Анти-авось»: кабели, УЗО, PE, ПуГВ, баланс фаз"
@@ -836,6 +874,16 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 {audit.errorCount > 0 ? audit.errorCount : audit.warningCount}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            data-tour="elec-help-btn"
+            className="icon-btn"
+            onClick={() => setHelpOpen(true)}
+            title="Быстрый старт, горячие клавиши и интерактивный тур по электрощитам"
+          >
+            <HelpCircle size={15} />
           </button>
 
           {/* Unified Canvas Background Picker (same as Rack TopBar!) */}
@@ -965,7 +1013,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
       <main className="elec-workspace">
         {/* Left Panel: 3 Unified Tabs matching Rack LeftPanel (Каталог / Щит / Провода) */}
-        <aside className="side-panel left-panel">
+        <aside className="side-panel left-panel" data-tour="elec-left-panel">
           <div className="panel-tabs">
             <button
               type="button"
@@ -1008,7 +1056,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 </div>
 
                 <p className="hint-line">
-                  Нажмите «+» для автоустановки на DIN-рейку или перетащите аппарат в 2D.
+                  Перетащите аппарат мышью прямо на DIN-рейку в 3D/2D (можно в разрыв) или нажмите «+».
                 </p>
 
                 {DIN_CAT_GROUPS.map((grp) => {
@@ -1041,12 +1089,15 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                       key={tpl.id}
                       className="catalog-item"
                       draggable
-                      onDragStart={() =>
-                        setDragInfo({ kind: 'catalog', templateId: tpl.id, widthM: tpl.widthM })
-                      }
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/plain', tpl.id);
+                        e.dataTransfer.effectAllowed = 'copy';
+                        setDragInfo({ kind: 'catalog', templateId: tpl.id, widthM: tpl.widthM });
+                      }}
                       onDragEnd={() => {
                         setDragInfo(null);
                         setHoverSlot(null);
+                        dinDragDropRef.current?.onDragLeave();
                       }}
                       onClick={() => addModuleAt(tpl.id)}
                       title={tpl.description}
@@ -1627,7 +1678,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         </aside>
 
         {/* Center Viewport: Unified 3D Stage (matching RackScene + ViewportHud) OR 2D DIN Editor */}
-        <section className="elec-stage" onClick={() => selectModule(null)}>
+        <section className="elec-stage" data-tour="elec-viewport" onClick={() => selectModule(null)}>
           {(sim.fireAlarmModuleIds.length > 0 || sim.appliancesBurned) && (
             <div className="elec-emergency-banner">
               <Flame size={16} />
@@ -1643,7 +1694,31 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
           )}
 
           {viewMode === '3d' ? (
-            <section className="viewport-stage" onClick={(e) => e.stopPropagation()}>
+            <section
+              className="viewport-stage"
+              onClick={(e) => e.stopPropagation()}
+              onDragOver={(e) => {
+                const tplId =
+                  (dragInfo?.kind === 'catalog' ? dragInfo.templateId : null) ||
+                  e.dataTransfer.getData('text/plain');
+                if (!tplId) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+                dinDragDropRef.current?.onDragOverPoint(e.clientX, e.clientY, tplId);
+              }}
+              onDragLeave={() => {
+                dinDragDropRef.current?.onDragLeave();
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const tplId =
+                  e.dataTransfer.getData('text/plain') ||
+                  (dragInfo?.kind === 'catalog' ? dragInfo.templateId : null);
+                if (!tplId) return;
+                dinDragDropRef.current?.onDropPoint(e.clientX, e.clientY, tplId);
+                setDragInfo(null);
+              }}
+            >
               <ElectricalScene3D
                 panels={livePanels}
                 activePanelId={activePanelId}
@@ -1654,6 +1729,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 editingCableId={editingCableId}
                 selectedModuleId={selectedModuleId}
                 selectedWireId={selectedWireId}
+                movingModuleId={movingModuleId}
                 wiringMode={wiringMode}
                 pendingTerminal={pendingTerminal}
                 energizedMap={energizedMap}
@@ -1668,6 +1744,9 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 canvasBgColor={canvasBgColor}
                 cameraPreset={elecCamPreset}
                 cameraTrigger={elecCamTrigger}
+                onRegisterDragDrop={(handlers) => {
+                  dinDragDropRef.current = handlers;
+                }}
                 onSelectPanel={(pid) => selectPanel(pid)}
                 onSelectModule={(id) => {
                   selectModule(id);
@@ -1685,10 +1764,33 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 onAddCableAtSlot={(side, glandSlotId) =>
                   addOutgoingCable({ exitSide: side, glandSlotId })
                 }
+                onDropTemplateAt={(templateId, railIndex, slotM) =>
+                  addModuleAt(templateId, railIndex, slotM)
+                }
+                onMoveModuleAt={(moduleId, railIndex, slotM) =>
+                  moveModule(moduleId, railIndex, slotM)
+                }
+                onCancelMove={() => setMovingModuleId(null)}
               />
 
               {/* Unified Viewport HUD (matching RackScene ViewportHud!) */}
               <div className="viewport-hud">
+                {movingModuleId && (
+                  <div className="action-banner build">
+                    <span>
+                      Перемещение{' '}
+                      <strong>
+                        {modules.find((m) => m.id === movingModuleId)?.label ?? 'модуля'}
+                      </strong>{' '}
+                      — наведите на любую DIN-рейку и кликните (можно ставить в разрыв)
+                    </span>
+                    <button type="button" onClick={() => setMovingModuleId(null)}>
+                      <X size={14} />
+                      Отмена
+                    </button>
+                  </div>
+                )}
+
                 {wiringMode && (
                   <div className="action-banner cable">
                     <span>
@@ -1740,8 +1842,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
                 <div className="hud-bottom-left">
                   {wiringMode
-                    ? 'ЛКМ по клемме А → клемме Б — проложить ПуГВ / Колесо — зум / Esc — выйти из трассировки'
-                    : 'ЛКМ — вращение / Клик по тумблеру или «T» (УЗО) — щёлкнуть / 2×ЛКМ по автомату — выбрать / Колесо — зум'}
+                    ? 'ЛКМ по клемме / жиле на срезе / винту шины N/PE — проложить ПуГВ / Ctrl+Z — отмена / Esc — выйти'
+                    : 'Тянуть корпус ЛКМ — перенос по рейке / Клик тумблер или «T» — щёлкнуть / 2×ЛКМ — выбрать / Ctrl+Z, Ctrl+S, Del, Esc'}
                 </div>
 
                 <div className="hud-telemetry">
@@ -1962,59 +2064,80 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                               }}
                               title={`${mod.label} (${tpl.name})`}
                             >
-                              {sev === 'error' && (
-                                <span className="elec-mod-err-dot" title="Ошибка ПУЭ">
-                                  !
-                                </span>
-                              )}
-                              <div
-                                className="elec-mod-phase-bar"
-                                style={{ backgroundColor: PHASE_COLORS[mod.phase] }}
-                              />
-                              <div className="elec-mod-vendor-row">
-                                <span>{tpl.vendor.slice(0, 6)}</span>
-                                {isRcd ? (
-                                  <button
-                                    type="button"
-                                    className="elec-2d-test-btn"
-                                    title="Кнопка ТЕСТ УЗО — проверить срабатывание"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleTestRcd(mod.id);
-                                    }}
-                                  >
-                                    T
-                                  </button>
-                                ) : (
-                                  <span style={{ color: tpl.accentColor }}>{mod.phase}</span>
-                                )}
-                              </div>
-                              <div className="elec-mod-rating">{ratingBadge}</div>
-                              <button
-                                type="button"
-                                className={`elec-mod-toggle-btn ${mod.isOn ? 'on' : 'off'}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleModuleSwitch(mod.id);
-                                }}
-                                title="Переключить тумблер ВКЛ / ВЫКЛ"
-                              >
-                                <span
-                                  className={`elec-mod-status-led ${mod.isOn ? 'on' : 'off'}`}
-                                />
-                                {mod.isOn ? 'I' : 'O'}
-                              </button>
-                              <div className="elec-mod-label">{mod.label}</div>
-                              {sim.active && (liveA > 0 || thermPct > 5 || isCableHot) ? (
+                              {tpl.kind === 'blank' ? (
                                 <div
-                                  className={`elec-mod-cable-chip ${isCableHot ? 'fire' : liveA > 0 ? 'live' : ''}`}
+                                  style={{
+                                    flex: 1,
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: 4,
+                                    color: '#64748b',
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                  }}
                                 >
-                                  {isCableHot
-                                    ? `${cableT.toFixed(0)}°C!`
-                                    : `${liveA}А${thermPct > 10 ? ` · ${Math.round(thermPct)}%` : ''}`}
+                                  <span>ЗАГЛУШКА</span>
+                                  <span style={{ fontSize: 8.5, opacity: 0.75 }}>{tpl.widthM}M</span>
                                 </div>
                               ) : (
-                                cableText && <div className="elec-mod-cable-chip">{cableText}</div>
+                                <>
+                                  {sev === 'error' && (
+                                    <span className="elec-mod-err-dot" title="Ошибка ПУЭ">
+                                      !
+                                    </span>
+                                  )}
+                                  <div
+                                    className="elec-mod-phase-bar"
+                                    style={{ backgroundColor: PHASE_COLORS[mod.phase] }}
+                                  />
+                                  <div className="elec-mod-vendor-row">
+                                    <span>{tpl.vendor.slice(0, 6)}</span>
+                                    {isRcd ? (
+                                      <button
+                                        type="button"
+                                        className="elec-2d-test-btn"
+                                        title="Кнопка ТЕСТ УЗО — проверить срабатывание"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleTestRcd(mod.id);
+                                        }}
+                                      >
+                                        T
+                                      </button>
+                                    ) : (
+                                      <span style={{ color: tpl.accentColor }}>{mod.phase}</span>
+                                    )}
+                                  </div>
+                                  <div className="elec-mod-rating">{ratingBadge}</div>
+                                  <button
+                                    type="button"
+                                    className={`elec-mod-toggle-btn ${mod.isOn ? 'on' : 'off'}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleModuleSwitch(mod.id);
+                                    }}
+                                    title="Переключить тумблер ВКЛ / ВЫКЛ"
+                                  >
+                                    <span
+                                      className={`elec-mod-status-led ${mod.isOn ? 'on' : 'off'}`}
+                                    />
+                                    {mod.isOn ? 'I' : 'O'}
+                                  </button>
+                                  <div className="elec-mod-label">{mod.label}</div>
+                                  {sim.active && (liveA > 0 || thermPct > 5 || isCableHot) ? (
+                                    <div
+                                      className={`elec-mod-cable-chip ${isCableHot ? 'fire' : liveA > 0 ? 'live' : ''}`}
+                                    >
+                                      {isCableHot
+                                        ? `${cableT.toFixed(0)}°C!`
+                                        : `${liveA}А${thermPct > 10 ? ` · ${Math.round(thermPct)}%` : ''}`}
+                                    </div>
+                                  ) : (
+                                    cableText && <div className="elec-mod-cable-chip">{cableText}</div>
+                                  )}
+                                </>
                               )}
                             </div>
                           );
@@ -2050,7 +2173,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         </section>
 
         {/* Right Panel: Inspector OR Test Bench */}
-        <aside className="side-panel right-panel">
+        <aside className="side-panel right-panel" data-tour="elec-right-panel">
           <div className="panel-tabs">
             <button
               type="button"
@@ -2525,6 +2648,22 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 </div>
 
                 <div className="action-stack">
+                  {viewMode === '3d' && (
+                    <button
+                      type="button"
+                      className={`secondary-btn ${movingModuleId === selectedModule.id ? 'active' : ''}`}
+                      onClick={() =>
+                        setMovingModuleId((cur) =>
+                          cur === selectedModule.id ? null : selectedModule.id
+                        )
+                      }
+                    >
+                      <Move size={14} />
+                      {movingModuleId === selectedModule.id
+                        ? 'Отменить перенос (Esc)'
+                        : 'Переместить на DIN-рейке'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="secondary-btn"
@@ -2784,6 +2923,40 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         onUpdate={updateOutgoingCable}
         onRemove={removeOutgoingCable}
         onClose={() => openCableDialog(null)}
+      />
+
+      <ElectricalHelpModal
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        onStartTour={() => {
+          markElecTourSeen();
+          setTourActive(true);
+        }}
+      />
+
+      <InteractiveTourOverlay
+        active={tourActive}
+        steps={ELECTRICAL_TOUR_STEPS}
+        onFinish={() => {
+          markElecTourSeen();
+          setTourActive(false);
+        }}
+      />
+
+      <FirstLaunchTourPrompt
+        open={tourPromptOpen}
+        title="Добро пожаловать в «Электрощиты DIN»"
+        description="Пройдите короткий интерактивный экскурс по сборке щита, перетаскиванию аппаратов на 3D DIN-рейки, трассировке ПуГВ, Тест-стенду и проверке ПУЭ. В конце покажем, где всегда открыть справку и горячие клавиши."
+        stepsCount={ELECTRICAL_TOUR_STEPS.length}
+        onStart={() => {
+          markElecTourSeen();
+          setTourPromptOpen(false);
+          setTourActive(true);
+        }}
+        onDismiss={() => {
+          markElecTourSeen();
+          setTourPromptOpen(false);
+        }}
       />
 
       {/* Cable Gland Overflow Prompt Modal (offers bottom gland / wider 54М enclosure / 2nd panel ЩР-2) */}

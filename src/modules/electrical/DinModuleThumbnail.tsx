@@ -28,6 +28,7 @@ export const DinModuleThumbnail: React.FC<DinModuleThumbnailProps> = React.memo(
   const isCross = template.kind === 'cross-module';
   const isBusN = template.kind === 'busbar-n';
   const isBusPe = template.kind === 'busbar-pe';
+  const isBlank = template.kind === 'blank';
   const isRcd = template.kind === 'rcd' || template.kind === 'rcbo';
 
   return (
@@ -42,7 +43,39 @@ export const DinModuleThumbnail: React.FC<DinModuleThumbnailProps> = React.memo(
       <rect x="1" y="1" width="52" height="36" rx="4" fill="#141a24" stroke="#283344" strokeWidth="1" />
       <rect x="2" y="16" width="50" height="6" fill="#475569" opacity="0.45" />
 
-      {isBusN || isBusPe ? (
+      {isBlank ? (
+        <>
+          <rect
+            x={bx}
+            y="4"
+            width={bodyW}
+            height="30"
+            rx="2"
+            fill="#e2e8f0"
+            stroke="#94a3b8"
+            strokeWidth="1"
+          />
+          <rect
+            x={bx + 2.5}
+            y="11"
+            width={bodyW - 5}
+            height="16"
+            rx="1"
+            fill="#f1f5f9"
+            stroke="#cbd5e1"
+            strokeWidth="0.7"
+          />
+          <line
+            x1={bx + 4}
+            y1="19"
+            x2={bx + bodyW - 4}
+            y2="19"
+            stroke="#94a3b8"
+            strokeWidth="0.9"
+            strokeDasharray="2 2"
+          />
+        </>
+      ) : isBusN || isBusPe ? (
         <>
           <rect
             x="6"

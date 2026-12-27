@@ -26,7 +26,8 @@ export type DinModuleKind =
   | 'spd'
   | 'din-psu'
   | 'busbar-n'
-  | 'busbar-pe';
+  | 'busbar-pe'
+  | 'blank';
 
 export type BreakerCurve = 'B' | 'C' | 'D';
 

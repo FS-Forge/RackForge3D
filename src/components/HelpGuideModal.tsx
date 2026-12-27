@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
+  Building2,
   Cable,
   Compass,
   FileText,
+  Flame,
   Globe,
   HelpCircle,
   Keyboard,
   Layers,
   Move,
   Play,
+  Sparkles,
   X,
 } from 'lucide-react';
 
@@ -22,45 +25,58 @@ interface HelpGuideModalProps {
 const GUIDE_CARDS = [
   {
     icon: Layers,
-    title: '1. Установка оборудования',
+    title: '1. Установка оборудования и свои модели',
     text: 'Раскройте категорию слева (есть фильтры С PoE / Без PoE и L1 / L2 / L3). Перетащите модель мышью прямо на юнит в 2D/3D, кликните по слоту или нажмите «+» для автоустановки. Кнопка «+ Своя модель» создаёт любое нестандартное устройство.',
   },
   {
     icon: Cable,
-    title: '2. Кабели и массовый патч (1–24)',
-    text: 'Кликните по порту А, затем по совместимому порту Б — на один порт подключается строго один кабель. Для быстрой расшивки патч-панелей используйте кнопку «Патч диапазоном» во вкладке «Кабели».',
+    title: '2. Кабели, X-Ray и массовый патч',
+    text: 'Кликните по порту А, затем по совместимому порту Б. Для групповой коммутации зажмите Shift + ЛКМ (диапазон) или Ctrl + ЛКМ (точечный выбор) и нажмите Enter, либо используйте «Патч диапазоном 1–24» во вкладке «Кабели».',
   },
   {
     icon: Move,
-    title: '3. Перемещение и консольная полка',
-    text: 'Двойной клик (2×ЛКМ) по любому устройству включает режим переноса по юнитам или по всей площади полки 1U. В 2D-режиме устройства также перетаскиваются мышью.',
+    title: '3. Перемещение и консольные полки',
+    text: 'Двойной клик (2×ЛКМ) по любому устройству включает режим переноса по юнитам или по всей площади полки 1U. В 2D-режиме устройства также свободно перетаскиваются мышью.',
   },
   {
     icon: FileText,
-    title: '4. Паспорт (ТТХ) и меню по ПКМ',
-    text: 'Короткий правый клик по оборудованию в 2D или 3D открывает контекстное меню и реальные паспортные характеристики (матрица, бюджет PoE, CPU/RAM, габариты, охлаждение).',
+    title: '4. Паспорт ТТХ и стикеры по ПКМ',
+    text: 'Короткий правый клик по устройству или шкафу в ЦОД открывает контекстное меню: паспортные характеристики (PoE, матрица, CPU/RAM, глубина) и добавление стикера-заметки. Видимость всех стикеров переключается кнопкой «Стикеры» в шапке.',
+  },
+  {
+    icon: Flame,
+    title: '5. 3D-теплокарта, Аудит и Автокомпоновка',
+    text: 'Кнопка «Теплокарта» рассчитывает нагрев по юнитам, тепловыделение (кВт / БТЕ/ч) и поток воздуха. Кнопка «Аудит» проверяет глубину шкафа (+110 мм под кабели), вводной автомат, ИБП (cos φ), PoE-бюджет и предлагает «Автокомпоновку шкафа».',
+  },
+  {
+    icon: Building2,
+    title: '6. Режим «Зал ЦОД»',
+    text: 'Собирайте машинный зал из нескольких шкафов в 2 ряда (холодный коридор), добавляйте межрядные кондиционеры и ИБП, прокладывайте межшкафные магистрали по верхнему кабельросту и редактируйте любой шкаф внутри зала.',
   },
   {
     icon: Compass,
-    title: '5. Навигация в 2D, 3D и ГОСТ',
-    text: 'Колесо мыши приближает ровно к точке под курсором во всех режимах. В 3D справа вверху — 3D-шар осей и круглые кнопки видов в стиле Blender. В 2D — центровка Фронт / Оба / Тыл.',
+    title: '7. Навигация и Менеджер проектов',
+    text: 'Колесо мыши приближает к точке под курсором во всех режимах. В 3D справа вверху — 3D-шар осей и кнопки видов. Кнопка «Проекты» открывает локальную базу проектов с папками, шаблонами и автосохранением.',
   },
   {
     icon: Globe,
-    title: '6. Выдача заказчику и ГОСТ',
-    text: 'Вкладка «Чертёж ГОСТ» формирует векторный чертёж с основной надписью Формы 3 (SVG / PNG / PDF). В меню «Файл / Экспорт» доступен автономный оффлайн-HTML просмотрщик для заказчика.',
+    title: '8. Выдача заказчику: ГОСТ, Excel и HTML',
+    text: 'Вкладка «Чертёж ГОСТ» строит чертёж с рамкой Формы 3 (SVG / PNG / PDF). В меню «Файл / Экспорт» доступны смета Excel (.xlsx) с формулами, лист бирок кабелей А4 и автономный оффлайн-HTML просмотрщик.',
   },
 ];
 
 const SHORTCUTS: { keys: string; desc: string }[] = [
-  { keys: 'Ctrl + Z', desc: 'Отменить последнее действие (до 50 шагов, работает в RU и EN раскладке)' },
+  { keys: 'Ctrl + S', desc: 'Сохранить проект в локальную базу (работает в RU и EN раскладке)' },
+  { keys: 'Ctrl + Z', desc: 'Отменить последнее действие (до 50 шагов)' },
   { keys: 'Ctrl + Y / Ctrl + Shift + Z', desc: 'Повторить отменённое действие' },
   { keys: '2×ЛКМ по устройству', desc: 'Переместить устройство на другой юнит или точку полки' },
-  { keys: 'Короткий ПКМ по устройству', desc: 'Открыть контекстное меню и паспорт ТТХ' },
+  { keys: 'Короткий ПКМ по устройству / шкафу', desc: 'Открыть контекстное меню, паспорт ТТХ и стикер-заметку' },
+  { keys: 'Shift + ЛКМ / Ctrl + ЛКМ по портам', desc: 'Выбрать группу портов; Enter — соединить выбранные порты' },
   { keys: 'ПКМ + перетаскивание (в 3D)', desc: 'Панорамирование 3D-камеры' },
-  { keys: 'Колесо мыши', desc: 'Плавный зум к позиции курсора (2D, 3D, ГОСТ)' },
+  { keys: 'Колесо мыши', desc: 'Плавный зум к позиции курсора (2D, 3D, ГОСТ, ЦОД)' },
   { keys: 'Delete / Backspace', desc: 'Удалить выделенное устройство или кабель' },
-  { keys: 'Esc', desc: 'Отменить установку, перемещение, прокладку кабеля или закрыть окно' },
+  { keys: 'Esc', desc: 'Отменить установку, перемещение, трассировку или закрыть окно' },
+  { keys: '← / → (во время тура)', desc: 'Переключение шагов интерактивного тура' },
 ];
 
 export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
@@ -157,7 +173,7 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
             }}
           >
             <Play size={13} />
-            Пройти интерактивный тур (6 шагов)
+            Пройти интерактивный тур (8 шагов)
           </button>
           <button type="button" className="tool-btn" onClick={onClose}>
             Закрыть
@@ -168,49 +184,60 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
   );
 };
 
-interface TourStep {
+export interface TourStep {
   selector: string;
   title: string;
   text: string;
 }
 
-const TOUR_STEPS: TourStep[] = [
+const RACK_TOUR_STEPS: TourStep[] = [
   {
     selector: '[data-tour="left-panel"]',
-    title: 'Шаг 1 / 6 — Каталог, настройки стойки и кабели',
-    text: 'Слева расположены каталог оборудования (с фильтрами PoE и L1/L2/L3 и конструктором своих моделей), параметры шкафа (включая шаблоны 24U и 47U) и панель кабелей с массовым патчем 1–24.',
+    title: 'Шаг 1 / 8 — Каталог, шкаф и кабели',
+    text: 'Слева собраны каталог оборудования (фильтры PoE и L1/L2/L3, конструктор своих моделей), параметры шкафа (18U–47U, настенные/напольные) и панель кабелей с массовым патчем 1–24.',
   },
   {
     selector: '[data-tour="mode-tabs"]',
-    title: 'Шаг 2 / 6 — Переключение рабочих режимов',
-    text: 'Переключайтесь между 2D-сборкой (Front/Rear), 3D-видом, режимом трассировки кабелей (X-Ray) и векторным чертежом по ГОСТ.',
+    title: 'Шаг 2 / 8 — Рабочие режимы',
+    text: 'Переключайтесь между 2D-сборкой (Фронт/Тыл), 3D-видом, трассировкой кабелей (X-Ray), векторным чертежом ГОСТ и режимом машинного зала «Зал ЦОД».',
   },
   {
     selector: '[data-tour="viewport-area"]',
-    title: 'Шаг 3 / 6 — Рабочая сцена',
-    text: 'Вращайте и приближайте к курсору колесом мыши. Короткий правый клик по устройству открывает меню и паспорт ТТХ, двойной клик — перемещает устройство.',
+    title: 'Шаг 3 / 8 — Рабочая сцена',
+    text: 'Перетаскивайте модели из каталога прямо на юниты, крутите камеру ЛКМ и приближайте к курсору колесом. Двойной клик (2×ЛКМ) переносит устройство, короткий ПКМ открывает паспорт ТТХ и стикер-заметку.',
+  },
+  {
+    selector: '[data-tour="rack-analysis-btns"]',
+    title: 'Шаг 4 / 8 — Теплокарта, Стикеры и Аудит',
+    text: 'Включайте 3D-теплокарту охлаждения, отображение стикеров-заметок и Инженерный аудит: контроль глубины шкафа (+110 мм под кабели), вводного автомата, ИБП, PoE-бюджета и кнопку «Автокомпоновка шкафа».',
   },
   {
     selector: '[data-tour="right-panel"]',
-    title: 'Шаг 4 / 6 — Инспектор устройства и портов',
-    text: 'При выборе устройства справа можно изменить маркировку, позицию, сторону крепления, конфигурацию дисков сервера, открыть ТТХ и быстро соединить порты.',
+    title: 'Шаг 5 / 8 — Инспектор устройства',
+    text: 'Справа редактируются маркировка, юнит, сторона крепления, диски сервера, IP/VLAN, заметки и прямое подключение портов.',
   },
   {
     selector: '[data-tour="file-menu"]',
-    title: 'Шаг 5 / 6 — Меню «Файл / Экспорт»',
-    text: 'Здесь собраны сохранение/открытие JSON-проекта, выгрузка автономного оффлайн-HTML просмотрщика для заказчика, скриншот 3D PNG и спецификация BOM / CSV.',
+    title: 'Шаг 6 / 8 — Меню «Файл / Экспорт»',
+    text: 'Выгружайте автономный оффлайн-HTML для заказчика, смету Excel (.xlsx) с ценами и формулами, лист бирок кабелей А4, PNG-скриншот 3D и проект JSON.',
   },
   {
     selector: '[data-tour="update-btn"]',
-    title: 'Шаг 6 / 6 — Быстрые обновления и история версий',
-    text: 'Кнопка «Обновить» проверяет новые релизы на GitHub, скачивает быстрые обновления кода без переустановки EXE и хранит понятный журнал изменений.',
+    title: 'Шаг 7 / 8 — Обновления и журнал версий',
+    text: 'Кнопка «Обновить» проверяет новые релизы на GitHub, скачивает горячие обновления без переустановки и показывает историю изменений.',
+  },
+  {
+    selector: '[data-tour="help-btn"]',
+    title: 'Шаг 8 / 8 — Справка и клавиши всегда под рукой',
+    text: 'Если понадобится освежить горячие клавиши, посмотреть шпаргалку по всем приёмам или снова пройти этот тур — ищите их здесь по кнопке «?».',
   },
 ];
 
 export const InteractiveTourOverlay: React.FC<{
   active: boolean;
+  steps?: TourStep[];
   onFinish: () => void;
-}> = ({ active, onFinish }) => {
+}> = ({ active, steps = RACK_TOUR_STEPS, onFinish }) => {
   const [stepIdx, setStepIdx] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
 
@@ -220,21 +247,21 @@ export const InteractiveTourOverlay: React.FC<{
       return;
     }
     const updateHighlight = () => {
-      const step = TOUR_STEPS[stepIdx];
+      const step = steps[stepIdx];
       const el = step ? document.querySelector(step.selector) : null;
       setRect(el ? el.getBoundingClientRect() : null);
     };
     updateHighlight();
     window.addEventListener('resize', updateHighlight);
     return () => window.removeEventListener('resize', updateHighlight);
-  }, [active, stepIdx]);
+  }, [active, stepIdx, steps]);
 
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onFinish();
       else if (e.key === 'ArrowRight') {
-        if (stepIdx < TOUR_STEPS.length - 1) setStepIdx((i) => i + 1);
+        if (stepIdx < steps.length - 1) setStepIdx((i) => i + 1);
         else onFinish();
       } else if (e.key === 'ArrowLeft' && stepIdx > 0) {
         setStepIdx((i) => i - 1);
@@ -242,14 +269,15 @@ export const InteractiveTourOverlay: React.FC<{
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, stepIdx, onFinish]);
+  }, [active, stepIdx, steps.length, onFinish]);
 
   if (!active) return null;
-  const step = TOUR_STEPS[stepIdx];
+  const step = steps[stepIdx] ?? steps[0];
+  if (!step) return null;
 
   // Position tooltip card cleanly near the highlighted target without clipping off-screen
-  const cardW = 360;
-  const cardH = 175;
+  const cardW = 370;
+  const cardH = 185;
   let cardLeft = Math.round((window.innerWidth - cardW) / 2);
   let cardTop = Math.round((window.innerHeight - cardH) / 2);
 
@@ -311,13 +339,58 @@ export const InteractiveTourOverlay: React.FC<{
               type="button"
               className="tool-btn primary"
               onClick={() => {
-                if (stepIdx < TOUR_STEPS.length - 1) setStepIdx((i) => i + 1);
+                if (stepIdx < steps.length - 1) setStepIdx((i) => i + 1);
                 else onFinish();
               }}
             >
-              {stepIdx < TOUR_STEPS.length - 1 ? 'Далее' : 'Готово'}
+              {stepIdx < steps.length - 1 ? 'Далее' : 'Готово'}
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/** Compact first-launch tour invitation dialog (shown once per module, persisted in localStorage) */
+export const FirstLaunchTourPrompt: React.FC<{
+  open: boolean;
+  title: string;
+  description: string;
+  stepsCount: number;
+  onStart: () => void;
+  onDismiss: () => void;
+}> = ({ open, title, description, stepsCount, onStart, onDismiss }) => {
+  if (!open) return null;
+  return (
+    <div className="update-modal-backdrop" onClick={onDismiss}>
+      <div
+        className="help-modal"
+        style={{ maxWidth: 440 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="update-modal-header">
+          <div className="update-modal-title">
+            <Sparkles size={16} style={{ color: '#f59e0b' }} />
+            <span>{title}</span>
+          </div>
+          <button type="button" className="icon-btn" onClick={onDismiss} title="Пропустить">
+            <X size={15} />
+          </button>
+        </div>
+        <div className="help-modal-body" style={{ padding: '14px 16px' }}>
+          <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--text-secondary)' }}>
+            {description}
+          </p>
+        </div>
+        <div className="update-modal-footer">
+          <button type="button" className="tool-btn" onClick={onDismiss}>
+            Пропустить
+          </button>
+          <button type="button" className="tool-btn primary" onClick={onStart}>
+            <Play size={13} />
+            Пройти тур ({stepsCount} шагов)
+          </button>
         </div>
       </div>
     </div>

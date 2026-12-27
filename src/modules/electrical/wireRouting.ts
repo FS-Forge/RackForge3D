@@ -157,6 +157,7 @@ export function getModuleTerminals(
   mod: PlacedDinModule,
   tpl: DinModuleTemplate
 ): TerminalLocalInfo[] {
+  if (tpl.kind === 'blank') return [];
   const count = Math.max(1, tpl.widthM);
   const res: TerminalLocalInfo[] = [];
 

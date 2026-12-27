@@ -98,6 +98,7 @@ export const DIN_KIND_LABELS: Record<DinModuleKind, string> = {
   'din-psu': 'БП на DIN',
   'busbar-n': 'Шины N',
   'busbar-pe': 'Шины PE',
+  blank: 'Заглушки',
 };
 
 export const DIN_VENDOR_COLORS: Record<DinVendor, { accent: string; toggle: string }> = {
@@ -661,6 +662,34 @@ export const DIN_CATALOG: DinModuleTemplate[] = [
     toggleColor: '#16a34a',
     description: 'Шина защитного заземления PE (жёлто-зелёная). Не используется в 2-проводном TN-C!',
     humanExplain: 'Объединяет жёлто-зелёные жилы PE всех розеток и приборов. Никогда не разрывается автоматом.',
+  },
+  {
+    id: 'blank-1m',
+    name: 'Заглушка DIN-рейки 1M (17.5 мм)',
+    shortName: 'Заглушка 1M',
+    vendor: 'IEK',
+    kind: 'blank',
+    poles: 1,
+    widthM: 1,
+    bodyColor: '#e2e8f0',
+    accentColor: '#94a3b8',
+    toggleColor: '#94a3b8',
+    description: 'Модульная заглушка шириной 1M (17.5 мм) — закрывает свободный слот или разрыв между аппаратами.',
+    humanExplain: 'Закрывает пустое окно в пластроне на резервных местах и разрывах между группами, защищая от попадания пыли и пальцев.',
+  },
+  {
+    id: 'blank-2m',
+    name: 'Заглушка DIN-рейки 2M (35 мм)',
+    shortName: 'Заглушка 2M',
+    vendor: 'EKF',
+    kind: 'blank',
+    poles: 2,
+    widthM: 2,
+    bodyColor: '#e2e8f0',
+    accentColor: '#94a3b8',
+    toggleColor: '#94a3b8',
+    description: 'Модульная заглушка шириной 2M (35 мм) — закрывает резервное место под будущий УЗО или автомат.',
+    humanExplain: 'Закрывает 2 свободных модуля на DIN-рейке (например, резерв под будущее УЗО или дифавтомат).',
   },
 ];
 

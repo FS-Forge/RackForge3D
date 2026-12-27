@@ -28,6 +28,7 @@ import {
   PlacedDinModule,
   WireRole,
 } from './types';
+import { canPlaceDinModule } from './useElectricalStore';
 import {
   BUS_N_ID,
   BUS_PE_ID,
@@ -42,6 +43,20 @@ import {
 
 export type ElecCameraPreset = 'iso' | 'front' | 'closeup' | 'side';
 
+export interface DinDragDropHandlers {
+  onDragOverPoint: (clientX: number, clientY: number, templateId: string) => void;
+  onDragLeave: () => void;
+  onDropPoint: (clientX: number, clientY: number, templateId: string) => void;
+}
+
+interface DinGhostPreview {
+  railIndex: number;
+  slotM: number;
+  widthM: number;
+  valid: boolean;
+  label: string;
+}
+
 interface ElectricalScene3DProps {
   panels: ElectricalPanelEntry[];
   activePanelId: string;
@@ -52,6 +67,7 @@ interface ElectricalScene3DProps {
   editingCableId: string | null;
   selectedModuleId: string | null;
   selectedWireId: string | null;
+  movingModuleId?: string | null;
   wiringMode: boolean;
   pendingTerminal: DinTerminalRef | null;
   energizedMap: Map<string, boolean>;
@@ -66,6 +82,7 @@ interface ElectricalScene3DProps {
   canvasBgColor: string | null;
   cameraPreset: ElecCameraPreset;
   cameraTrigger: number;
+  onRegisterDragDrop?: (handlers: DinDragDropHandlers) => void;
   onSelectPanel: (panelId: string) => void;
   onSelectModule: (id: string | null) => void;
   onSelectWire: (id: string | null) => void;
@@ -75,6 +92,9 @@ interface ElectricalScene3DProps {
   onOpenCableDialog: (cableId: string) => void;
   onAddOutgoingCable: () => void;
   onAddCableAtSlot: (side: 'top' | 'bottom', glandSlotId: string) => void;
+  onDropTemplateAt: (templateId: string, railIndex: number, slotM: number) => void;
+  onMoveModuleAt: (moduleId: string, railIndex: number, slotM: number) => void;
+  onCancelMove?: () => void;
 }
 
 const MOD_W = DIN_MODULE_WIDTH_MM / 1000; // 0.0175 m (17.5 mm)
@@ -536,7 +556,7 @@ const CombBusbar3D: React.FC<{
   }
 );
 
-/** Realistic 3D DIN Module with enlarged toggle hitbox, working RCD/RCBO TEST ("T") button, and 2x-click selection */
+/** Realistic 3D DIN Module with enlarged toggle hitbox, working RCD/RCBO TEST ("T") button, direct 3D drag, and 2x-click selection */
 const DinModule3D: React.FC<{
   mod: PlacedDinModule;
   allModules: PlacedDinModule[];
@@ -544,6 +564,7 @@ const DinModule3D: React.FC<{
   y: number;
   zBase: number;
   isSelected: boolean;
+  isBeingDragged?: boolean;
   traceRelation: 'upstream' | 'downstream' | null;
   isEnergized: boolean;
   hasError: boolean;
@@ -559,6 +580,7 @@ const DinModule3D: React.FC<{
   onToggle: () => void;
   onTestRcd: () => void;
   onClickTerminal: (ref: DinTerminalRef) => void;
+  onStartGrab?: (clientX: number, clientY: number) => void;
 }> = React.memo(
   ({
     mod,
@@ -567,6 +589,7 @@ const DinModule3D: React.FC<{
     y,
     zBase,
     isSelected,
+    isBeingDragged,
     traceRelation,
     isEnergized,
     hasError,
@@ -582,6 +605,7 @@ const DinModule3D: React.FC<{
     onToggle,
     onTestRcd,
     onClickTerminal,
+    onStartGrab,
   }) => {
     const tpl = resolveDinTemplate(mod.templateId);
     const togglePivotRef = useRef<THREE.Group | null>(null);
@@ -589,7 +613,7 @@ const DinModule3D: React.FC<{
     const [testBtnHover, setTestBtnHover] = useState(false);
 
     const faceplateTex = useMemo(
-      () => (tpl ? getDinFaceplateTexture(tpl) : null),
+      () => (tpl && tpl.kind !== 'blank' ? getDinFaceplateTexture(tpl) : null),
       [tpl]
     );
 
@@ -606,11 +630,13 @@ const DinModule3D: React.FC<{
     if (!tpl) return null;
 
     const w = tpl.widthM * MOD_W - 0.0007;
+    const isBlank = tpl.kind === 'blank';
     const isRkn = tpl.kind === 'voltage-relay';
     const isCross = tpl.kind === 'cross-module';
     const isRcdOrRcbo = tpl.kind === 'rcd' || tpl.kind === 'rcbo';
     const isBus = tpl.kind === 'busbar-n' || tpl.kind === 'busbar-pe';
     const hasSwitch =
+      !isBlank &&
       !isCross &&
       !isBus &&
       !isRkn &&
@@ -633,10 +659,73 @@ const DinModule3D: React.FC<{
     const backDepth = 0.042;
     const noseDepth = 0.024;
     const frontZ = backDepth + noseDepth;
+    const dragOpacity = isBeingDragged ? 0.38 : 1;
+
+    // Clean molded DIN Blanking Plate (Заглушка) — flush face, no switch, no terminals!
+    if (isBlank) {
+      return (
+        <group
+          position={[x, y, zBase]}
+          onPointerDown={(e) => {
+            if (e.button === 0 && !wiringMode && onStartGrab) {
+              e.stopPropagation();
+              onStartGrab(e.clientX, e.clientY);
+            }
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onSelect();
+          }}
+        >
+          <mesh position={[0, 0, backDepth / 2]} castShadow receiveShadow>
+            <boxGeometry args={[w, MOD_H, backDepth]} />
+            <meshStandardMaterial
+              color="#dce3ec"
+              roughness={0.42}
+              metalness={0.04}
+              transparent={Boolean(isBeingDragged)}
+              opacity={dragOpacity}
+            />
+          </mesh>
+          {/* Flush central front plastron cover cap */}
+          <mesh position={[0, 0, backDepth + noseDepth * 0.45]} castShadow receiveShadow>
+            <boxGeometry args={[w - 0.0005, 0.046, noseDepth * 0.9]} />
+            <meshStandardMaterial
+              color="#e6ecf3"
+              roughness={0.36}
+              metalness={0.04}
+              transparent={Boolean(isBeingDragged)}
+              opacity={dragOpacity}
+            />
+          </mesh>
+          {/* Subtle decorative horizontal grip seam */}
+          <mesh position={[0, 0, backDepth + noseDepth * 0.91]}>
+            <boxGeometry args={[w - 0.004, 0.0016, 0.0008]} />
+            <meshStandardMaterial color="#94a3b8" roughness={0.5} />
+          </mesh>
+          <mesh position={[0, -MOD_H / 2 - 0.0025, 0.008]}>
+            <boxGeometry args={[Math.min(w * 0.55, 0.014), 0.005, 0.012]} />
+            <meshStandardMaterial color="#64748b" roughness={0.5} />
+          </mesh>
+          {isSelected && (
+            <mesh position={[0, 0, MOD_D / 2]}>
+              <boxGeometry args={[w + 0.0024, MOD_H + 0.0024, MOD_D + 0.003]} />
+              <meshBasicMaterial color="#3b82f6" wireframe transparent opacity={0.92} />
+            </mesh>
+          )}
+        </group>
+      );
+    }
 
     return (
       <group
         position={[x, y, zBase]}
+        onPointerDown={(e) => {
+          if (e.button === 0 && !wiringMode && onStartGrab) {
+            e.stopPropagation();
+            onStartGrab(e.clientX, e.clientY);
+          }
+        }}
         onDoubleClick={(e) => {
           e.stopPropagation();
           onSelect();
@@ -649,8 +738,8 @@ const DinModule3D: React.FC<{
             color={bodyHex}
             roughness={0.4}
             metalness={0.05}
-            transparent={isCross}
-            opacity={isCross ? 0.68 : 1}
+            transparent={isCross || Boolean(isBeingDragged)}
+            opacity={isBeingDragged ? dragOpacity : isCross ? 0.68 : 1}
           />
         </mesh>
 
@@ -718,6 +807,7 @@ const DinModule3D: React.FC<{
             {!wiringMode && (
               <mesh
                 position={[0, 0, 0.014]}
+                onPointerDown={(e) => e.stopPropagation()}
                 onPointerOver={(e) => {
                   e.stopPropagation();
                   setToggleHover(true);
@@ -810,6 +900,7 @@ const DinModule3D: React.FC<{
         {isRcdOrRcbo && (
           <group
             position={[w * 0.27, 0.005, frontZ + 0.002]}
+            onPointerDown={(e) => e.stopPropagation()}
             onPointerOver={(e) => {
               if (wiringMode) return;
               e.stopPropagation();
@@ -1066,16 +1157,79 @@ const OrthogonalWire3D: React.FC<{
   );
 });
 
+type DinSlotProjectFn = (
+  clientX: number,
+  clientY: number,
+  widthM: number
+) => { railIndex: number; slotM: number } | null;
+
 const ElecCameraRig: React.FC<{
   boxW: number;
   boxH: number;
   preset: ElecCameraPreset;
   trigger: number;
-}> = ({ boxW, boxH, preset, trigger }) => {
+  controlsDisabled: boolean;
+  activeOffsetX: number;
+  enclosure: EnclosureConfig;
+  dims: EnclosureDims;
+  projectRef: React.MutableRefObject<DinSlotProjectFn | null>;
+}> = ({
+  boxW,
+  boxH,
+  preset,
+  trigger,
+  controlsDisabled,
+  activeOffsetX,
+  enclosure,
+  dims,
+  projectRef,
+}) => {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
-  const { camera, invalidate } = useThree();
+  const { camera, gl, invalidate } = useThree();
   const targetPosRef = useRef<THREE.Vector3 | null>(null);
   const targetLookRef = useRef<THREE.Vector3 | null>(null);
+
+  // Register exact screen-to-DIN-rail slot raycaster for 3D catalog drag-and-drop & module moving
+  useEffect(() => {
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -(dims.modZBase + 0.024));
+    const hit = new THREE.Vector3();
+
+    projectRef.current = (clientX, clientY, widthM) => {
+      const rect = gl.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(ndc, camera);
+      if (!raycaster.ray.intersectPlane(plane, hit)) return null;
+
+      const localX = hit.x - activeOffsetX;
+      const localY = hit.y;
+      if (Math.abs(localX) > dims.railSpanW / 2 + 0.048) return null;
+
+      // Pick nearest DIN rail within generous ±70mm vertical capture window
+      let bestRail = -1;
+      let bestDy = 0.072;
+      for (let r = 0; r < enclosure.railsCount; r++) {
+        const ry = dims.topRailCenterY - r * RAIL_PITCH_Y;
+        const dy = Math.abs(localY - ry);
+        if (dy < bestDy) {
+          bestDy = dy;
+          bestRail = r;
+        }
+      }
+      if (bestRail < 0) return null;
+
+      const rawSlot = Math.round((localX + dims.railSpanW / 2) / MOD_W - widthM / 2);
+      const slotM = Math.max(0, Math.min(enclosure.modulesPerRail - widthM, rawSlot));
+      return { railIndex: bestRail, slotM };
+    };
+
+    return () => {
+      projectRef.current = null;
+    };
+  }, [camera, gl, activeOffsetX, enclosure.railsCount, enclosure.modulesPerRail, dims, projectRef]);
 
   useEffect(() => {
     const span = Math.max(boxW, boxH);
@@ -1120,6 +1274,7 @@ const ElecCameraRig: React.FC<{
     <OrbitControls
       ref={controlsRef}
       makeDefault
+      enabled={!controlsDisabled}
       enableDamping
       dampingFactor={0.09}
       zoomToCursor
@@ -1750,6 +1905,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   editingCableId,
   selectedModuleId,
   selectedWireId,
+  movingModuleId,
   wiringMode,
   pendingTerminal,
   energizedMap,
@@ -1764,6 +1920,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   canvasBgColor,
   cameraPreset,
   cameraTrigger,
+  onRegisterDragDrop,
   onSelectPanel,
   onSelectModule,
   onSelectWire,
@@ -1773,9 +1930,186 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   onOpenCableDialog,
   onAddOutgoingCable,
   onAddCableAtSlot,
+  onDropTemplateAt,
+  onMoveModuleAt,
+  onCancelMove,
 }) => {
   const bgColor = resolveCanvasBgColor(theme, canvasBgColor);
   const isLight = isLightHexColor(bgColor);
+
+  const projectRef = useRef<DinSlotProjectFn | null>(null);
+  const [dragGhost, setDragGhost] = useState<DinGhostPreview | null>(null);
+  const dragGhostRef = useRef<DinGhostPreview | null>(null);
+  const [grabLock, setGrabLock] = useState(false);
+  const [draggingModuleId, setDraggingModuleId] = useState<string | null>(null);
+  const grabRef = useRef<{
+    moduleId: string;
+    widthM: number;
+    label: string;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+
+  const updateGhost = (next: DinGhostPreview | null) => {
+    dragGhostRef.current = next;
+    setDragGhost(next);
+  };
+
+  // Register HTML5 catalog drag-and-drop handlers onto 3D DIN rails
+  useEffect(() => {
+    if (!onRegisterDragDrop) return;
+    onRegisterDragDrop({
+      onDragOverPoint: (clientX, clientY, templateId) => {
+        const tpl = resolveDinTemplate(templateId);
+        if (!tpl || !projectRef.current) {
+          updateGhost(null);
+          return;
+        }
+        const hit = projectRef.current(clientX, clientY, tpl.widthM);
+        if (!hit) {
+          updateGhost(null);
+          return;
+        }
+        const valid = canPlaceDinModule(
+          modules,
+          enclosure,
+          hit.railIndex,
+          hit.slotM,
+          tpl.widthM
+        );
+        updateGhost({
+          railIndex: hit.railIndex,
+          slotM: hit.slotM,
+          widthM: tpl.widthM,
+          valid,
+          label: tpl.shortName,
+        });
+      },
+      onDragLeave: () => {
+        updateGhost(null);
+      },
+      onDropPoint: (clientX, clientY, templateId) => {
+        const tpl = resolveDinTemplate(templateId);
+        const hit = tpl && projectRef.current ? projectRef.current(clientX, clientY, tpl.widthM) : null;
+        updateGhost(null);
+        if (tpl && hit) {
+          onDropTemplateAt(templateId, hit.railIndex, hit.slotM);
+        }
+      },
+    });
+  }, [onRegisterDragDrop, modules, enclosure, onDropTemplateAt]);
+
+  // Direct 3D LMB grab-and-drag of already-installed DIN modules + Inspector "Переместить" mode
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      if (grabRef.current) {
+        const g = grabRef.current;
+        if (!g.active && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > 5) {
+          g.active = true;
+          setDraggingModuleId(g.moduleId);
+          document.body.style.cursor = 'grabbing';
+        }
+        if (g.active && projectRef.current) {
+          const hit = projectRef.current(e.clientX, e.clientY, g.widthM);
+          if (!hit) {
+            updateGhost(null);
+          } else {
+            const valid = canPlaceDinModule(
+              modules,
+              enclosure,
+              hit.railIndex,
+              hit.slotM,
+              g.widthM,
+              g.moduleId
+            );
+            updateGhost({
+              railIndex: hit.railIndex,
+              slotM: hit.slotM,
+              widthM: g.widthM,
+              valid,
+              label: g.label,
+            });
+          }
+        }
+        return;
+      }
+
+      if (movingModuleId && projectRef.current) {
+        const mod = modules.find((m) => m.id === movingModuleId);
+        const tpl = mod ? resolveDinTemplate(mod.templateId) : null;
+        if (!mod || !tpl) return;
+        const hit = projectRef.current(e.clientX, e.clientY, tpl.widthM);
+        if (!hit) {
+          updateGhost(null);
+        } else {
+          const valid = canPlaceDinModule(
+            modules,
+            enclosure,
+            hit.railIndex,
+            hit.slotM,
+            tpl.widthM,
+            mod.id
+          );
+          updateGhost({
+            railIndex: hit.railIndex,
+            slotM: hit.slotM,
+            widthM: tpl.widthM,
+            valid,
+            label: mod.label,
+          });
+        }
+      }
+    };
+
+    const onPointerUp = () => {
+      if (grabRef.current) {
+        const g = grabRef.current;
+        const ghost = dragGhostRef.current;
+        grabRef.current = null;
+        setGrabLock(false);
+        setDraggingModuleId(null);
+        updateGhost(null);
+        document.body.style.cursor = 'auto';
+        if (g.active && ghost && ghost.valid) {
+          onMoveModuleAt(g.moduleId, ghost.railIndex, ghost.slotM);
+        }
+        return;
+      }
+
+      if (movingModuleId && dragGhostRef.current?.valid) {
+        const ghost = dragGhostRef.current;
+        updateGhost(null);
+        onMoveModuleAt(movingModuleId, ghost.railIndex, ghost.slotM);
+        onCancelMove?.();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (grabRef.current) {
+          grabRef.current = null;
+          setGrabLock(false);
+          setDraggingModuleId(null);
+          updateGhost(null);
+          document.body.style.cursor = 'auto';
+        }
+        if (movingModuleId) {
+          updateGhost(null);
+          onCancelMove?.();
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [modules, enclosure, movingModuleId, onMoveModuleAt, onCancelMove]);
 
   const dims = useMemo(() => computeEnclosureDims(enclosure), [enclosure]);
   const {
@@ -2736,7 +3070,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           ))}
         </group>
 
-        {/* Installed Realistic 3D DIN Modules */}
+        {/* Installed Realistic 3D DIN Modules (LMB drag body to move anywhere on DIN rails, even with gaps!) */}
         {modules.map((mod) => {
           const tpl = resolveDinTemplate(mod.templateId);
           if (!tpl) return null;
@@ -2751,6 +3085,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               y={y}
               zBase={modZBase}
               isSelected={selectedModuleId === mod.id}
+              isBeingDragged={draggingModuleId === mod.id || movingModuleId === mod.id}
               traceRelation={
                 circuitTrace.upstreamIds.has(mod.id)
                   ? 'upstream'
@@ -2772,9 +3107,74 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               onToggle={() => onToggleSwitch(mod.id)}
               onTestRcd={() => onTestRcd(mod.id)}
               onClickTerminal={onClickTerminal}
+              onStartGrab={(clientX, clientY) => {
+                if (movingModuleId) return;
+                grabRef.current = {
+                  moduleId: mod.id,
+                  widthM: tpl.widthM,
+                  label: mod.label,
+                  startX: clientX,
+                  startY: clientY,
+                  active: false,
+                };
+                setGrabLock(true);
+              }}
             />
           );
         })}
+
+        {/* Live 3D Drag-and-Drop / Move Ghost Preview on DIN Rail */}
+        {dragGhost && (
+          <group
+            position={[
+              getModuleCenterX(dragGhost.slotM, dragGhost.widthM),
+              getRailY(dragGhost.railIndex),
+              modZBase,
+            ]}
+          >
+            <mesh position={[0, 0, MOD_D / 2]}>
+              <boxGeometry
+                args={[dragGhost.widthM * MOD_W - 0.001, MOD_H + 0.002, MOD_D + 0.004]}
+              />
+              <meshStandardMaterial
+                color={dragGhost.valid ? '#10b981' : '#ef4444'}
+                emissive={dragGhost.valid ? '#059669' : '#dc2626'}
+                emissiveIntensity={0.6}
+                transparent
+                opacity={0.42}
+                depthWrite={false}
+              />
+            </mesh>
+            <mesh position={[0, 0, MOD_D / 2]}>
+              <boxGeometry
+                args={[dragGhost.widthM * MOD_W + 0.001, MOD_H + 0.004, MOD_D + 0.006]}
+              />
+              <meshBasicMaterial
+                color={dragGhost.valid ? '#34d399' : '#f87171'}
+                wireframe
+              />
+            </mesh>
+            <Html
+              position={[0, MOD_H / 2 + 0.02, MOD_D]}
+              center
+              zIndexRange={[20, 1]}
+              style={{ pointerEvents: 'none' }}
+            >
+              <div
+                className={`elec-3d-trace-tag ${dragGhost.valid ? 'downstream' : 'upstream'}`}
+                style={
+                  !dragGhost.valid
+                    ? { background: '#dc2626', color: '#ffffff' }
+                    : undefined
+                }
+              >
+                {dragGhost.valid
+                  ? `${dragGhost.label} · Рейка ${dragGhost.railIndex + 1}, слот ${dragGhost.slotM + 1}`
+                  : 'Слот занят'}
+              </div>
+            </Html>
+          </group>
+        )}
 
         {/* Optional Front Plastron Mask */}
         {showPlastron && (
@@ -2902,6 +3302,11 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         boxH={panelLayout.maxBoxH}
         preset={cameraPreset}
         trigger={cameraTrigger}
+        controlsDisabled={grabLock || Boolean(movingModuleId)}
+        activeOffsetX={panelLayout.activeOffsetX}
+        enclosure={enclosure}
+        dims={dims}
+        projectRef={projectRef}
       />
 
       <GizmoHelper alignment="top-right" margin={[54, 54]}>
