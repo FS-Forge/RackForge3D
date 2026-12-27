@@ -2024,24 +2024,35 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       };
     });
 
-    // 2. Route every regular PuGV wire strictly orthogonally along tidy horizontal & side vertical channels!
+    // 2. Route every regular PuGV wire strictly orthogonally via open-bay direct paths or nearest side trunk!
     const wirePaths: { wire: DinWire; points: THREE.Vector3[] }[] = [];
-    const horizLaneCounter = new Map<string, number>();
+    const bayLaneCounter = new Map<number, number>();
     let leftVertLane = 0;
     let rightVertLane = 0;
 
-    const nextHorizY = (railIdx: number, dirY: number): number => {
-      const key = `${railIdx}:${dirY}`;
-      const lane = horizLaneCounter.get(key) ?? 0;
-      horizLaneCounter.set(key, lane + 1);
-      if (railIdx < 0) {
-        return boxH / 2 - 0.044 - (lane % 5) * 0.004;
+    // Maps any terminal into its open horizontal wiring bay:
+    // 0 = top bay (above Rail 0), 1..railsCount-1 = inter-rail bays, railsCount = bottom bay (above N/PE busbars)
+    const getTerminalBay = (railIdx: number, dirY: number): number => {
+      if (railIdx < 0) return 0;
+      if (railIdx >= enclosure.railsCount) return enclosure.railsCount;
+      return dirY > 0 ? railIdx : railIdx + 1;
+    };
+
+    const nextBayY = (bay: number): number => {
+      const lane = bayLaneCounter.get(bay) ?? 0;
+      bayLaneCounter.set(bay, lane + 1);
+      const slot = lane % 7;
+      if (bay <= 0) {
+        // Open 68mm top bay between flat cables and Rail 0 top
+        return boxH / 2 - 0.036 - slot * 0.0044;
       }
-      if (railIdx >= enclosure.railsCount) {
-        return busBarY + 0.02 + (lane % 4) * 0.0042;
+      if (bay >= enclosure.railsCount) {
+        // Open 73mm bottom bay between N/PE busbars and last rail bottom
+        return busBarY + 0.026 + slot * 0.0044;
       }
-      const base = getRailY(railIdx) + dirY * (MOD_H / 2 + 0.013);
-      return base + dirY * ((lane % 5) * 0.0042);
+      // Open 60mm inter-rail bay between rail (bay-1) bottom and rail (bay) top
+      const midY = (getRailY(bay - 1) + getRailY(bay)) / 2;
+      return midY + (slot - 3) * 0.004;
     };
 
     regularWires.forEach((wire, idx) => {
@@ -2061,31 +2072,50 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       const bEntryZ = b.isGland ? b.pos.z : wireEntryZ;
       const isBlueN = wire.role === 'N';
 
-      // Case A: Same rail, same side (e.g. top-to-top jumper)
-      if (a.railIndex === b.railIndex && a.dirY === b.dirY && a.railIndex < enclosure.railsCount) {
-        const yRun = nextHorizY(a.railIndex, a.dirY);
-        wirePaths.push({
-          wire,
-          points: [
-            a.pos.clone(),
-            new THREE.Vector3(a.pos.x, yRun, aEntryZ),
-            new THREE.Vector3(a.pos.x, yRun, ribbonZ + 0.006),
-            new THREE.Vector3(b.pos.x, yRun, ribbonZ + 0.006),
-            new THREE.Vector3(b.pos.x, yRun, bEntryZ),
-            b.pos.clone(),
-          ],
-        });
+      const bayA = getTerminalBay(a.railIndex, a.dirY);
+      const bayB = getTerminalBay(b.railIndex, b.dirY);
+
+      // Case A: Both terminals face the SAME open horizontal bay -> direct shortest 90° path (ZERO side-wall detour!)
+      // Covers: Top ВВОД -> Rail 0 top (left OR right!), Rail r bottom -> Rail r+1 top, last rail -> bottom N/PE busbars!
+      if (bayA === bayB) {
+        const yRun = nextBayY(bayA);
+        const directZ = a.isGland && b.isGland ? Math.min(aEntryZ, bEntryZ) : ribbonZ + 0.006;
+        // If terminals are practically aligned vertically (same X), run straight with a minimal Z jog
+        if (Math.abs(a.pos.x - b.pos.x) < 0.003) {
+          wirePaths.push({
+            wire,
+            points: [
+              a.pos.clone(),
+              new THREE.Vector3(a.pos.x, yRun, aEntryZ),
+              new THREE.Vector3(b.pos.x, yRun, bEntryZ),
+              b.pos.clone(),
+            ],
+          });
+        } else {
+          wirePaths.push({
+            wire,
+            points: [
+              a.pos.clone(),
+              new THREE.Vector3(a.pos.x, yRun, aEntryZ),
+              new THREE.Vector3(a.pos.x, yRun, directZ),
+              new THREE.Vector3(b.pos.x, yRun, directZ),
+              new THREE.Vector3(b.pos.x, yRun, bEntryZ),
+              b.pos.clone(),
+            ],
+          });
+        }
         return;
       }
 
       // Case B: Adjacent modules on same rail (bottom -> top neat U-loop behind DIN rail)
       if (
         a.railIndex === b.railIndex &&
+        a.railIndex >= 0 &&
         a.railIndex < enclosure.railsCount &&
         Math.abs(a.pos.x - b.pos.x) < 0.095
       ) {
-        const yA = nextHorizY(a.railIndex, a.dirY);
-        const yB = nextHorizY(b.railIndex, b.dirY);
+        const yA = nextBayY(bayA);
+        const yB = nextBayY(bayB);
         const midX = (a.pos.x + b.pos.x) / 2;
         wirePaths.push({
           wire,
@@ -2103,15 +2133,17 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         return;
       }
 
-      // Case C: Cross-rail, Gland entry, or Bottom N/PE Busbar -> clean Left (L/PE) or Right (N) vertical cable bundle!
-      const useRightSide = isBlueN || a.pos.x + b.pos.x > 0.04;
+      // Case C: Cross-rail / full-height vertical run -> pick NEAREST side bundle trunk (left vs right) by shortest path!
+      const distLeft = Math.abs(a.pos.x - leftChannelX) + Math.abs(b.pos.x - leftChannelX);
+      const distRight = Math.abs(a.pos.x - rightChannelX) + Math.abs(b.pos.x - rightChannelX);
+      const useRightSide = distRight + (isBlueN ? -0.015 : 0.005) < distLeft;
       const vLane = useRightSide ? rightVertLane++ : leftVertLane++;
       const channelX = useRightSide
         ? rightChannelX + ((vLane % 4) - 1.5) * 0.0038
         : leftChannelX + ((vLane % 4) - 1.5) * 0.0038;
 
-      const yA = nextHorizY(a.railIndex, a.dirY);
-      const yB = nextHorizY(b.railIndex, b.dirY);
+      const yA = nextBayY(bayA);
+      const yB = nextBayY(bayB);
 
       wirePaths.push({
         wire,

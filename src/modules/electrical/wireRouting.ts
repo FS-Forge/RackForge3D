@@ -209,10 +209,25 @@ function phaseToRole(phase: PhaseId): WireRole {
 /**
  * Generates default outgoing cables (ВВГнг-LS) matching all outgoing group MCBs / RCBOs.
  */
+function findInputBreaker(modules: PlacedDinModule[]): PlacedDinModule | undefined {
+  const isSwitch = (m: PlacedDinModule) => {
+    const k = resolveDinTemplate(m.templateId)?.kind;
+    return k === 'mcb' || k === 'load-switch';
+  };
+  return (
+    modules.find(
+      (m) =>
+        isSwitch(m) &&
+        (m.zone === 'Ввод' || m.label.toLowerCase().includes('ввод'))
+    ) ?? modules.find((m) => m.railIndex === 0 && m.slotM === 0 && isSwitch(m))
+  );
+}
+
 export function buildDefaultOutgoingCables(modules: PlacedDinModule[]): OutgoingCable[] {
+  const inputMod = findInputBreaker(modules);
   const cables: OutgoingCable[] = [];
   for (const mod of modules) {
-    if (mod.railIndex === 0 && mod.slotM === 0) continue; // skip main input breaker
+    if (inputMod && mod.id === inputMod.id) continue; // skip main input breaker (left OR right!)
     const tpl = resolveDinTemplate(mod.templateId);
     if (!tpl || (tpl.kind !== 'mcb' && tpl.kind !== 'rcbo')) continue;
     const is3P = tpl.poles >= 3 || mod.phase === '3P';
@@ -295,13 +310,7 @@ export function autoGeneratePanelWires(
   const gaugeMain = enclosure.internalWireMm2 || 6;
   const is3P = enclosure.supplyType === '3p-400';
 
-  const inputMod = sorted.find(
-    (m) =>
-      m.railIndex === 0 &&
-      m.slotM === 0 &&
-      (resolveDinTemplate(m.templateId)?.kind === 'mcb' ||
-        resolveDinTemplate(m.templateId)?.kind === 'load-switch')
-  );
+  const inputMod = findInputBreaker(sorted);
   const rknMod = sorted.find((m) => resolveDinTemplate(m.templateId)?.kind === 'voltage-relay');
   const crossMod = sorted.find((m) => resolveDinTemplate(m.templateId)?.kind === 'cross-module');
   const masterMod = sorted.find(
