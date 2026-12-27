@@ -13,12 +13,107 @@ export const BUS_N_ID = '__bus_n__';
 export const BUS_PE_ID = '__bus_pe__';
 
 export const WIRE_ROLE_COLORS: Record<WireRole, string> = {
-  L1: '#ca8a04', // Коричнево-жёлтый / L1 (ГОСТ 33542)
-  L2: '#16a34a', // Зелёный / L2 (или чёрный)
+  L1: '#b45309', // Коричневый / L1 (ГОСТ 33542)
+  L2: '#1e293b', // Чёрный / L2
   L3: '#dc2626', // Красный / L3
   N: '#2563eb',  // Синий / N
   PE: '#84cc16', // Жёлто-зелёный / PE
 };
+
+/**
+ * Resolves the exact electrical conductor role (L1 / L2 / L3 / N / PE) of any module or busbar terminal.
+ */
+export function resolveTerminalRole(
+  ref: DinTerminalRef,
+  modules: PlacedDinModule[]
+): WireRole {
+  if (ref.moduleId === BUS_N_ID) return 'N';
+  if (ref.moduleId === BUS_PE_ID) return 'PE';
+  const mod = modules.find((m) => m.id === ref.moduleId);
+  if (!mod) return 'L1';
+  const tpl = resolveDinTemplate(mod.templateId);
+  if (!tpl) return 'L1';
+
+  const poleIdx = Math.min(
+    Math.max(0, tpl.widthM - 1),
+    Math.max(0, parseInt(ref.terminalId.split('-')[1] ?? '0', 10) || 0)
+  );
+  const terminals = getModuleTerminals(mod, tpl);
+  const found = terminals.find((t) => t.id === ref.terminalId) ?? terminals.find((t) => t.poleIndex === poleIdx);
+  return found?.defaultRole ?? 'L1';
+}
+
+/**
+ * Validates whether two terminals can be legally & safely connected per ПУЭ / short-circuit safety.
+ */
+export function checkTerminalCompatibility(
+  from: DinTerminalRef,
+  to: DinTerminalRef,
+  modules: PlacedDinModule[]
+): { ok: true; role: WireRole } | { ok: false; reason: string } {
+  if (from.moduleId === to.moduleId && from.terminalId === to.terminalId) {
+    return { ok: false, reason: 'Нельзя соединить клемму саму с собой' };
+  }
+  if (from.moduleId === to.moduleId) {
+    return { ok: false, reason: 'Нельзя закорачивать клеммы одного и того же аппарата' };
+  }
+
+  const roleA = resolveTerminalRole(from, modules);
+  const roleB = resolveTerminalRole(to, modules);
+
+  // PE break prohibition (ПУЭ 1.7.145)
+  if (roleA === 'PE' || roleB === 'PE') {
+    const otherModId = roleA === 'PE' ? to.moduleId : from.moduleId;
+    if (otherModId !== BUS_PE_ID) {
+      const targetMod = modules.find((m) => m.id === otherModId);
+      const tpl = targetMod ? resolveDinTemplate(targetMod.templateId) : null;
+      if (
+        tpl &&
+        tpl.kind !== 'busbar-pe' &&
+        tpl.kind !== 'spd' &&
+        tpl.kind !== 'din-psu'
+      ) {
+        return {
+          ok: false,
+          reason:
+            'ЗАПРЕЩЕНО ПУЭ 1.7.145: защитный проводник PE нельзя заводить в автомат, УЗО или рубильник!',
+        };
+      }
+    }
+  }
+
+  if (roleA === roleB) {
+    return { ok: true, role: roleA };
+  }
+
+  // Cross-conductor short circuit / safety blocks
+  const pair = new Set<WireRole>([roleA, roleB]);
+  if (pair.has('N') && pair.has('PE')) {
+    return {
+      ok: false,
+      reason:
+        'ЗАПРЕЩЕНО ПУЭ 1.7.135: нельзя соединять рабочий ноль N и защитный проводник PE!',
+    };
+  }
+  if (pair.has('N')) {
+    const ph = roleA === 'N' ? roleB : roleA;
+    return {
+      ok: false,
+      reason: `КОРОТКОЕ ЗАМЫКАНИЕ 230В: нельзя соединять фазу ${ph} с нулём N!`,
+    };
+  }
+  if (pair.has('PE')) {
+    const ph = roleA === 'PE' ? roleB : roleA;
+    return {
+      ok: false,
+      reason: `КЗ НА ЗЕМЛЮ: нельзя соединять фазу ${ph} с шиной заземления PE!`,
+    };
+  }
+  return {
+    ok: false,
+    reason: `МЕЖФАЗНОЕ КЗ 380В: нельзя соединять разные фазы ${roleA} и ${roleB}!`,
+  };
+}
 
 export interface TerminalLocalInfo {
   id: string;

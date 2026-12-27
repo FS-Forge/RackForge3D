@@ -24,7 +24,13 @@ import {
   PhaseId,
   PlacedDinModule,
 } from './types';
-import { BUS_N_ID, BUS_PE_ID } from './wireRouting';
+import {
+  BUS_N_ID,
+  BUS_PE_ID,
+  checkTerminalCompatibility,
+  resolveTerminalRole,
+  WIRE_ROLE_COLORS,
+} from './wireRouting';
 
 export type ElecCameraPreset = 'iso' | 'front' | 'closeup' | 'side';
 
@@ -134,8 +140,10 @@ const ScrewTerminal3D: React.FC<{
   isTop: boolean;
   wiringMode: boolean;
   isPending: boolean;
+  isBlocked: boolean;
+  roleColor: string;
   onClick: () => void;
-}> = ({ position, isTop, wiringMode, isPending, onClick }) => {
+}> = ({ position, isTop, wiringMode, isPending, isBlocked, roleColor, onClick }) => {
   const [hovered, setHovered] = useState(false);
 
   return (
@@ -145,7 +153,7 @@ const ScrewTerminal3D: React.FC<{
         if (!wiringMode) return;
         e.stopPropagation();
         setHovered(true);
-        document.body.style.cursor = 'crosshair';
+        document.body.style.cursor = isBlocked ? 'not-allowed' : 'crosshair';
       }}
       onPointerOut={(e) => {
         if (!wiringMode) return;
@@ -184,7 +192,17 @@ const ScrewTerminal3D: React.FC<{
         <mesh position={[0, 0, 0.0036]}>
           <ringGeometry args={[0.0046, 0.0068, 18]} />
           <meshBasicMaterial
-            color={isPending ? '#f59e0b' : hovered ? '#38bdf8' : '#22c55e'}
+            color={
+              isPending
+                ? '#f59e0b'
+                : isBlocked
+                  ? '#ef4444'
+                  : hovered
+                    ? '#ffffff'
+                    : roleColor
+            }
+            transparent
+            opacity={isBlocked ? 0.35 : 0.95}
             side={THREE.DoubleSide}
           />
         </mesh>
@@ -259,6 +277,7 @@ const CombBusbar3D: React.FC<{
 /** Realistic 3D DIN Module with enlarged toggle hitbox, working RCD/RCBO TEST ("T") button, and 2x-click selection */
 const DinModule3D: React.FC<{
   mod: PlacedDinModule;
+  allModules: PlacedDinModule[];
   x: number;
   y: number;
   zBase: number;
@@ -280,6 +299,7 @@ const DinModule3D: React.FC<{
 }> = React.memo(
   ({
     mod,
+    allModules,
     x,
     y,
     zBase,
@@ -575,27 +595,42 @@ const DinModule3D: React.FC<{
           const px = -w / 2 + (pIdx + 0.5) * (w / tpl.widthM);
           const topId = `top-${pIdx}`;
           const botId = `bot-${pIdx}`;
+          const topRef: DinTerminalRef = { moduleId: mod.id, terminalId: topId };
+          const botRef: DinTerminalRef = { moduleId: mod.id, terminalId: botId };
+          const topRole = resolveTerminalRole(topRef, allModules);
+          const botRole = resolveTerminalRole(botRef, allModules);
+          const topPending =
+            pendingTerminal?.moduleId === mod.id && pendingTerminal?.terminalId === topId;
+          const botPending =
+            pendingTerminal?.moduleId === mod.id && pendingTerminal?.terminalId === botId;
+          const topBlocked =
+            Boolean(pendingTerminal) &&
+            !topPending &&
+            !checkTerminalCompatibility(pendingTerminal!, topRef, allModules).ok;
+          const botBlocked =
+            Boolean(pendingTerminal) &&
+            !botPending &&
+            !checkTerminalCompatibility(pendingTerminal!, botRef, allModules).ok;
+
           return (
             <group key={`poles-${pIdx}`}>
               <ScrewTerminal3D
                 position={[px, MOD_H / 2 - 0.008, backDepth + 0.0005]}
                 isTop={true}
                 wiringMode={wiringMode}
-                isPending={
-                  pendingTerminal?.moduleId === mod.id &&
-                  pendingTerminal?.terminalId === topId
-                }
-                onClick={() => onClickTerminal({ moduleId: mod.id, terminalId: topId })}
+                isPending={topPending}
+                isBlocked={topBlocked}
+                roleColor={WIRE_ROLE_COLORS[topRole]}
+                onClick={() => onClickTerminal(topRef)}
               />
               <ScrewTerminal3D
                 position={[px, -MOD_H / 2 + 0.008, backDepth + 0.0005]}
                 isTop={false}
                 wiringMode={wiringMode}
-                isPending={
-                  pendingTerminal?.moduleId === mod.id &&
-                  pendingTerminal?.terminalId === botId
-                }
-                onClick={() => onClickTerminal({ moduleId: mod.id, terminalId: botId })}
+                isPending={botPending}
+                isBlocked={botBlocked}
+                roleColor={WIRE_ROLE_COLORS[botRole]}
+                onClick={() => onClickTerminal(botRef)}
               />
             </group>
           );
@@ -609,30 +644,18 @@ const DinModule3D: React.FC<{
           </mesh>
         )}
 
-        {/* Neat short outgoing consumer cable stub below breaker (glows orange/red on overheat!) */}
-        {(tpl.kind === 'mcb' || tpl.kind === 'rcbo') && mod.cableMm2 && (
-          <group position={[0, -MOD_H / 2 - 0.012, backDepth - 0.006]}>
-            <mesh position={[0, 0.01, 0]}>
-              <cylinderGeometry args={[0.0023, 0.0023, 0.005, 8]} />
-              <meshStandardMaterial color="#cbd5e1" roughness={0.25} metalness={0.85} />
-            </mesh>
-            <mesh position={[0, -0.003, 0]}>
-              <cylinderGeometry
-                args={[
-                  Math.min(0.0032, 0.0017 + mod.cableMm2 * 0.0002),
-                  Math.min(0.0032, 0.0017 + mod.cableMm2 * 0.0002),
-                  0.024,
-                  8,
-                ]}
-              />
-              <meshStandardMaterial
-                color={cableColor}
-                emissive={isFire ? '#ef4444' : isOverheating ? '#f97316' : '#000000'}
-                emissiveIntensity={isFire ? 1.85 : isOverheating ? 0.9 : 0}
-                roughness={0.42}
-              />
-            </mesh>
-          </group>
+        {/* Overheat glow ring directly on bottom pole terminal ONLY during active Test Bench overload */}
+        {simActive && (isOverheating || isFire) && (
+          <mesh position={[-w / 2 + (0.5 * w) / tpl.widthM, -MOD_H / 2 - 0.004, backDepth - 0.006]}>
+            <sphereGeometry args={[0.0055, 12, 12]} />
+            <meshStandardMaterial
+              color={cableColor}
+              emissive={isFire ? '#ef4444' : '#f97316'}
+              emissiveIntensity={isFire ? 2.2 : 1.1}
+              transparent
+              opacity={0.85}
+            />
+          </mesh>
         )}
 
         {/* Clean Selection or Error Frame ONLY (zero hover wireframe flicker!) */}
@@ -1123,21 +1146,33 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       });
     });
 
-    // 3. Place realistic black nylon cable ties (стяжки) along left & right vertical bundles (like photo #2!)
-    const ties: { pos: [number, number, number]; rotZ?: number }[] = [];
-    const tieYTop = topRailCenterY + MOD_H * 0.35;
-    const tieYBot = busBarY + 0.03;
-    const tieStep = 0.046;
-    if (leftVertLane > 0) {
-      for (let ty = tieYTop; ty >= tieYBot; ty -= tieStep) {
-        ties.push({ pos: [leftChannelX, ty, railZ + 0.014] });
+    // 3. Place black nylon cable ties ONLY along segments that actually carry >= 2 vertical wires!
+    const ties: { pos: [number, number, number] }[] = [];
+    const tieStep = 0.048;
+    const leftRanges: [number, number][] = [];
+    const rightRanges: [number, number][] = [];
+    for (const wp of wirePaths) {
+      if (wp.points.length >= 5) {
+        const vx = wp.points[3].x;
+        const yMin = Math.min(wp.points[3].y, wp.points[4].y);
+        const yMax = Math.max(wp.points[3].y, wp.points[4].y);
+        if (Math.abs(vx - leftChannelX) < 0.018) leftRanges.push([yMin, yMax]);
+        else if (Math.abs(vx - rightChannelX) < 0.018) rightRanges.push([yMin, yMax]);
       }
     }
-    if (rightVertLane > 0) {
-      for (let ty = tieYTop; ty >= tieYBot; ty -= tieStep) {
-        ties.push({ pos: [rightChannelX, ty, railZ + 0.014] });
+    const addTiesForSide = (sideX: number, ranges: [number, number][]) => {
+      if (ranges.length === 0) return;
+      const maxY = Math.max(...ranges.map((r) => r[1])) - 0.012;
+      const minY = Math.min(...ranges.map((r) => r[0])) + 0.012;
+      for (let ty = maxY; ty >= minY; ty -= tieStep) {
+        const countHere = ranges.filter(([a, b]) => ty >= a && ty <= b).length;
+        if (countHere >= 2) {
+          ties.push({ pos: [sideX, ty, railZ + 0.014] });
+        }
       }
-    }
+    };
+    addTiesForSide(leftChannelX, leftRanges);
+    addTiesForSide(rightChannelX, rightRanges);
 
     return { combBars: combBarList, routedPuGVWires: wirePaths, cableTies: ties };
   }, [
@@ -1280,9 +1315,14 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           {Array.from({ length: busTerminalsCount }, (_, idx) => {
             const sx = -busHalfW + ((idx + 0.5) / busTerminalsCount) * (busHalfW * 2);
             const tId = `n-${idx}`;
+            const nRef: DinTerminalRef = { moduleId: BUS_N_ID, terminalId: tId };
             const isPend =
               pendingTerminal?.moduleId === BUS_N_ID &&
               pendingTerminal?.terminalId === tId;
+            const isBlocked =
+              Boolean(pendingTerminal) &&
+              !isPend &&
+              !checkTerminalCompatibility(pendingTerminal!, nRef, modules).ok;
             return (
               <mesh
                 key={tId}
@@ -1291,21 +1331,30 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                 onClick={(e) => {
                   if (!wiringMode) return;
                   e.stopPropagation();
-                  onClickTerminal({ moduleId: BUS_N_ID, terminalId: tId });
+                  onClickTerminal(nRef);
                 }}
               >
-                <cylinderGeometry args={[0.0024, 0.0024, 0.003, 10]} />
+                <cylinderGeometry args={[0.0026, 0.0026, 0.0034, 10]} />
                 <meshStandardMaterial
-                  color={isPend ? '#f59e0b' : wiringMode ? '#38bdf8' : '#e2e8f0'}
+                  color={
+                    isPend
+                      ? '#f59e0b'
+                      : isBlocked
+                        ? '#ef4444'
+                        : wiringMode
+                          ? '#38bdf8'
+                          : '#e2e8f0'
+                  }
                   roughness={0.25}
                   metalness={0.85}
                 />
               </mesh>
             );
           })}
-          {/* Neat downward N comb wires entering bottom blue block */}
+          {/* Outgoing N drop wires only when modules are present in panel */}
           {showInternalWires &&
-            Array.from({ length: Math.min(8, Math.max(3, modules.length)) }, (_, i) => {
+            modules.length >= 2 &&
+            Array.from({ length: Math.min(8, modules.length) }, (_, i) => {
               const sx = -busHalfW + ((i + 0.5) / busTerminalsCount) * (busHalfW * 2);
               return (
                 <mesh key={`n-drop-${i}`} position={[sx, -0.019, -0.002]}>
@@ -1330,9 +1379,14 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
             {Array.from({ length: busTerminalsCount }, (_, idx) => {
               const sx = -busHalfW + ((idx + 0.5) / busTerminalsCount) * (busHalfW * 2);
               const tId = `pe-${idx}`;
+              const peRef: DinTerminalRef = { moduleId: BUS_PE_ID, terminalId: tId };
               const isPend =
                 pendingTerminal?.moduleId === BUS_PE_ID &&
                 pendingTerminal?.terminalId === tId;
+              const isBlocked =
+                Boolean(pendingTerminal) &&
+                !isPend &&
+                !checkTerminalCompatibility(pendingTerminal!, peRef, modules).ok;
               return (
                 <mesh
                   key={tId}
@@ -1341,21 +1395,30 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                   onClick={(e) => {
                     if (!wiringMode) return;
                     e.stopPropagation();
-                    onClickTerminal({ moduleId: BUS_PE_ID, terminalId: tId });
+                    onClickTerminal(peRef);
                   }}
                 >
-                  <cylinderGeometry args={[0.0024, 0.0024, 0.003, 10]} />
+                  <cylinderGeometry args={[0.0026, 0.0026, 0.0034, 10]} />
                   <meshStandardMaterial
-                    color={isPend ? '#f59e0b' : wiringMode ? '#4ade80' : '#facc15'}
+                    color={
+                      isPend
+                        ? '#f59e0b'
+                        : isBlocked
+                          ? '#ef4444'
+                          : wiringMode
+                            ? '#84cc16'
+                            : '#facc15'
+                    }
                     roughness={0.25}
                     metalness={0.85}
                   />
                 </mesh>
               );
             })}
-            {/* Neat downward yellow-green PE comb wires (like photo #2!) */}
+            {/* Outgoing PE drop wires only when modules are present */}
             {showInternalWires &&
-              Array.from({ length: Math.min(8, Math.max(3, modules.length)) }, (_, i) => {
+              modules.length >= 2 &&
+              Array.from({ length: Math.min(8, modules.length) }, (_, i) => {
                 const sx = -busHalfW + ((i + 0.5) / busTerminalsCount) * (busHalfW * 2);
                 return (
                   <mesh key={`pe-drop-${i}`} position={[sx, -0.019, -0.002]}>
@@ -1432,6 +1495,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
             <DinModule3D
               key={mod.id}
               mod={mod}
+              allModules={modules}
               x={x}
               y={y}
               zBase={modZBase}

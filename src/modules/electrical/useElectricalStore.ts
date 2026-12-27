@@ -13,7 +13,8 @@ import {
 } from './types';
 import {
   autoGeneratePanelWires,
-  BUS_PE_ID,
+  checkTerminalCompatibility,
+  resolveTerminalRole,
   WIRE_ROLE_COLORS,
 } from './wireRouting';
 import {
@@ -214,10 +215,12 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
   clickTerminal: (ref) =>
     set((state) => {
       if (!state.pendingTerminal) {
+        const autoRole = resolveTerminalRole(ref, state.modules);
         return {
           pendingTerminal: ref,
+          activeWireRole: autoRole,
           wiringMode: true,
-          statusToast: 'Выбрана начальная клемма — кликните по целевой клемме',
+          statusToast: `Клемма А (${autoRole}) выбрана — кликните по совместимой клемме ${autoRole}`,
         };
       }
       if (
@@ -227,26 +230,16 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
         return { pendingTerminal: null };
       }
 
-      // Block PE wiring into breaker/RCD in Anti-Avos mode (warn loudly & mark!)
-      const isPeWire =
-        state.activeWireRole === 'PE' ||
-        state.pendingTerminal.moduleId === BUS_PE_ID ||
-        ref.moduleId === BUS_PE_ID;
-      if (isPeWire) {
-        const targetMod = state.modules.find(
-          (m) => m.id === ref.moduleId || m.id === state.pendingTerminal!.moduleId
-        );
-        const tpl = targetMod ? resolveDinTemplate(targetMod.templateId) : null;
-        if (tpl && (tpl.kind === 'mcb' || tpl.kind === 'rcd' || tpl.kind === 'rcbo' || tpl.kind === 'load-switch')) {
-          return {
-            pendingTerminal: null,
-            statusToast:
-              'ЗАПРЕЩЕНО ПУЭ 1.7.145: защитный проводник PE нельзя заводить в автомат, УЗО или рубильник!',
-          };
-        }
+      const compat = checkTerminalCompatibility(state.pendingTerminal, ref, state.modules);
+      if (!compat.ok) {
+        return {
+          pendingTerminal: null,
+          statusToast: compat.reason,
+        };
       }
 
-      const role = state.activeWireRole;
+      // Automatically color & tag the wire by the verified terminal role (ГОСТ 33542)
+      const role = compat.role;
       const newWire: DinWire = {
         id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         from: state.pendingTerminal,
@@ -265,6 +258,7 @@ export const useElectricalStore = create<ElectricalStoreState>((set, get) => ({
       return {
         ...pushHist(state),
         wires: [...state.wires, newWire],
+        activeWireRole: role,
         pendingTerminal: null,
         selectedWireId: newWire.id,
         statusToast: `Проложен провод: ${newWire.label}`,

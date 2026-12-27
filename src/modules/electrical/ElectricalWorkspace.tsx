@@ -70,10 +70,9 @@ import {
   PhaseId,
   PlacedDinModule,
   SupplyType,
-  WireRole,
 } from './types';
 import { canPlaceDinModule, useElectricalStore } from './useElectricalStore';
-import { BUS_N_ID, BUS_PE_ID, WIRE_ROLE_COLORS } from './wireRouting';
+import { BUS_N_ID, BUS_PE_ID } from './wireRouting';
 
 interface ElectricalWorkspaceProps {
   projectName: string;
@@ -251,7 +250,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const selectModule = useElectricalStore((s) => s.selectModule);
   const selectWire = useElectricalStore((s) => s.selectWire);
   const setWiringMode = useElectricalStore((s) => s.setWiringMode);
-  const setActiveWireRole = useElectricalStore((s) => s.setActiveWireRole);
   const setActiveWireKind = useElectricalStore((s) => s.setActiveWireKind);
   const setActiveWireGaugeMm2 = useElectricalStore((s) => s.setActiveWireGaugeMm2);
   const clickTerminal = useElectricalStore((s) => s.clickTerminal);
@@ -1350,22 +1348,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 </div>
 
                 <div className="field">
-                  <label>Проводник (ГОСТ 33542)</label>
-                  <div className="segmented full">
-                    {(['L1', 'L2', 'L3', 'N', 'PE'] as WireRole[]).map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        className={`seg-btn ${activeWireRole === r ? 'active' : ''}`}
-                        onClick={() => setActiveWireRole(r)}
-                      >
-                        <span
-                          className="elec-phase-dot"
-                          style={{ background: WIRE_ROLE_COLORS[r] }}
-                        />
-                        {r}
-                      </button>
-                    ))}
+                  <label>Цвет провода (ГОСТ 33542)</label>
+                  <div className="hint-line">
+                    Определяется <strong>автоматически</strong> по клемме: фаза L1 (коричневый), L2
+                    (чёрный), L3 (красный), ноль N (синий), земля PE (жёлто-зелёный). Соединение
+                    разных проводников (L↔N, L↔PE, N↔PE, L1↔L2) блокируется.
                   </div>
                 </div>
 
