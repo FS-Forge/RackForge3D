@@ -6,9 +6,23 @@ export interface AppDesktopInfo {
   repoUrl: string;
 }
 
+export interface StableRollbackInfo {
+  version: string;
+  releaseName?: string;
+  releaseUrl: string;
+  updateKind: 'hot' | 'exe';
+  assetName?: string | null;
+  assetUrl?: string | null;
+  assetSize?: number;
+  fallbackExeName?: string | null;
+  fallbackExeUrl?: string | null;
+}
+
 export interface UpdateCheckResult {
   status: 'up-to-date' | 'available' | 'no-releases' | 'error';
   currentVersion: string;
+  bundledVersion?: string;
+  isHotOverride?: boolean;
   latestVersion?: string;
   updateKind?: 'hot' | 'exe';
   releaseName?: string;
@@ -19,6 +33,7 @@ export interface UpdateCheckResult {
   assetSize?: number;
   fallbackExeName?: string | null;
   fallbackExeUrl?: string | null;
+  stableRollback?: StableRollbackInfo | null;
   message: string;
 }
 
@@ -35,6 +50,7 @@ export interface UpdateInstallPayload {
   latestVersion?: string;
   fallbackExeUrl?: string | null;
   fallbackExeName?: string | null;
+  allowDowngrade?: boolean;
 }
 
 export interface RackForgeDesktopBridge {
@@ -44,6 +60,7 @@ export interface RackForgeDesktopBridge {
   downloadAndInstall: (
     payload: UpdateInstallPayload
   ) => Promise<{ ok: boolean; hotApplied?: boolean; needFullExe?: boolean; message: string }>;
+  resetToBundled?: () => Promise<{ ok: boolean; message: string }>;
   openReleasesPage: (url?: string) => Promise<void>;
   readViewerTemplate?: () => Promise<string | null>;
   onUpdateProgress: (callback: (progress: UpdateProgress) => void) => () => void;

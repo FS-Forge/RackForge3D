@@ -19,18 +19,28 @@ const SHELL_VERSION = 2;
 let mainWindow = null;
 
 function parseSemver(raw) {
-  const clean = String(raw || '').trim().replace(/^v/i, '').split('-')[0];
-  const parts = clean.split('.').map((n) => parseInt(n, 10) || 0);
-  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+  const cleaned = String(raw || '').trim().replace(/^v/i, '');
+  const [core, ...preParts] = cleaned.split('-');
+  const parts = core.split('.').map((n) => parseInt(n, 10) || 0);
+  return {
+    major: parts[0] || 0,
+    minor: parts[1] || 0,
+    patch: parts[2] || 0,
+    pre: preParts.join('-').toLowerCase(),
+  };
 }
 
 function compareSemver(a, b) {
   const va = parseSemver(a);
   const vb = parseSemver(b);
-  for (let i = 0; i < 3; i++) {
-    if (va[i] > vb[i]) return 1;
-    if (va[i] < vb[i]) return -1;
+  for (const key of ['major', 'minor', 'patch']) {
+    if (va[key] > vb[key]) return 1;
+    if (va[key] < vb[key]) return -1;
   }
+  // Stable release (empty pre) is ALWAYS newer than prerelease (e.g. 2.0.0 > 2.0.0-alpha)
+  if (!va.pre && vb.pre) return 1;
+  if (va.pre && !vb.pre) return -1;
+  if (va.pre !== vb.pre) return va.pre > vb.pre ? 1 : -1;
   return 0;
 }
 
@@ -45,10 +55,16 @@ function getActiveHotUpdate() {
     const data = JSON.parse(fs.readFileSync(activeFile, 'utf8'));
     if (!data?.version || !data?.dir) return null;
     if (data.shellVersion !== SHELL_VERSION) return null;
-    if (compareSemver(data.version, app.getVersion()) <= 0) return null;
+    // Allow explicit user rollback (allowDowngrade: true) to persist across restarts!
+    if (!data.allowDowngrade && compareSemver(data.version, app.getVersion()) <= 0) return null;
     const indexHtml = path.join(data.dir, 'index.html');
     if (!fs.existsSync(indexHtml)) return null;
-    return { version: String(data.version), dir: String(data.dir), indexHtml };
+    return {
+      version: String(data.version),
+      dir: String(data.dir),
+      indexHtml,
+      allowDowngrade: Boolean(data.allowDowngrade),
+    };
   } catch {
     return null;
   }
@@ -366,6 +382,8 @@ ipcMain.handle('app:get-info', () => ({
 
 ipcMain.handle('updater:check', async () => {
   const currentVersion = getEffectiveVersion();
+  const bundledVersion = app.getVersion();
+  const isHotOverride = Boolean(getActiveHotUpdate());
   const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
 
   try {
@@ -375,6 +393,8 @@ ipcMain.handle('updater:check', async () => {
       return {
         status: 'no-releases',
         currentVersion,
+        bundledVersion,
+        isHotOverride,
         releaseUrl: RELEASES_PAGE_URL,
         message: `Текущая версия v${currentVersion}. На GitHub пока нет опубликованных релизов.`,
       };
@@ -384,6 +404,8 @@ ipcMain.handle('updater:check', async () => {
       return {
         status: 'error',
         currentVersion,
+        bundledVersion,
+        isHotOverride,
         releaseUrl: RELEASES_PAGE_URL,
         message: `Не удалось проверить обновления (GitHub HTTP ${statusCode}).`,
       };
@@ -401,6 +423,8 @@ ipcMain.handle('updater:check', async () => {
       return {
         status: 'available',
         currentVersion,
+        bundledVersion,
+        isHotOverride,
         latestVersion,
         updateKind,
         releaseName: release.name || `RackForge 3D v${latestVersion}`,
@@ -418,19 +442,47 @@ ipcMain.handle('updater:check', async () => {
       };
     }
 
+    // Running a prerelease (e.g. 2.0.0-alpha) while a stable release (e.g. 1.3.0) exists on GitHub -> offer 1-click rollback!
+    const isPrerelease = currentVersion.includes('-');
+    const canRollbackToStable =
+      isPrerelease &&
+      compareSemver(latestVersion, currentVersion) < 0 &&
+      Boolean(preferredAsset?.browser_download_url);
+
+    const stableRollback = canRollbackToStable
+      ? {
+          version: latestVersion,
+          releaseName: release.name || `RackForge 3D v${latestVersion}`,
+          releaseUrl: release.html_url || RELEASES_PAGE_URL,
+          updateKind,
+          assetName: preferredAsset?.name || null,
+          assetUrl: preferredAsset?.browser_download_url || null,
+          assetSize: preferredAsset?.size || 0,
+          fallbackExeName: exeAsset?.name || null,
+          fallbackExeUrl: exeAsset?.browser_download_url || null,
+        }
+      : null;
+
     return {
       status: 'up-to-date',
       currentVersion,
+      bundledVersion,
+      isHotOverride,
       latestVersion,
       releaseName: release.name || `RackForge 3D v${latestVersion}`,
       releaseNotes: String(release.body || '').trim(),
       releaseUrl: release.html_url || RELEASES_PAGE_URL,
-      message: `Установлена актуальная версия v${currentVersion}.`,
+      stableRollback,
+      message: canRollbackToStable
+        ? `Установлена тестовая версия v${currentVersion}. При необходимости можно откатиться на стабильную v${latestVersion}.`
+        : `Установлена актуальная версия v${currentVersion}.`,
     };
   } catch (err) {
     return {
       status: 'error',
       currentVersion,
+      bundledVersion,
+      isHotOverride,
       releaseUrl: RELEASES_PAGE_URL,
       message: `Ошибка сети при проверке обновлений: ${err instanceof Error ? err.message : String(err)}`,
     };
@@ -438,8 +490,15 @@ ipcMain.handle('updater:check', async () => {
 });
 
 ipcMain.handle('updater:download-and-install', async (_event, payload) => {
-  const { assetUrl, assetName, updateKind, latestVersion, fallbackExeUrl, fallbackExeName } =
-    payload || {};
+  const {
+    assetUrl,
+    assetName,
+    updateKind,
+    latestVersion,
+    fallbackExeUrl,
+    fallbackExeName,
+    allowDowngrade,
+  } = payload || {};
   if (!assetUrl || !assetName) {
     return { ok: false, message: 'В релизе не найден файл обновления.' };
   }
@@ -504,6 +563,7 @@ ipcMain.handle('updater:download-and-install', async (_event, payload) => {
             version: resolvedVer,
             shellVersion: SHELL_VERSION,
             dir: extractDir,
+            allowDowngrade: Boolean(allowDowngrade),
             updatedAt: new Date().toISOString(),
           },
           null,
@@ -585,6 +645,26 @@ ipcMain.handle('updater:download-and-install', async (_event, payload) => {
     return {
       ok: false,
       message: `Ошибка загрузки обновления: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+});
+
+ipcMain.handle('updater:reset-to-bundled', async () => {
+  try {
+    const activeFile = path.join(getHotUpdatesRoot(), 'active.json');
+    if (fs.existsSync(activeFile)) {
+      fs.unlinkSync(activeFile);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const bundledVer = app.getVersion();
+      mainWindow.setTitle(`RackForge 3D v${bundledVer}`);
+      await mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    }
+    return { ok: true, message: `Возвращена встроенная версия v${app.getVersion()}` };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `Не удалось вернуть встроенную версию: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 });

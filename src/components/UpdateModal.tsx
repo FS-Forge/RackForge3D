@@ -4,6 +4,7 @@ import {
   Download,
   ExternalLink,
   RefreshCw,
+  RotateCcw,
   X,
   AlertTriangle,
   History,
@@ -15,19 +16,28 @@ const FALLBACK_VERSION = '2.0.0-alpha';
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/FS-Forge/RackForge3D/releases/latest';
 const GITHUB_RELEASES_PAGE = 'https://github.com/FS-Forge/RackForge3D/releases';
 
-function parseSemver(raw: string): [number, number, number] {
-  const clean = raw.trim().replace(/^v/i, '').split('-')[0];
-  const parts = clean.split('.').map((n) => parseInt(n, 10) || 0);
-  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+function parseSemver(raw: string): { major: number; minor: number; patch: number; pre: string } {
+  const cleaned = raw.trim().replace(/^v/i, '');
+  const [core, ...preParts] = cleaned.split('-');
+  const parts = core.split('.').map((n) => parseInt(n, 10) || 0);
+  return {
+    major: parts[0] || 0,
+    minor: parts[1] || 0,
+    patch: parts[2] || 0,
+    pre: preParts.join('-').toLowerCase(),
+  };
 }
 
 function compareSemver(a: string, b: string): number {
   const va = parseSemver(a);
   const vb = parseSemver(b);
-  for (let i = 0; i < 3; i++) {
-    if (va[i] > vb[i]) return 1;
-    if (va[i] < vb[i]) return -1;
+  for (const key of ['major', 'minor', 'patch'] as const) {
+    if (va[key] > vb[key]) return 1;
+    if (va[key] < vb[key]) return -1;
   }
+  if (!va.pre && vb.pre) return 1;
+  if (va.pre && !vb.pre) return -1;
+  if (va.pre !== vb.pre) return va.pre > vb.pre ? 1 : -1;
   return 0;
 }
 
@@ -86,6 +96,10 @@ export async function checkUpdatesUnified(): Promise<UpdateCheckResult> {
       };
     }
 
+    const isPrerelease = FALLBACK_VERSION.includes('-');
+    const canRollback =
+      isPrerelease && compareSemver(latestVersion, FALLBACK_VERSION) < 0 && Boolean(exeAsset?.browser_download_url);
+
     return {
       status: 'up-to-date',
       currentVersion: FALLBACK_VERSION,
@@ -93,7 +107,20 @@ export async function checkUpdatesUnified(): Promise<UpdateCheckResult> {
       releaseName: data.name || `RackForge 3D v${latestVersion}`,
       releaseNotes: String(data.body || '').trim(),
       releaseUrl: data.html_url || GITHUB_RELEASES_PAGE,
-      message: `Установлена актуальная версия v${FALLBACK_VERSION}.`,
+      stableRollback: canRollback
+        ? {
+            version: latestVersion,
+            releaseName: data.name || `RackForge 3D v${latestVersion}`,
+            releaseUrl: data.html_url || GITHUB_RELEASES_PAGE,
+            updateKind: 'exe',
+            assetName: exeAsset?.name || null,
+            assetUrl: exeAsset?.browser_download_url || null,
+            assetSize: exeAsset?.size || 0,
+          }
+        : null,
+      message: canRollback
+        ? `Установлена тестовая версия v${FALLBACK_VERSION}. При необходимости можно откатиться на стабильную v${latestVersion}.`
+        : `Установлена актуальная версия v${FALLBACK_VERSION}.`,
     };
   } catch (err) {
     return {
@@ -169,6 +196,42 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       fallbackExeUrl: result.fallbackExeUrl,
       fallbackExeName: result.fallbackExeName,
     });
+    if (!res.ok) {
+      setDownloading(false);
+      setInstallError(res.message);
+    }
+  };
+
+  const handleRollbackToStable = async () => {
+    const rb = result?.stableRollback;
+    if (!rb?.assetUrl || !rb?.assetName) return;
+    if (!window.rackforgeDesktop) {
+      window.open(rb.assetUrl, '_blank', 'noopener');
+      return;
+    }
+    setDownloading(true);
+    setInstallError(null);
+    setProgress({ percent: 0, downloadedBytes: 0, totalBytes: rb.assetSize || 0 });
+    const res = await window.rackforgeDesktop.downloadAndInstall({
+      assetUrl: rb.assetUrl,
+      assetName: rb.assetName,
+      updateKind: rb.updateKind,
+      latestVersion: rb.version,
+      fallbackExeUrl: rb.fallbackExeUrl,
+      fallbackExeName: rb.fallbackExeName,
+      allowDowngrade: true,
+    });
+    if (!res.ok) {
+      setDownloading(false);
+      setInstallError(res.message);
+    }
+  };
+
+  const handleResetToBundled = async () => {
+    if (!window.rackforgeDesktop?.resetToBundled) return;
+    setDownloading(true);
+    setInstallError(null);
+    const res = await window.rackforgeDesktop.resetToBundled();
     if (!res.ok) {
       setDownloading(false);
       setInstallError(res.message);
@@ -254,6 +317,75 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   ) : null}
                 </div>
               )}
+
+              {result.stableRollback && (
+                <div
+                  className="update-release-card"
+                  style={{
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                    background: 'rgba(245, 158, 11, 0.08)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                  }}
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <strong style={{ fontSize: 12.5 }}>
+                      Откат на стабильный релиз v{result.stableRollback.version}
+                    </strong>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {isDesktop && result.stableRollback.updateKind === 'hot'
+                        ? 'Быстрый откат за 2 секунды без переустановки EXE (все сохранённые проекты стоек остаются).'
+                        : 'Скачать стабильную сборку до экспериментальных изменений 2.0-alpha.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    style={{
+                      borderColor: '#f59e0b',
+                      color: '#f59e0b',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                    disabled={downloading}
+                    onClick={handleRollbackToStable}
+                  >
+                    <RotateCcw size={13} />
+                    Откатить до v{result.stableRollback.version}
+                  </button>
+                </div>
+              )}
+
+              {isDesktop &&
+                result.isHotOverride &&
+                result.bundledVersion &&
+                result.bundledVersion !== currentVersion && (
+                  <div
+                    className="update-release-card"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      Активна подгруженная версия v{currentVersion}. Встроенная в EXE версия: v
+                      {result.bundledVersion}.
+                    </span>
+                    <button
+                      type="button"
+                      className="tool-btn"
+                      disabled={downloading}
+                      onClick={handleResetToBundled}
+                    >
+                      <RotateCcw size={13} />
+                      Вернуть v{result.bundledVersion}
+                    </button>
+                  </div>
+                )}
             </>
           ) : null}
 

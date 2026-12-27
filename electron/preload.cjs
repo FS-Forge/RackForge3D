@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('rackforgeDesktop', {
   getAppInfo: () => ipcRenderer.invoke('app:get-info'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   downloadAndInstall: (payload) => ipcRenderer.invoke('updater:download-and-install', payload),
+  resetToBundled: () => ipcRenderer.invoke('updater:reset-to-bundled'),
   openReleasesPage: (url) => ipcRenderer.invoke('updater:open-releases', url),
   readViewerTemplate: () => ipcRenderer.invoke('export:get-viewer-template'),
   onUpdateProgress: (callback) => {
