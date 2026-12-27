@@ -5,12 +5,24 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      only_macos:
+        description: 'Build ONLY macOS DMG and attach to existing tag'
+        required: false
+        default: false
+        type: boolean
+      target_tag:
+        description: 'Existing release tag (for only_macos dispatch, e.g. v2.0.0-alpha)'
+        required: false
+        default: 'v2.0.0-alpha'
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   build-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.only_macos }}
     runs-on: windows-latest
 
     steps:
@@ -45,6 +57,7 @@ jobs:
             release/RackForge3D-*-Setup.exe
 
   build-linux:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.only_macos }}
     runs-on: ubuntu-latest
 
     steps:
@@ -72,8 +85,8 @@ jobs:
             release/*.deb
 
   build-macos:
-    runs-on: macos-14
-    timeout-minutes: 25
+    runs-on: macos-15-intel
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -157,9 +170,10 @@ jobs:
     needs: [build-windows, build-linux, build-macos]
     if: >-
       always() &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.build-windows.result == 'success' &&
-      needs.build-linux.result == 'success'
+      (
+        (startsWith(github.ref, 'refs/tags/v') && needs.build-windows.result == 'success' && needs.build-linux.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.only_macos && needs.build-macos.result == 'success')
+      )
     runs-on: ubuntu-latest
 
     steps:
@@ -192,9 +206,10 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: RackForge 3D ${{ github.ref_name }}
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.only_macos && inputs.target_tag || github.ref_name }}
+          name: RackForge 3D ${{ github.event_name == 'workflow_dispatch' && inputs.only_macos && inputs.target_tag || github.ref_name }}
           body_path: dist-release/RELEASE_NOTES.md
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: false
           fail_on_unmatched_files: false
           files: |
             dist-release/*.zip

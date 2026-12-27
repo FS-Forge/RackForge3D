@@ -11,7 +11,7 @@ app.commandLine.appendSwitch('enable-gpu-rasterization');
 
 const GITHUB_OWNER = 'FS-Forge';
 const GITHUB_REPO = 'RackForge3D';
-const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+const RELEASES_LIST_API_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases?per_page=15`;
 const RELEASES_PAGE_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
 const HOT_ASSET_NAME = 'RackForge3D-app-dist.zip';
 const SHELL_VERSION = 2;
@@ -380,14 +380,18 @@ ipcMain.handle('app:get-info', () => ({
   repoUrl: RELEASES_PAGE_URL,
 }));
 
-ipcMain.handle('updater:check', async () => {
+ipcMain.handle('updater:check', async (_event, opts) => {
   const currentVersion = getEffectiveVersion();
   const bundledVersion = app.getVersion();
   const isHotOverride = Boolean(getActiveHotUpdate());
   const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+  const includePrerelease =
+    typeof opts?.includePrerelease === 'boolean'
+      ? opts.includePrerelease
+      : currentVersion.includes('-');
 
   try {
-    const { statusCode, body } = await fetchJson(RELEASES_API_URL);
+    const { statusCode, body } = await fetchJson(RELEASES_LIST_API_URL);
 
     if (statusCode === 404) {
       return {
@@ -411,13 +415,59 @@ ipcMain.handle('updater:check', async () => {
       };
     }
 
-    const release = JSON.parse(body);
-    const latestTag = String(release.tag_name || '').trim();
-    const latestVersion = latestTag.replace(/^v/i, '') || currentVersion;
-    const hotAsset = pickHotBundleAsset(release.assets);
-    const exeAsset = pickBestBinaryAsset(release.assets, isPortable);
+    const allReleases = JSON.parse(body);
+    const validReleases = Array.isArray(allReleases)
+      ? allReleases.filter((r) => r && !r.draft && typeof r.tag_name === 'string')
+      : [];
+
+    if (validReleases.length === 0) {
+      return {
+        status: 'no-releases',
+        currentVersion,
+        bundledVersion,
+        isHotOverride,
+        releaseUrl: RELEASES_PAGE_URL,
+        message: `Текущая версия v${currentVersion}. На GitHub пока нет опубликованных релизов.`,
+      };
+    }
+
+    const tagVer = (r) => String(r.tag_name || '').trim().replace(/^v/i, '');
+    const isStableRel = (r) => !r.prerelease && !tagVer(r).includes('-');
+
+    const sortedAll = [...validReleases].sort((a, b) => compareSemver(tagVer(b), tagVer(a)));
+    const stableList = sortedAll.filter(isStableRel);
+    const latestStable = stableList[0] || null;
+    const candidate = includePrerelease ? sortedAll[0] : latestStable || sortedAll[0];
+
+    const latestVersion = tagVer(candidate) || currentVersion;
+    const hotAsset = pickHotBundleAsset(candidate.assets);
+    const exeAsset = pickBestBinaryAsset(candidate.assets, isPortable);
     const preferredAsset = hotAsset || exeAsset;
     const updateKind = hotAsset ? 'hot' : 'exe';
+
+    // Build stable rollback descriptor whenever running a prerelease (e.g. 2.0.0-alpha) and a stable release (e.g. 1.3.0) exists
+    let stableRollback = null;
+    if (currentVersion.includes('-') && latestStable) {
+      const stableVer = tagVer(latestStable);
+      if (compareSemver(stableVer, currentVersion) < 0) {
+        const stHot = pickHotBundleAsset(latestStable.assets);
+        const stExe = pickBestBinaryAsset(latestStable.assets, isPortable);
+        const stPref = stHot || stExe;
+        if (stPref?.browser_download_url) {
+          stableRollback = {
+            version: stableVer,
+            releaseName: latestStable.name || `RackForge 3D v${stableVer}`,
+            releaseUrl: latestStable.html_url || RELEASES_PAGE_URL,
+            updateKind: stHot ? 'hot' : 'exe',
+            assetName: stPref.name || null,
+            assetUrl: stPref.browser_download_url || null,
+            assetSize: stPref.size || 0,
+            fallbackExeName: stExe?.name || null,
+            fallbackExeUrl: stExe?.browser_download_url || null,
+          };
+        }
+      }
+    }
 
     if (compareSemver(latestVersion, currentVersion) > 0) {
       return {
@@ -427,14 +477,15 @@ ipcMain.handle('updater:check', async () => {
         isHotOverride,
         latestVersion,
         updateKind,
-        releaseName: release.name || `RackForge 3D v${latestVersion}`,
-        releaseNotes: String(release.body || '').trim(),
-        releaseUrl: release.html_url || RELEASES_PAGE_URL,
+        releaseName: candidate.name || `RackForge 3D v${latestVersion}`,
+        releaseNotes: String(candidate.body || '').trim(),
+        releaseUrl: candidate.html_url || RELEASES_PAGE_URL,
         assetName: preferredAsset?.name || null,
         assetUrl: preferredAsset?.browser_download_url || null,
         assetSize: preferredAsset?.size || 0,
         fallbackExeName: exeAsset?.name || null,
         fallbackExeUrl: exeAsset?.browser_download_url || null,
+        stableRollback,
         message:
           updateKind === 'hot'
             ? `Доступно быстрое обновление v${latestVersion} (без переустановки EXE).`
@@ -442,39 +493,18 @@ ipcMain.handle('updater:check', async () => {
       };
     }
 
-    // Running a prerelease (e.g. 2.0.0-alpha) while a stable release (e.g. 1.3.0) exists on GitHub -> offer 1-click rollback!
-    const isPrerelease = currentVersion.includes('-');
-    const canRollbackToStable =
-      isPrerelease &&
-      compareSemver(latestVersion, currentVersion) < 0 &&
-      Boolean(preferredAsset?.browser_download_url);
-
-    const stableRollback = canRollbackToStable
-      ? {
-          version: latestVersion,
-          releaseName: release.name || `RackForge 3D v${latestVersion}`,
-          releaseUrl: release.html_url || RELEASES_PAGE_URL,
-          updateKind,
-          assetName: preferredAsset?.name || null,
-          assetUrl: preferredAsset?.browser_download_url || null,
-          assetSize: preferredAsset?.size || 0,
-          fallbackExeName: exeAsset?.name || null,
-          fallbackExeUrl: exeAsset?.browser_download_url || null,
-        }
-      : null;
-
     return {
       status: 'up-to-date',
       currentVersion,
       bundledVersion,
       isHotOverride,
       latestVersion,
-      releaseName: release.name || `RackForge 3D v${latestVersion}`,
-      releaseNotes: String(release.body || '').trim(),
-      releaseUrl: release.html_url || RELEASES_PAGE_URL,
+      releaseName: candidate.name || `RackForge 3D v${latestVersion}`,
+      releaseNotes: String(candidate.body || '').trim(),
+      releaseUrl: candidate.html_url || RELEASES_PAGE_URL,
       stableRollback,
-      message: canRollbackToStable
-        ? `Установлена тестовая версия v${currentVersion}. При необходимости можно откатиться на стабильную v${latestVersion}.`
+      message: stableRollback
+        ? `Установлена тестовая версия v${currentVersion}. При необходимости можно откатиться на стабильную v${stableRollback.version}.`
         : `Установлена актуальная версия v${currentVersion}.`,
     };
   } catch (err) {

@@ -16,11 +16,11 @@
 
 #### 1. Стабильная версия — `Stable` (`v1.3.0`)
 
-[![Windows Portable Stable](https://img.shields.io/badge/Stable_Windows_Portable_EXE-v1.3.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
-[![Windows Setup Stable](https://img.shields.io/badge/Stable_Windows_Setup_EXE-v1.3.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
-[![Linux AppImage Stable](https://img.shields.io/badge/Stable_Linux_AppImage-v1.3.0-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.AppImage)
-[![Linux DEB Stable](https://img.shields.io/badge/Stable_Linux_DEB-v1.3.0-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.deb)
-[![Android APK Stable](https://img.shields.io/badge/Stable_Android_APK-v1.3.0-059669?style=for-the-badge&logo=android&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Android.apk)
+[![Windows Portable Stable](https://img.shields.io/badge/Stable_Windows_Portable_EXE-v1.3.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Portable.exe)
+[![Windows Setup Stable](https://img.shields.io/badge/Stable_Windows_Setup_EXE-v1.3.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Setup.exe)
+[![Linux AppImage Stable](https://img.shields.io/badge/Stable_Linux_AppImage-v1.3.0-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Linux.AppImage)
+[![Linux DEB Stable](https://img.shields.io/badge/Stable_Linux_DEB-v1.3.0-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Linux.deb)
+[![Android APK Stable](https://img.shields.io/badge/Stable_Android_APK-v1.3.0-059669?style=for-the-badge&logo=android&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Android.apk)
 
 #### 2. Тестовая версия — `Test` (`v2.0.0-alpha`, Pre-release)
 

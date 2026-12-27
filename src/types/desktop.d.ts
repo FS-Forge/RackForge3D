@@ -56,7 +56,7 @@ export interface UpdateInstallPayload {
 export interface RackForgeDesktopBridge {
   isDesktop: boolean;
   getAppInfo: () => Promise<AppDesktopInfo>;
-  checkForUpdates: () => Promise<UpdateCheckResult>;
+  checkForUpdates: (opts?: { includePrerelease?: boolean }) => Promise<UpdateCheckResult>;
   downloadAndInstall: (
     payload: UpdateInstallPayload
   ) => Promise<{ ok: boolean; hotApplied?: boolean; needFullExe?: boolean; message: string }>;
