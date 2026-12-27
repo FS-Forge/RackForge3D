@@ -1,4 +1,4 @@
-name: Build and Publish Multi-Platform Release (Windows, Linux, Android)
+name: Build and Publish Multi-Platform Release (Windows, Linux, macOS)
 
 on:
   push:
@@ -71,7 +71,37 @@ jobs:
             release/*.AppImage
             release/*.deb
 
+  build-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build macOS DMG (Apple Silicon arm64 + Intel x64)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run build:mac
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-macos
+          path: |
+            release/*.dmg
+
+  # Temporarily disabled — re-enable by removing `if: false` and adding build-android back to publish-release.needs
   build-android:
+    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -123,7 +153,7 @@ jobs:
             release/*.apk
 
   publish-release:
-    needs: [build-windows, build-linux, build-android]
+    needs: [build-windows, build-linux, build-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
@@ -145,6 +175,8 @@ jobs:
           for f in dist-release/RackForge3D-*-Setup.exe; do cp -f "$f" dist-release/RackForge3D-Setup.exe; break; done
           for f in dist-release/RackForge3D-*.AppImage; do cp -f "$f" dist-release/RackForge3D-Linux.AppImage; break; done
           for f in dist-release/RackForge3D-*.deb; do cp -f "$f" dist-release/RackForge3D-Linux.deb; break; done
+          for f in dist-release/RackForge3D-*-macOS-arm64.dmg; do cp -f "$f" dist-release/RackForge3D-macOS-arm64.dmg; break; done
+          for f in dist-release/RackForge3D-*-macOS-x64.dmg; do cp -f "$f" dist-release/RackForge3D-macOS-x64.dmg; break; done
           for f in dist-release/RackForge3D-*-Android.apk; do cp -f "$f" dist-release/RackForge3D-Android.apk; break; done
 
           if [ ! -f dist-release/RELEASE_NOTES.md ]; then
@@ -163,4 +195,4 @@ jobs:
             dist-release/*.exe
             dist-release/*.AppImage
             dist-release/*.deb
-            dist-release/*.apk
+            dist-release/*.dmg

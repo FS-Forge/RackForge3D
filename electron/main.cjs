@@ -201,6 +201,18 @@ function downloadFile(url, destPath, onProgress, maxRedirects = 6) {
 function pickBestBinaryAsset(assets, isPortable) {
   if (!Array.isArray(assets)) return null;
 
+  if (process.platform === 'darwin') {
+    const dmgAssets = assets.filter(
+      (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.dmg')
+    );
+    if (dmgAssets.length === 0) return null;
+    const preferredArch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    return (
+      dmgAssets.find((a) => a.name.toLowerCase().includes(preferredArch)) ||
+      dmgAssets[0]
+    );
+  }
+
   if (process.platform === 'linux') {
     const appImage = assets.find(
       (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.appimage')
@@ -278,7 +290,45 @@ function createWindow() {
     },
   });
 
-  Menu.setApplicationMenu(null);
+  if (process.platform === 'darwin') {
+    const macMenu = Menu.buildFromTemplate([
+      {
+        label: app.name,
+        submenu: [
+          { role: 'about', label: 'О программе RackForge 3D' },
+          { type: 'separator' },
+          { role: 'hide', label: 'Скрыть' },
+          { role: 'hideOthers', label: 'Скрыть остальные' },
+          { role: 'unhide', label: 'Показать все' },
+          { type: 'separator' },
+          { role: 'quit', label: 'Выход' },
+        ],
+      },
+      {
+        label: 'Правка',
+        submenu: [
+          { role: 'undo', label: 'Отменить' },
+          { role: 'redo', label: 'Повторить' },
+          { type: 'separator' },
+          { role: 'cut', label: 'Вырезать' },
+          { role: 'copy', label: 'Копировать' },
+          { role: 'paste', label: 'Вставить' },
+          { role: 'selectAll', label: 'Выделить всё' },
+        ],
+      },
+      {
+        label: 'Окно',
+        submenu: [
+          { role: 'minimize', label: 'Свернуть' },
+          { role: 'zoom', label: 'На весь экран' },
+          { role: 'close', label: 'Закрыть окно' },
+        ],
+      },
+    ]);
+    Menu.setApplicationMenu(macMenu);
+  } else {
+    Menu.setApplicationMenu(null);
+  }
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (!url || url === 'about:blank') {

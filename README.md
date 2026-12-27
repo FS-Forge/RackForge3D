@@ -1,7 +1,7 @@
 # RackForge 3D
 
 [![Последний релиз](https://img.shields.io/github/v/release/FS-Forge/RackForge3D?style=flat-square&color=2563eb&label=%D0%92%D0%B5%D1%80%D1%81%D0%B8%D1%8F)](https://github.com/FS-Forge/RackForge3D/releases/latest)
-[![Платформы](https://img.shields.io/badge/Windows_%7C_Linux_%7C_Android-0f172a?style=flat-square)](https://github.com/FS-Forge/RackForge3D/releases/latest)
+[![Платформы](https://img.shields.io/badge/Windows_%7C_Linux_%7C_macOS-0f172a?style=flat-square)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 [![Скачивания](https://img.shields.io/github/downloads/FS-Forge/RackForge3D/total?style=flat-square&color=10b981&label=%D0%A1%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9)](https://github.com/FS-Forge/RackForge3D/releases)
 [![Цена](https://img.shields.io/badge/%D0%A6%D0%B5%D0%BD%D0%B0-%D0%91%D0%B5%D1%81%D0%BF%D0%BB%D0%B0%D1%82%D0%BD%D0%BE-16a34a?style=flat-square)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 
@@ -14,12 +14,15 @@
 [![Скачать Portable EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Portable_EXE_(%D0%B1%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8)-v1.3.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
 [![Скачать Setup EXE](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D1%89%D0%B8%D0%BA_Setup_EXE-v1.3.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
 
-**Linux (x64) и Android:**
+**Linux (x64) и macOS (Apple Silicon / Intel):**
 
-[![Скачать Linux AppImage](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Linux_AppImage-v1.3.0-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.AppImage)
-[![Скачать Linux DEB](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Linux_DEB_(Ubuntu%2FDebian)-v1.3.0-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.deb)
-[![Скачать Android APK](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Android_APK-v1.3.0-10b981?style=for-the-badge&logo=android&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Android.apk)
+[![Скачать Linux AppImage](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Linux_AppImage-latest-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.AppImage)
+[![Скачать Linux DEB](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Linux_DEB_(Ubuntu%2FDebian)-latest-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.deb)
+[![Скачать macOS Apple Silicon](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_macOS_Apple_Silicon_(M1--M4)-latest-0f172a?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-arm64.dmg)
+[![Скачать macOS Intel](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_macOS_Intel_(x64)-latest-475569?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-x64.dmg)
 [![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest)
+
+> **Первый запуск на macOS (без платной подписи Apple Developer ID):** перетащите `RackForge 3D.app` в `/Applications` и при предупреждении Gatekeeper выполните в Терминале `xattr -cr "/Applications/RackForge 3D.app"` (или *Настройки → Конфиденциальность и безопасность → Всё равно открыть*). Сборка Android APK временно приостановлена на период релиза `v2.0`.
 
 > После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд (`~890 КБ`) по кнопке **«Обновить»** в верхней панели. Переустанавливать EXE каждый раз не нужно.
 

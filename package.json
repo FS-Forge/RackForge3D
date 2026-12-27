@@ -14,7 +14,8 @@
     "build:hot": "node build/pack-hot-update.mjs",
     "electron:start": "npm run build && electron .",
     "build:exe": "npm run build:icon && npm run build && electron-builder --win --publish never && npm run build:hot",
-    "build:linux": "npm run build:icon && npm run build && electron-builder --linux --publish never"
+    "build:linux": "npm run build:icon && npm run build && electron-builder --linux --publish never",
+    "build:mac": "npm run build:icon && npm run build && electron-builder --mac --publish never"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
@@ -71,6 +72,24 @@
         }
       ],
       "artifactName": "RackForge3D-${version}-Linux.${ext}"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity",
+      "identity": null,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "RackForge3D-${version}-macOS-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "RackForge 3D ${version}"
     },
     "win": {
       "icon": "build/icon.ico",
