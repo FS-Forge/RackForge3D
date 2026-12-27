@@ -53,6 +53,7 @@ export const App: React.FC = () => {
   const customTemplates = useRackStore((s) => s.customTemplates);
   const elecEnclosure = useElectricalStore((s) => s.enclosure);
   const elecModules = useElectricalStore((s) => s.modules);
+  const elecWires = useElectricalStore((s) => s.wires);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -186,6 +187,7 @@ export const App: React.FC = () => {
     customTemplates,
     elecEnclosure,
     elecModules,
+    elecWires,
     persistCurrentProject,
   ]);
 

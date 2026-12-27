@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   Box,
+  Cable,
   CheckCircle2,
   Copy,
   DoorClosed,
@@ -60,8 +61,10 @@ import {
   PhaseId,
   PlacedDinModule,
   SupplyType,
+  WireRole,
 } from './types';
 import { canPlaceDinModule, useElectricalStore } from './useElectricalStore';
+import { BUS_N_ID, BUS_PE_ID, WIRE_ROLE_COLORS } from './wireRouting';
 
 interface ElectricalWorkspaceProps {
   projectName: string;
@@ -129,8 +132,15 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
   const enclosure = useElectricalStore((s) => s.enclosure);
   const modules = useElectricalStore((s) => s.modules);
+  const wires = useElectricalStore((s) => s.wires);
   const wizardInput = useElectricalStore((s) => s.wizardInput);
   const selectedModuleId = useElectricalStore((s) => s.selectedModuleId);
+  const selectedWireId = useElectricalStore((s) => s.selectedWireId);
+  const wiringMode = useElectricalStore((s) => s.wiringMode);
+  const pendingTerminal = useElectricalStore((s) => s.pendingTerminal);
+  const activeWireRole = useElectricalStore((s) => s.activeWireRole);
+  const activeWireKind = useElectricalStore((s) => s.activeWireKind);
+  const activeWireGaugeMm2 = useElectricalStore((s) => s.activeWireGaugeMm2);
   const showHumanHints = useElectricalStore((s) => s.showHumanHints);
   const disclaimerAccepted = useElectricalStore((s) => s.disclaimerAccepted);
   const statusToast = useElectricalStore((s) => s.statusToast);
@@ -138,6 +148,16 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const canRedo = useElectricalStore((s) => s.historyFuture.length > 0);
 
   const selectModule = useElectricalStore((s) => s.selectModule);
+  const selectWire = useElectricalStore((s) => s.selectWire);
+  const setWiringMode = useElectricalStore((s) => s.setWiringMode);
+  const setActiveWireRole = useElectricalStore((s) => s.setActiveWireRole);
+  const setActiveWireKind = useElectricalStore((s) => s.setActiveWireKind);
+  const setActiveWireGaugeMm2 = useElectricalStore((s) => s.setActiveWireGaugeMm2);
+  const clickTerminal = useElectricalStore((s) => s.clickTerminal);
+  const cancelPendingTerminal = useElectricalStore((s) => s.cancelPendingTerminal);
+  const removeWire = useElectricalStore((s) => s.removeWire);
+  const autoRouteWires = useElectricalStore((s) => s.autoRouteWires);
+  const clearWires = useElectricalStore((s) => s.clearWires);
   const setShowHumanHints = useElectricalStore((s) => s.setShowHumanHints);
   const acceptDisclaimer = useElectricalStore((s) => s.acceptDisclaimer);
   const setToast = useElectricalStore((s) => s.setToast);
@@ -190,13 +210,33 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
           return;
         }
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedModuleId) {
-        removeModule(selectedModuleId);
+      if (e.key === 'Escape') {
+        cancelPendingTerminal();
+        if (wiringMode) setWiringMode(false);
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedWireId) {
+          removeWire(selectedWireId);
+        } else if (selectedModuleId) {
+          removeModule(selectedModuleId);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, selectedModuleId, removeModule, onManualSave]);
+  }, [
+    undo,
+    redo,
+    selectedModuleId,
+    selectedWireId,
+    wiringMode,
+    removeModule,
+    removeWire,
+    cancelPendingTerminal,
+    setWiringMode,
+    onManualSave,
+  ]);
 
   const audit = useMemo(() => runPueAudit(enclosure, modules), [enclosure, modules]);
 
@@ -373,6 +413,19 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const selectedTemplate = selectedModule
     ? resolveDinTemplate(selectedModule.templateId) ?? null
     : null;
+  const selectedWire = useMemo(
+    () => wires.find((w) => w.id === selectedWireId) ?? null,
+    [wires, selectedWireId]
+  );
+
+  const formatTerminalOwner = (moduleId: string, terminalId: string) => {
+    if (moduleId === BUS_N_ID) return `Шина N (клемма ${Number(terminalId.split('-')[1] ?? 0) + 1})`;
+    if (moduleId === BUS_PE_ID) return `Шина PE (клемма ${Number(terminalId.split('-')[1] ?? 0) + 1})`;
+    const mod = modules.find((m) => m.id === moduleId);
+    const side = terminalId.startsWith('top') ? 'верх' : 'низ';
+    const pole = (Number(terminalId.split('-')[1] ?? 0) || 0) + 1;
+    return `${mod?.label ?? moduleId} (${side} #${pole})`;
+  };
 
   const filteredCatalog = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
@@ -498,6 +551,24 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
               2D Сборка
             </button>
           </div>
+
+          <button
+            type="button"
+            className={`tool-btn ${wiringMode ? 'elec-wire-active' : ''}`}
+            onClick={() => {
+              const next = !wiringMode;
+              setWiringMode(next);
+              if (next) {
+                setViewMode('3d');
+                setShowPlastron(false);
+                setShowInternalWires(true);
+              }
+            }}
+            title="Ручная прокладка проводов ПуГВ и гребёнок по клеммам в 3D (клик по клемме А → клемме Б)"
+          >
+            <Cable size={14} />
+            Прокладка ПуГВ
+          </button>
 
           <button
             type="button"
@@ -908,7 +979,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
               <ElectricalScene3D
                 enclosure={enclosure}
                 modules={modules}
+                wires={wires}
                 selectedModuleId={selectedModuleId}
+                selectedWireId={selectedWireId}
+                wiringMode={wiringMode}
+                pendingTerminal={pendingTerminal}
                 energizedMap={energizedMap}
                 moduleIssueMap={moduleIssueMap}
                 sim={sim}
@@ -919,10 +994,10 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 theme={theme}
                 cameraPreset={elecCamPreset}
                 cameraTrigger={elecCamTrigger}
-                onSelectModule={(id) => {
-                  selectModule(id);
-                }}
+                onSelectModule={(id) => selectModule(id)}
+                onSelectWire={(id) => selectWire(id)}
                 onToggleSwitch={(id) => toggleModuleSwitch(id)}
+                onClickTerminal={(ref) => clickTerminal(ref)}
               />
 
               {/* Floating 3D Controls HUD */}
@@ -979,14 +1054,90 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   type="button"
                   className={`tool-btn ${showInternalWires ? 'active' : ''}`}
                   onClick={() => setShowInternalWires((v) => !v)}
-                  title="Показать внутренние провода ПуГВ и гребёнки"
+                  title="Показать или скрыть провода ПуГВ и гребёнки"
                 >
-                  Провода ПуГВ
+                  Провода ({wires.length})
+                </button>
+
+                <button
+                  type="button"
+                  className="tool-btn"
+                  onClick={autoRouteWires}
+                  title="Автоматически развести все провода ПуГВ и гребёнки по схеме щита"
+                >
+                  <Sparkles size={13} />
+                  Авторазводка
                 </button>
               </div>
 
+              {/* Active Manual Wiring Toolbar (shown when wiringMode === true) */}
+              {wiringMode && (
+                <div className="elec-wiring-bar">
+                  <span className="elec-wiring-bar-label">
+                    {pendingTerminal
+                      ? `От: ${formatTerminalOwner(pendingTerminal.moduleId, pendingTerminal.terminalId)} → клик по клемме Б`
+                      : 'Кликните по подсвеченной винтовой клемме А, затем Б:'}
+                  </span>
+                  <div className="elec-wiring-controls">
+                    <div className="segmented">
+                      {(['L1', 'L2', 'L3', 'N', 'PE'] as WireRole[]).map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          className={`seg-btn ${activeWireRole === r ? 'active' : ''}`}
+                          onClick={() => setActiveWireRole(r)}
+                        >
+                          <span
+                            className="elec-phase-dot"
+                            style={{ background: WIRE_ROLE_COLORS[r] }}
+                          />
+                          {r}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="segmented">
+                      <button
+                        type="button"
+                        className={`seg-btn ${activeWireKind === 'wire' ? 'active' : ''}`}
+                        onClick={() => setActiveWireKind('wire')}
+                      >
+                        ПуГВ
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-btn ${activeWireKind === 'comb' ? 'active' : ''}`}
+                        onClick={() => setActiveWireKind('comb')}
+                      >
+                        Гребёнка
+                      </button>
+                    </div>
+                    <select
+                      className="text-input"
+                      style={{ width: 80, padding: '2px 5px', fontSize: 11 }}
+                      value={activeWireGaugeMm2}
+                      onChange={(e) => setActiveWireGaugeMm2(Number(e.target.value))}
+                    >
+                      {[2.5, 4, 6, 10].map((g) => (
+                        <option key={g} value={g}>
+                          {g} мм²
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="cam-btn"
+                      onClick={() => setWiringMode(false)}
+                    >
+                      Готово
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="elec-3d-hud-hint">
-                ЛКМ — вращение · Колесо — зум · Клик по тумблеру в 3D — щёлкнуть ВКЛ/ВЫКЛ · Клик по корпусу — параметры
+                {wiringMode
+                  ? 'Режим прокладки ПуГВ: кликните по зелёному кольцу клеммы А → клемме Б · Esc — выйти'
+                  : 'ЛКМ — вращение · Колесо — зум · Клик по жёлтому/цветному тумблеру — щёлкнуть ВКЛ/ВЫКЛ · Клик по проводу — свойства'}
               </div>
             </div>
           ) : (
@@ -1478,6 +1629,61 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                       ))
                     )}
                   </div>
+                </div>
+              </div>
+            ) : selectedWire ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="viewer-kv-list">
+                  <div className="viewer-kv-row">
+                    <span>Тип соединения</span>
+                    <strong>
+                      {selectedWire.kind === 'comb'
+                        ? 'Шина-гребёнка PIN'
+                        : `Провод ПуГВ ${selectedWire.gaugeMm2} мм²`}
+                    </strong>
+                  </div>
+                  <div className="viewer-kv-row">
+                    <span>Проводник (ГОСТ 33542)</span>
+                    <strong>{selectedWire.role}</strong>
+                  </div>
+                  <div className="viewer-kv-row">
+                    <span>Откуда</span>
+                    <strong>
+                      {formatTerminalOwner(selectedWire.from.moduleId, selectedWire.from.terminalId)}
+                    </strong>
+                  </div>
+                  <div className="viewer-kv-row">
+                    <span>Куда</span>
+                    <strong>
+                      {formatTerminalOwner(selectedWire.to.moduleId, selectedWire.to.terminalId)}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="action-stack">
+                  <button
+                    type="button"
+                    className="danger-btn"
+                    onClick={() => removeWire(selectedWire.id)}
+                  >
+                    <Trash2 size={14} />
+                    Удалить провод (Del)
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={autoRouteWires}
+                  >
+                    <Sparkles size={14} />
+                    Перестроить авторазводку
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={clearWires}
+                  >
+                    Очистить все провода
+                  </button>
                 </div>
               </div>
             ) : selectedModule && selectedTemplate ? (
