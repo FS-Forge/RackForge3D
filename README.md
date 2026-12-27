@@ -20,7 +20,21 @@
 [![Скачать Linux DEB](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_Linux_DEB_(Ubuntu%2FDebian)-latest-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.deb)
 [![Скачать macOS Apple Silicon](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_macOS_Apple_Silicon_(M1--M4)-latest-0f172a?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-arm64.dmg)
 [![Скачать macOS Intel](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_macOS_Intel_(x64)-latest-475569?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-x64.dmg)
-[![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest)
+[![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases)
+
+### Тестовая сборка `v2.0.0-alpha` (Pre-release)
+
+[![Открыть v2.0.0-alpha](https://img.shields.io/badge/Pre--release-v2.0.0--alpha-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/tag/v2.0.0-alpha)
+[![Windows Portable 2.0-alpha](https://img.shields.io/badge/Windows_Portable_EXE-v2.0.0--alpha-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-Portable.exe)
+[![Windows Setup 2.0-alpha](https://img.shields.io/badge/Windows_Setup_EXE-v2.0.0--alpha-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-Setup.exe)
+[![macOS arm64 2.0-alpha](https://img.shields.io/badge/macOS_Apple_Silicon-v2.0.0--alpha-0f172a?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-macOS-arm64.dmg)
+[![macOS x64 2.0-alpha](https://img.shields.io/badge/macOS_Intel-v2.0.0--alpha-475569?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-macOS-x64.dmg)
+[![Linux AppImage 2.0-alpha](https://img.shields.io/badge/Linux_AppImage-v2.0.0--alpha-ea580c?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-Linux.AppImage)
+
+**Что нового в `v2.0.0-alpha`:**
+- **Модуль «Электрощиты на DIN-рейках» (`RackForge DIN`):** 2D/3D сборка щитов, Мастер щитка (1Ф 230В, 3Ф 380В и 2-проводный старый фонд `TN-C`), 3D перетаскивание аппаратов и **Заглушек 1M/2M** прямо на DIN-рейки (включая разрывы), кликабельные тумблеры и кнопка **ТЕСТ («T»)** на УЗО, глубокий корпус `152 мм` с перемычками ПуГВ «водопадом» за рейкой, прямыми моножилами ВВГнг по задней стенке, плоскими кабелями в разрезе, 2-рядными шахматными сальниками, кликабельными шинами `N/PE`, мультищитами (`ЩР-1`..`ЩР-6`), живым **Тест-стендом** (кривые `B/C/D`, перегрев `>70°C`, КЗ, утечка 30 мА, обрыв нуля 380В) и аудитом **ПУЭ «Анти-авось»**.
+- **Обновления стоек 19" и ЦОД:** стикеры/заметки по ПКМ, расширенный аудит (контроль глубины `+110 мм`, вводной автомат, ИБП `cos φ`, PoE-бюджет) + **«Автокомпоновка шкафа»**, обновлённые интерактивные туры и шпаргалка клавиш.
+- **Порт на macOS (`.dmg`) и безопасный откат:** в окне **«Обновить»** на `v2.0.0-alpha` встроена кнопка быстрого отката до стабильной **`v1.3.0`** в один клик (без переустановки EXE и с сохранением всех локальных проектов).
 
 > **Первый запуск на macOS (без платной подписи Apple Developer ID):** перетащите `RackForge 3D.app` в `/Applications` и при предупреждении Gatekeeper выполните в Терминале `xattr -cr "/Applications/RackForge 3D.app"` (или *Настройки → Конфиденциальность и безопасность → Всё равно открыть*). Сборка Android APK временно приостановлена на период релиза `v2.0`.
 
@@ -91,6 +105,7 @@ RackForge 3D появился из желания закрыть эту проб
 ## Последние обновления
 Полная история версий — в [CHANGELOG.md](./CHANGELOG.md). План развития — в [ROADMAP.md](./ROADMAP.md).
 
+- **v2.0.0-alpha (2026-12-27, Pre-release):** новый модуль **«Электрощиты DIN»** (2D/3D сборка, Мастер щитка, 3D drag-and-drop на DIN-рейки, Заглушки `1M/2M`, перемычки ПуГВ «водопадом» за рейкой, плоские кабели в разрезе, шахматные сальники, кликабельные шины `N/PE`, мультищиты `ЩР-1..ЩР-6`, Тест-стенд и аудит ПУЭ «Анти-авось»), стикеры по ПКМ, расширенный аудит + «Автокомпоновка шкафа», порт на **macOS (`.dmg`)**, обновлённые интерактивные туры и кнопка отката до стабильной `v1.3.0` в окне «Обновить».
 - **v1.3.0 (2026-12-26):** порты на **Linux** (`AppImage` и `.deb` с горячими обновлениями) и **Android** (`.apk` на базе Capacitor с адаптивными сенсорными шторками `Каталог / Инспектор` для телефонов и планшетов).
 - **v1.2.2 (2026-12-26):** критический фикс — нажатие «Зал ЦОД» больше не затирает нарисованный шкаф демо-пресетом 2×2 (ваш шкаф переносится в зал как `R1-A` и полностью сохраняется при возврате в 2D/3D/ГОСТ), добавлено подтверждение сброса для кнопки пресета.
 - **v1.2.1 (2026-12-26):** прокладка внешних кабелей через верхний/нижний кабельный ввод без пробивания задней стенки и оборудования (+ переключатель ввода в Инспекторе), глухая задняя стенка / открытый тыл для настенных шкафов, копирование устройств `Ctrl + Drag` на 2D-плане и быстрый батч-патчинг `Shift/Ctrl + клик` прямо по портам.
