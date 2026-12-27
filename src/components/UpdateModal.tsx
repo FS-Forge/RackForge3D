@@ -11,7 +11,7 @@ import {
 import { APP_CHANGELOG } from '../data/changelog';
 import type { UpdateCheckResult, UpdateProgress } from '../types/desktop';
 
-const FALLBACK_VERSION = '1.3.0';
+const FALLBACK_VERSION = '2.0.0-alpha';
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/FS-Forge/RackForge3D/releases/latest';
 const GITHUB_RELEASES_PAGE = 'https://github.com/FS-Forge/RackForge3D/releases';
 

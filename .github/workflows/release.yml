@@ -189,6 +189,7 @@ jobs:
         with:
           name: RackForge 3D ${{ github.ref_name }}
           body_path: dist-release/RELEASE_NOTES.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: false
           files: |
             dist-release/*.zip
