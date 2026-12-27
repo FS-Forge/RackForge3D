@@ -28,7 +28,7 @@ export function makeOutgoingCableModuleId(cableId: string): string {
 }
 
 export const WIRE_ROLE_COLORS: Record<WireRole, string> = {
-  L1: '#b45309', // Коричневый / L1 (ГОСТ 33542)
+  L1: '#4a2511', // Тёмно-коричневый / L1 (ГОСТ 33542)
   L2: '#1e293b', // Чёрный / L2
   L3: '#dc2626', // Красный / L3
   N: '#2563eb',  // Синий / N

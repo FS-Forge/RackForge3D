@@ -195,7 +195,7 @@ function getOutgoingCoresForCable(
 }
 
 const PHASE_HEX: Record<PhaseId, string> = {
-  L1: '#b45309', // Copper-brown L1 (like real PuGV in reference photo)
+  L1: '#4a2511', // Dark chocolate-brown L1 (realistic PVC PuGV)
   L2: '#1e293b', // Black L2
   L3: '#dc2626', // Red L3
   '3P': '#6366f1',
@@ -335,6 +335,101 @@ const ScrewTerminal3D: React.FC<{
             side={THREE.DoubleSide}
           />
         </mesh>
+      )}
+    </group>
+  );
+};
+
+/** Clickable Brass Screw Terminal on Bottom N / PE Busbar Block */
+const BusbarTerminal3D: React.FC<{
+  position: [number, number, number];
+  wiringMode: boolean;
+  isPending: boolean;
+  isBlocked: boolean;
+  roleColor: string;
+  screwMetalHex: string;
+  onClick: () => void;
+}> = ({ position, wiringMode, isPending, isBlocked, roleColor, screwMetalHex, onClick }) => {
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <group
+      position={position}
+      onPointerOver={(e) => {
+        if (!wiringMode) return;
+        e.stopPropagation();
+        setHovered(true);
+        document.body.style.cursor = isBlocked ? 'not-allowed' : 'crosshair';
+      }}
+      onPointerOut={(e) => {
+        if (!wiringMode) return;
+        e.stopPropagation();
+        setHovered(false);
+        document.body.style.cursor = 'auto';
+      }}
+      onClick={(e) => {
+        if (!wiringMode) return;
+        e.stopPropagation();
+        onClick();
+      }}
+    >
+      {/* Top wire clamp hole entering brass bar */}
+      <mesh position={[0, 0.011, -0.008]}>
+        <cylinderGeometry args={[0.0024, 0.0024, 0.003, 10]} />
+        <meshStandardMaterial color="#0b111b" roughness={0.85} />
+      </mesh>
+      {/* Front clamping screw head */}
+      <mesh rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[0.0032, 0.0032, 0.0038, 12]} />
+        <meshStandardMaterial
+          color={
+            isPending
+              ? '#f59e0b'
+              : isBlocked
+                ? '#ef4444'
+                : hovered && wiringMode
+                  ? '#ffffff'
+                  : screwMetalHex
+          }
+          roughness={0.25}
+          metalness={0.85}
+        />
+      </mesh>
+      {/* Screw slot cross */}
+      <mesh position={[0, 0, 0.0022]}>
+        <boxGeometry args={[0.0038, 0.0008, 0.0005]} />
+        <meshBasicMaterial color="#1e293b" />
+      </mesh>
+      <mesh position={[0, 0, 0.0022]}>
+        <boxGeometry args={[0.0008, 0.0038, 0.0005]} />
+        <meshBasicMaterial color="#1e293b" />
+      </mesh>
+
+      {/* Generous invisible hitbox + crisp glowing target ring in Wiring Mode */}
+      {(wiringMode || isPending) && (
+        <>
+          <mesh position={[0, 0, 0.003]}>
+            <sphereGeometry args={[0.0056, 10, 10]} />
+            <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+          </mesh>
+          <mesh position={[0, 0, 0.0034]}>
+            <ringGeometry args={[0.004, 0.0062, 18]} />
+            <meshBasicMaterial
+              color={
+                isPending
+                  ? '#f59e0b'
+                  : isBlocked
+                    ? '#ef4444'
+                    : hovered
+                      ? '#ffffff'
+                      : roleColor
+              }
+              transparent
+              opacity={isBlocked ? 0.35 : 0.96}
+              side={THREE.DoubleSide}
+            />
+          </mesh>
+        </>
       )}
     </group>
   );
@@ -914,6 +1009,8 @@ const OrthogonalWire3D: React.FC<{
     return () => geom.dispose();
   }, [geom]);
 
+  const wireHex = WIRE_ROLE_COLORS[wire.role] || wire.color;
+
   return (
     <group>
       <mesh
@@ -934,17 +1031,17 @@ const OrthogonalWire3D: React.FC<{
         }}
       >
         <meshStandardMaterial
-          color={wire.color}
-          roughness={0.34}
-          metalness={0.08}
+          color={wireHex}
+          roughness={0.38}
+          metalness={0.06}
           emissive={
             isSelected || isTraceHighlighted || hovered
               ? isTraceHighlighted
                 ? '#fbbf24'
-                : wire.color
+                : wireHex
               : '#000000'
           }
-          emissiveIntensity={isSelected ? 0.95 : isTraceHighlighted ? 0.85 : hovered ? 0.4 : 0}
+          emissiveIntensity={isSelected ? 0.95 : isTraceHighlighted ? 0.85 : hovered ? 0.45 : 0}
           transparent={isDimmed}
           opacity={isDimmed ? 0.22 : 1}
         />
@@ -1843,9 +1940,10 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       const cx = ref.moduleId === BUS_N_ID ? busNX : busPEX;
       const x = cx - busHalfW + ((idx + 0.5) / busTerminalsCount) * (busHalfW * 2);
       return {
-        pos: new THREE.Vector3(x, busBarY + 0.009, busBarZ),
+        pos: new THREE.Vector3(x, busBarY + 0.011, busBarZ + 0.004),
         dirY: 1,
         railIndex: enclosure.railsCount,
+        isGland: true,
       };
     }
 
@@ -2379,16 +2477,38 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           <meshStandardMaterial color="#94a3b8" roughness={0.3} metalness={0.82} />
         </mesh>
 
-        {/* Bottom Insulated Blue Neutral Block (N) with 10 brass screws (like photo #2!) */}
+        {/* Bottom Insulated Blue Neutral Block (N) with 10 clickable screw terminals */}
         <group position={[busNX, busBarY, busBarZ]}>
-          <mesh castShadow>
-            <boxGeometry args={[busHalfW * 2 + 0.012, 0.022, 0.018]} />
+          <mesh
+            castShadow
+            onClick={(e) => {
+              if (wiringMode) return;
+              e.stopPropagation();
+              onSelectModule(selectedModuleId === BUS_N_ID ? null : BUS_N_ID);
+            }}
+          >
+            <boxGeometry args={[busHalfW * 2 + 0.012, 0.024, 0.018]} />
             <meshStandardMaterial color="#1d4ed8" roughness={0.32} />
           </mesh>
           <mesh position={[0, 0, 0.004]}>
-            <boxGeometry args={[busHalfW * 2, 0.008, 0.014]} />
+            <boxGeometry args={[busHalfW * 2, 0.009, 0.014]} />
             <meshStandardMaterial color="#ca8a04" roughness={0.24} metalness={0.9} />
           </mesh>
+          <Text
+            position={[0, -0.017, 0.006]}
+            fontSize={0.0062}
+            color="#38bdf8"
+            anchorX="center"
+            anchorY="middle"
+          >
+            Шина N (Ноль)
+          </Text>
+          {selectedModuleId === BUS_N_ID && (
+            <mesh>
+              <boxGeometry args={[busHalfW * 2 + 0.018, 0.03, 0.024]} />
+              <meshBasicMaterial color="#38bdf8" wireframe />
+            </mesh>
+          )}
           {Array.from({ length: busTerminalsCount }, (_, idx) => {
             const sx = -busHalfW + ((idx + 0.5) / busTerminalsCount) * (busHalfW * 2);
             const tId = `n-${idx}`;
@@ -2401,46 +2521,53 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               !isPend &&
               !checkTerminalCompatibility(pendingTerminal!, nRef, modules).ok;
             return (
-              <mesh
+              <BusbarTerminal3D
                 key={tId}
                 position={[sx, 0, 0.012]}
-                rotation={[Math.PI / 2, 0, 0]}
-                onClick={(e) => {
-                  if (!wiringMode) return;
-                  e.stopPropagation();
-                  onClickTerminal(nRef);
-                }}
-              >
-                <cylinderGeometry args={[0.0026, 0.0026, 0.0034, 10]} />
-                <meshStandardMaterial
-                  color={
-                    isPend
-                      ? '#f59e0b'
-                      : isBlocked
-                        ? '#ef4444'
-                        : wiringMode
-                          ? '#38bdf8'
-                          : '#e2e8f0'
-                  }
-                  roughness={0.25}
-                  metalness={0.85}
-                />
-              </mesh>
+                wiringMode={wiringMode}
+                isPending={isPend}
+                isBlocked={isBlocked}
+                roleColor="#38bdf8"
+                screwMetalHex="#e2e8f0"
+                onClick={() => onClickTerminal(nRef)}
+              />
             );
           })}
         </group>
 
-        {/* Bottom Brass Ground Terminal Block (PE) — Hidden in 2-wire TN-C old fund! */}
+        {/* Bottom Brass Ground Terminal Block (PE) with 10 clickable screw terminals — Hidden in 2-wire TN-C! */}
         {enclosure.earthing !== 'tn-c' && (
           <group position={[busPEX, busBarY, busBarZ]}>
-            <mesh castShadow>
-              <boxGeometry args={[busHalfW * 2 + 0.012, 0.022, 0.018]} />
+            <mesh
+              castShadow
+              onClick={(e) => {
+                if (wiringMode) return;
+                e.stopPropagation();
+                onSelectModule(selectedModuleId === BUS_PE_ID ? null : BUS_PE_ID);
+              }}
+            >
+              <boxGeometry args={[busHalfW * 2 + 0.012, 0.024, 0.018]} />
               <meshStandardMaterial color="#15803d" roughness={0.35} />
             </mesh>
             <mesh position={[0, 0, 0.004]}>
               <boxGeometry args={[busHalfW * 2, 0.009, 0.014]} />
               <meshStandardMaterial color="#d97706" roughness={0.22} metalness={0.92} />
             </mesh>
+            <Text
+              position={[0, -0.017, 0.006]}
+              fontSize={0.0062}
+              color="#84cc16"
+              anchorX="center"
+              anchorY="middle"
+            >
+              Шина PE (Земля)
+            </Text>
+            {selectedModuleId === BUS_PE_ID && (
+              <mesh>
+                <boxGeometry args={[busHalfW * 2 + 0.018, 0.03, 0.024]} />
+                <meshBasicMaterial color="#84cc16" wireframe />
+              </mesh>
+            )}
             {Array.from({ length: busTerminalsCount }, (_, idx) => {
               const sx = -busHalfW + ((idx + 0.5) / busTerminalsCount) * (busHalfW * 2);
               const tId = `pe-${idx}`;
@@ -2453,31 +2580,16 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                 !isPend &&
                 !checkTerminalCompatibility(pendingTerminal!, peRef, modules).ok;
               return (
-                <mesh
+                <BusbarTerminal3D
                   key={tId}
                   position={[sx, 0, 0.012]}
-                  rotation={[Math.PI / 2, 0, 0]}
-                  onClick={(e) => {
-                    if (!wiringMode) return;
-                    e.stopPropagation();
-                    onClickTerminal(peRef);
-                  }}
-                >
-                  <cylinderGeometry args={[0.0026, 0.0026, 0.0034, 10]} />
-                  <meshStandardMaterial
-                    color={
-                      isPend
-                        ? '#f59e0b'
-                        : isBlocked
-                          ? '#ef4444'
-                          : wiringMode
-                            ? '#84cc16'
-                            : '#facc15'
-                    }
-                    roughness={0.25}
-                    metalness={0.85}
-                  />
-                </mesh>
+                  wiringMode={wiringMode}
+                  isPending={isPend}
+                  isBlocked={isBlocked}
+                  roleColor="#84cc16"
+                  screwMetalHex="#facc15"
+                  onClick={() => onClickTerminal(peRef)}
+                />
               );
             })}
           </group>

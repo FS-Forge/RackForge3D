@@ -80,6 +80,7 @@ import {
   getOutgoingCableId,
   IN_FEED_ID,
   isOutgoingCableRef,
+  WIRE_ROLE_COLORS,
 } from './wireRouting';
 
 interface ElectricalWorkspaceProps {
@@ -1593,7 +1594,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                         >
                           <span
                             className="cable-dot"
-                            style={{ backgroundColor: w.color }}
+                            style={{ backgroundColor: WIRE_ROLE_COLORS[w.role] || w.color }}
                           />
                           <div className="cable-list-info">
                             <strong>
@@ -2542,6 +2543,62 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </button>
                 </div>
               </>
+            ) : selectedModuleId === BUS_N_ID || selectedModuleId === BUS_PE_ID ? (
+              (() => {
+                const isN = selectedModuleId === BUS_N_ID;
+                const connectedWires = wires.filter(
+                  (w) => w.from.moduleId === selectedModuleId || w.to.moduleId === selectedModuleId
+                );
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div className="elec-human-hint-box">
+                      <strong>{isN ? 'Шина рабочего нуля N' : 'Шина заземления PE'}</strong>
+                      {isN
+                        ? 'Синяя клеммная шина (10 винтов) для подключения нулевых проводников N. В режиме «Трассировка ПуГВ» кликайте по любому винту шины для подключения.'
+                        : 'Жёлто-зелёная латунная шина заземления (10 винтов) для вводного и отходящих проводников PE. Соединение с N или фазой заблокировано по ПУЭ.'}
+                    </div>
+                    <div className="viewer-kv-list">
+                      <div className="viewer-kv-row">
+                        <span>Подключено проводов</span>
+                        <strong>{connectedWires.length} / 10</strong>
+                      </div>
+                    </div>
+                    {connectedWires.length > 0 && (
+                      <div className="cable-list">
+                        {connectedWires.map((w) => {
+                          const peer = w.from.moduleId === selectedModuleId ? w.to : w.from;
+                          return (
+                            <div
+                              key={w.id}
+                              className="cable-list-item"
+                              onClick={() => selectWire(w.id)}
+                            >
+                              <span
+                                className="cable-dot"
+                                style={{ backgroundColor: isN ? '#2563eb' : '#84cc16' }}
+                              />
+                              <div className="cable-list-info">
+                                <strong>{formatTerminalOwner(peer.moduleId, peer.terminalId)}</strong>
+                                <span>
+                                  Клемма #{Number((w.from.moduleId === selectedModuleId ? w.from.terminalId : w.to.terminalId).split('-')[1] ?? 0) + 1} · {w.gaugeMm2} мм²
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="secondary-btn full"
+                      onClick={() => handleSelectMode('wire')}
+                    >
+                      <Cable size={14} />
+                      Подключить провод к шине
+                    </button>
+                  </div>
+                );
+              })()
             ) : (
               <>
                 <div className="elec-human-hint-box">
