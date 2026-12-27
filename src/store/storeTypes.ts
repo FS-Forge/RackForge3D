@@ -15,6 +15,7 @@ import {
   PlacedDevice,
   RackConfig,
   RackProjectFile,
+  StickyNoteColor,
 } from '../types/rack';
 
 export interface PendingPort {
@@ -27,6 +28,16 @@ export interface DeviceContextMenuState {
   x: number;
   y: number;
 }
+
+export interface DcRackContextMenuState {
+  rackId: string;
+  x: number;
+  y: number;
+}
+
+export type NoteModalTarget =
+  | { kind: 'device'; deviceId: string }
+  | { kind: 'dc-rack'; rackId: string };
 
 
 export interface HistorySnapshot {
@@ -68,8 +79,11 @@ export interface RackStoreState {
   ambientTempC: number;
   roofFansEnabled: boolean;
   readOnly: boolean;
+  showNotes: boolean;
   specsDeviceId: string | null;
   contextMenu: DeviceContextMenuState | null;
+  dcContextMenu: DcRackContextMenuState | null;
+  noteModalTarget: NoteModalTarget | null;
   gost: GostSettings;
   statusToast: string | null;
 
@@ -108,6 +122,7 @@ export interface RackStoreState {
   addDcLink: (link: Omit<InterRackCable, 'id'>) => void;
   removeDcLink: (linkId: string) => void;
   selectDcLink: (linkId: string | null) => void;
+  updateDcRackNote: (rackId: string, notes: string, noteColor?: StickyNoteColor) => void;
   undo: () => void;
   redo: () => void;
   toggleTheme: () => void;
@@ -117,9 +132,13 @@ export interface RackStoreState {
   setAmbientTempC: (tempC: number) => void;
   setRoofFansEnabled: (enabled: boolean) => void;
   setReadOnly: (readOnly: boolean) => void;
+  toggleShowNotes: () => void;
   openDeviceSpecs: (deviceId: string | null) => void;
   openDeviceContextMenu: (deviceId: string, x: number, y: number) => void;
   closeDeviceContextMenu: () => void;
+  openDcRackContextMenu: (rackId: string, x: number, y: number) => void;
+  closeDcRackContextMenu: () => void;
+  openNoteModal: (target: NoteModalTarget | null) => void;
   updateGost: (patch: Partial<GostSettings>) => void;
   setMode: (mode: AppMode) => void;
   setActiveLeftTab: (tab: 'catalog' | 'rack' | 'cables') => void;
@@ -174,8 +193,9 @@ export interface RackStoreState {
   renameDevice: (instanceId: string, label: string) => void;
   updateDeviceMeta: (
     instanceId: string,
-    patch: { mgmtIp?: string; notes?: string }
+    patch: { mgmtIp?: string; notes?: string; noteColor?: StickyNoteColor }
   ) => void;
+  autoArrangeRack: () => void;
   removeDevice: (instanceId: string) => void;
   selectDevice: (instanceId: string | null) => void;
 

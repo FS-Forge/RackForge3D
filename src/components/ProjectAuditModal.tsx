@@ -8,6 +8,7 @@ import {
   Info,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Wrench,
   X,
   Zap,
@@ -27,7 +28,9 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const readOnly = useRackStore((s) => s.readOnly);
   const selectDevice = useRackStore((s) => s.selectDevice);
+  const autoArrangeRack = useRackStore((s) => s.autoArrangeRack);
   const setToast = useRackStore((s) => s.setToast);
 
   const report = useMemo(() => {
@@ -84,8 +87,8 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
             </strong>
           </div>
           <div className="audit-kpi-box">
-            <span>Ток стойки (230В)</span>
-            <strong>{report.totalCurrentA} А</strong>
+            <span>Вводной автомат</span>
+            <strong>{report.inputFeed.breakerLabel.split(' ')[1] ?? report.inputFeed.breakerLabel}</strong>
           </div>
           <div className="audit-kpi-box">
             <span>Автономия ИБП</span>
@@ -132,6 +135,22 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
         <div className="modal-body audit-body">
           {tab === 'findings' && (
             <div className="audit-findings-list">
+              {!readOnly && report.layoutAdvisor.canImprove && (
+                <div className="audit-advisor-banner">
+                  <div>
+                    <strong>Советник размещения</strong>
+                    <p>Можно улучшить компоновку: {report.layoutAdvisor.reasons.join('; ')}.</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="tool-btn primary"
+                    onClick={() => autoArrangeRack()}
+                  >
+                    <Sparkles size={14} />
+                    Автокомпоновка шкафа
+                  </button>
+                </div>
+              )}
               {report.findings.length === 0 ? (
                 <div className="audit-all-ok">
                   <CheckCircle2 size={28} />
@@ -178,8 +197,33 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
             <div className="audit-power-section">
               <div className="audit-subcard">
                 <div className="audit-subcard-head">
+                  <Zap size={15} />
+                  <h3>Ввод питания шкафа (автомат и сечение кабеля по ПУЭ)</h3>
+                </div>
+                <div className="audit-kv-grid">
+                  <div>
+                    <span>Расчётный ток (cos φ = {report.inputFeed.cosPhi})</span>
+                    <strong>{report.inputFeed.designCurrentA} А ({report.inputFeed.phaseText})</strong>
+                  </div>
+                  <div>
+                    <span>Рекомендуемый автомат</span>
+                    <strong>{report.inputFeed.breakerLabel}</strong>
+                  </div>
+                  <div>
+                    <span>Сечение питающего кабеля</span>
+                    <strong>{report.inputFeed.cableLabel}</strong>
+                  </div>
+                  <div>
+                    <span>Полная мощность стойки</span>
+                    <strong>{report.totalPowerW} Вт</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div className="audit-subcard">
+                <div className="audit-subcard-head">
                   <BatteryCharging size={15} />
-                  <h3>Калькулятор ИБП и времени автономии</h3>
+                  <h3>Калькулятор ИБП (с учётом cos φ) и автономии</h3>
                 </div>
                 <div className="audit-kv-grid">
                   <div>
@@ -191,7 +235,7 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
                     </strong>
                   </div>
                   <div>
-                    <span>Суммарный номинал ИБП</span>
+                    <span>Номинал ИБП (cos φ = {report.ups.cosPhi})</span>
                     <strong>
                       {report.ups.upsCount > 0
                         ? `${report.ups.totalRatedVa} ВА / ${report.ups.totalRatedW} Вт`
@@ -212,6 +256,36 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
                   </div>
                 </div>
               </div>
+
+              {report.poeBudgets.length > 0 && (
+                <div className="audit-subcard">
+                  <div className="audit-subcard-head">
+                    <Zap size={15} />
+                    <h3>Контроль PoE-бюджета коммутаторов (~12.5 Вт/линия)</h3>
+                  </div>
+                  <div className="audit-pdu-list">
+                    {report.poeBudgets.map((poe) => (
+                      <div key={poe.deviceId} className="audit-pdu-row">
+                        <div className="audit-pdu-meta">
+                          <strong>
+                            {poe.label} ({poe.unit}U)
+                          </strong>
+                          <span>
+                            {poe.activePoePorts} лин. · <strong>{poe.estimatedPoeW} Вт</strong> /{' '}
+                            {poe.poeBudgetW} Вт ({poe.loadPct}%)
+                          </span>
+                        </div>
+                        <div className="audit-bar-track">
+                          <div
+                            className={`audit-bar-fill ${poe.status}`}
+                            style={{ width: `${Math.min(100, poe.loadPct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="audit-subcard">
                 <div className="audit-subcard-head">
@@ -330,11 +404,24 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
         <div className="modal-footer">
           <span className="hint-line">
             Шкаф: {rack.name} · {report.totalWeightKg.toFixed(1)} / {report.maxRackLoadKg} кг ·{' '}
-            {report.totalPowerW} Вт
+            {report.totalPowerW} Вт · {report.inputFeed.breakerLabel}
           </span>
-          <button type="button" className="tool-btn primary" onClick={onClose}>
-            Готово
-          </button>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {!readOnly && devices.length > 0 && (
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={() => autoArrangeRack()}
+                title="Оптимизировать расстановку оборудования (ИБП/серверы вниз, коммутация наверх)"
+              >
+                <Sparkles size={14} />
+                Автокомпоновка
+              </button>
+            )}
+            <button type="button" className="tool-btn primary" onClick={onClose}>
+              Готово
+            </button>
+          </div>
         </div>
       </div>
     </div>,

@@ -6,20 +6,23 @@ import {
   GizmoHelper,
   GizmoViewport,
   Grid,
+  Html,
   Lightformer,
   OrbitControls,
 } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { DEVICE_CATALOG_MAP } from '../data/catalog';
+import { DEVICE_CATALOG_MAP, resolveDeviceTemplate } from '../data/catalog';
 import { isLightHexColor, resolveCanvasBgColor, useRackStore } from '../store/useRackStore';
 import {
+  getDeviceWorldCenter,
   getFrontRailZ,
   getInteriorBottomY,
   getRackDepthMeters,
   getRackTotalHeight,
   getRearRailZ,
   getUnitCenterY,
+  PANEL_WIDTH,
   U_HEIGHT,
 } from '../utils/geometry';
 import { CableBundle } from './CableBundle';
@@ -275,6 +278,69 @@ interface RackSceneProps {
   onRegisterDragDrop: (handlers: DragDropHandlers) => void;
 }
 
+/** Floating 3D sticky notes pinned to devices that carry a non-empty note */
+const DeviceStickyNotesOverlay: React.FC = () => {
+  const rack = useRackStore((s) => s.rack);
+  const devices = useRackStore((s) => s.devices);
+  const showNotes = useRackStore((s) => s.showNotes);
+  const readOnly = useRackStore((s) => s.readOnly);
+  const openNoteModal = useRackStore((s) => s.openNoteModal);
+  const selectDevice = useRackStore((s) => s.selectDevice);
+
+  if (!showNotes) return null;
+
+  const notedDevices = devices.filter((d) => d.notes && d.notes.trim().length > 0);
+  if (notedDevices.length === 0) return null;
+
+  return (
+    <group name="device-sticky-notes">
+      {notedDevices.map((dev) => {
+        const tpl = resolveDeviceTemplate(dev);
+        if (!tpl) return null;
+        const center = getDeviceWorldCenter(dev, tpl, rack, devices);
+        const halfDepth = tpl.depthMm / 2000;
+        const isRear = dev.mountSide === 'rear' && !dev.shelfId;
+        const xOff =
+          tpl.formFactor === 'tower'
+            ? (tpl.widthMm ?? 200) / 2000 + 0.03
+            : tpl.formFactor === 'shelf'
+              ? (tpl.widthMm ?? 140) / 2000 + 0.02
+              : PANEL_WIDTH / 2 + 0.045;
+        const posX = center.x + (isRear ? -xOff : xOff);
+        const posZ = center.z + (isRear ? -halfDepth - 0.01 : halfDepth + 0.01);
+        const color = dev.noteColor ?? 'amber';
+        const text = dev.notes!.trim();
+
+        return (
+          <Html
+            key={`note-${dev.instanceId}`}
+            position={[posX, center.y, posZ]}
+            zIndexRange={[18, 1]}
+            style={{ pointerEvents: 'auto' }}
+          >
+            <button
+              type="button"
+              className={`sticky-3d-badge sticky-color-${color}`}
+              title={`${dev.label}: ${text}${readOnly ? '' : ' (клик — редактировать)'}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (readOnly) {
+                  selectDevice(dev.instanceId);
+                } else {
+                  openNoteModal({ kind: 'device', deviceId: dev.instanceId });
+                }
+              }}
+            >
+              <span className="sticky-3d-dot" />
+              <span className="sticky-3d-text">{text}</span>
+            </button>
+          </Html>
+        );
+      })}
+    </group>
+  );
+};
+
 export const RackScene: React.FC<RackSceneProps> = ({
   onRegisterScreenshot,
   onRegisterDragDrop,
@@ -394,6 +460,8 @@ export const RackScene: React.FC<RackSceneProps> = ({
       <CableBundle />
 
       <ThermalOverlay />
+
+      <DeviceStickyNotesOverlay />
 
       {/* Calibrated datacenter floor grid */}
       <Grid

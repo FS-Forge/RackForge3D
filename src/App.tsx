@@ -54,11 +54,22 @@ export const App: React.FC = () => {
     dragDropRef.current = handlers;
   }, []);
 
+  const hasLive3dCanvas = () => {
+    const st = useRackStore.getState();
+    if (st.mode === 'build' || st.mode === 'cable') return true;
+    if (st.mode === 'dc') {
+      return st.dcSubMode === 'hall' || st.dcEditViewMode === 'build' || st.dcEditViewMode === 'cable';
+    }
+    return false;
+  };
+
   const takeScreenshot = useCallback(() => {
+    if (!hasLive3dCanvas()) return null;
     return screenshotFnRef.current ? screenshotFnRef.current() : null;
   }, []);
 
   const takeTransparentThumbnail = useCallback(() => {
+    if (!hasLive3dCanvas()) return null;
     return screenshotFnRef.current ? screenshotFnRef.current({ transparent: true }) : null;
   }, []);
 
@@ -235,6 +246,7 @@ export const App: React.FC = () => {
         e.preventDefault();
         store.commitBatchPorts();
       } else if (e.key === 'Escape') {
+        setMobileDrawer('none');
         store.startPlacingDevice(null);
         store.startMovingDevice(null);
         store.cancelPendingPort();

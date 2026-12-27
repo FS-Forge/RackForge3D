@@ -20,6 +20,7 @@ export type DatacenterSlice = Pick<
   | 'addDcLink'
   | 'removeDcLink'
   | 'selectDcLink'
+  | 'updateDcRackNote'
 >;
 
 export const createDatacenterSlice = (set: StoreSet, get: StoreGet): DatacenterSlice => ({
@@ -375,5 +376,22 @@ export const createDatacenterSlice = (set: StoreSet, get: StoreGet): DatacenterS
     })),
 
   selectDcLink: (linkId) => set({ selectedDcLinkId: linkId }),
+
+  updateDcRackNote: (rackId, notes, noteColor) =>
+    set((state) => {
+      const trimmed = notes.trim();
+      return {
+        dcRacks: state.dcRacks.map((r) =>
+          r.id === rackId
+            ? {
+                ...r,
+                notes: trimmed || undefined,
+                noteColor: trimmed ? noteColor ?? r.noteColor ?? 'amber' : undefined,
+              }
+            : r
+        ),
+        statusToast: trimmed ? 'Заметка к шкафу сохранена' : 'Заметка к шкафу удалена',
+      };
+    }),
 
 });

@@ -4,6 +4,7 @@ import {
   resolveDeviceTemplate,
 } from '../../data/catalog';
 import { CustomServerConfig, DevicePlacementSurface, PlacedDevice } from '../../types/rack';
+import { computeAutoArrangeDevices } from '../../utils/audit';
 import {
   canPlaceDevice,
   canPlaceOnShelf,
@@ -35,6 +36,7 @@ export type DeviceSlice = Pick<
   | 'flipDeviceMountSide'
   | 'renameDevice'
   | 'updateDeviceMeta'
+  | 'autoArrangeRack'
   | 'removeDevice'
   | 'selectDevice'
 >;
@@ -635,6 +637,25 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
         d.instanceId === instanceId ? { ...d, ...patch } : d
       ),
     })),
+
+  autoArrangeRack: () =>
+    set((state) => {
+      if (state.readOnly || state.devices.length === 0) return state;
+      const { devices: arranged, movedCount } = computeAutoArrangeDevices(
+        state.rack,
+        state.devices
+      );
+      if (movedCount === 0) {
+        return {
+          statusToast: 'Компоновка шкафа уже оптимальна (ИБП/серверы внизу, коммутация сверху)',
+        };
+      }
+      return {
+        ...pushHistory(state),
+        devices: arranged,
+        statusToast: `Автокомпоновка выполнена: переставлено ${movedCount} устр. (отмена — Ctrl+Z)`,
+      };
+    }),
 
   removeDevice: (instanceId) =>
     set((state) => {

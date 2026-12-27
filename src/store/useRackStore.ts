@@ -76,8 +76,11 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
   ambientTempC: 22,
   roofFansEnabled: true,
   readOnly: false,
+  showNotes: true,
   specsDeviceId: null,
   contextMenu: null,
+  dcContextMenu: null,
+  noteModalTarget: null,
   gost: { ...DEFAULT_GOST },
   statusToast: null,
 
@@ -216,6 +219,12 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
 
   setReadOnly: (readOnly) => set({ readOnly }),
 
+  toggleShowNotes: () =>
+    set((state) => ({
+      showNotes: !state.showNotes,
+      statusToast: !state.showNotes ? 'Стикеры и заметки показаны' : 'Стикеры и заметки скрыты',
+    })),
+
   toggleThermalMode: () =>
     set((state) => {
       const next = !state.thermalMode;
@@ -250,9 +259,25 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       selectedDeviceId: deviceId,
       selectedCableId: null,
       contextMenu: { deviceId, x, y },
+      dcContextMenu: null,
     }),
 
   closeDeviceContextMenu: () => set({ contextMenu: null }),
+
+  openDcRackContextMenu: (rackId, x, y) =>
+    set({
+      dcContextMenu: { rackId, x, y },
+      contextMenu: null,
+    }),
+
+  closeDcRackContextMenu: () => set({ dcContextMenu: null }),
+
+  openNoteModal: (target) =>
+    set({
+      noteModalTarget: target,
+      contextMenu: null,
+      dcContextMenu: null,
+    }),
 
   updateGost: (patch) =>
     set((state) => ({

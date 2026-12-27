@@ -104,14 +104,14 @@
     background: rgba(8, 11, 16, 0.55);
   }
 
-  /* Floating bottom drawer buttons on tablet/phone */
+  /* Floating bottom drawer buttons on tablet/phone (stays above drawers for 1-tap switching) */
   .mobile-drawer-bar {
     display: flex;
     position: fixed;
     left: 50%;
     bottom: max(12px, env(safe-area-inset-bottom));
     transform: translateX(-50%);
-    z-index: 1100;
+    z-index: 1260;
     gap: 8px;
     padding: 5px 8px;
     border-radius: 999px;
@@ -145,6 +145,10 @@
     bottom: 64px;
     font-size: 10.5px;
     padding: 5px 9px;
+  }
+
+  .viewport-hud .hud-hints {
+    display: none;
   }
 
   /* Project Manager mobile/tablet layout */
@@ -207,8 +211,17 @@
   .pm-db-card {
     width: auto;
     padding: 6px 10px;
+    gap: 8px;
     white-space: nowrap;
     flex-shrink: 0;
+  }
+
+  .pm-db-pill {
+    display: none;
+  }
+
+  .viewport-hud .hud-bottom-bar {
+    display: none;
   }
 
   .pm-nav-list {

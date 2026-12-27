@@ -41,11 +41,38 @@ export interface UpsAutonomySummary {
   upsLabels: string[];
   totalRatedVa: number;
   totalRatedW: number;
+  cosPhi: number;
   totalBatteryWh: number;
   activeLoadW: number;
   loadPct: number;
   estimatedMinutes: number | null;
   recommendedUpsVa: number;
+}
+
+export interface InputFeedRecommendation {
+  totalPowerW: number;
+  cosPhi: number;
+  designCurrentA: number;
+  breakerLabel: string;
+  cableLabel: string;
+  phaseText: string;
+  needsThreePhase: boolean;
+}
+
+export interface PoeBudgetSummary {
+  deviceId: string;
+  label: string;
+  unit: number;
+  poeBudgetW: number;
+  activePoePorts: number;
+  estimatedPoeW: number;
+  loadPct: number;
+  status: 'ok' | 'warning' | 'overload';
+}
+
+export interface LayoutAdvisorSummary {
+  canImprove: boolean;
+  reasons: string[];
 }
 
 export interface PatchCordProcurementRow {
@@ -72,6 +99,9 @@ export interface ProjectAuditReport {
   findings: AuditFinding[];
   pduLoads: PduLoadSummary[];
   ups: UpsAutonomySummary;
+  inputFeed: InputFeedRecommendation;
+  poeBudgets: PoeBudgetSummary[];
+  layoutAdvisor: LayoutAdvisorSummary;
   centerOfGravityPct: number;
   maxRackLoadKg: number;
   totalWeightKg: number;
@@ -106,21 +136,264 @@ function isPowerSourceDevice(tpl: DeviceTemplate): boolean {
 /**
  * Estimates UPS VA rating and internal battery energy (Wh) from template metadata.
  */
-function estimateUpsSpecs(tpl: DeviceTemplate): { va: number; maxW: number; batteryWh: number } {
+function estimateUpsSpecs(tpl: DeviceTemplate): {
+  va: number;
+  cosPhi: number;
+  maxW: number;
+  batteryWh: number;
+} {
   const hay = `${tpl.name} ${tpl.description} ${tpl.specs?.modelCode ?? ''}`.toUpperCase();
   const vaMatch = hay.match(/(\d{3,5})\s*(?:VA|ВА)/);
   if (vaMatch) {
     const va = parseInt(vaMatch[1], 10);
-    const maxW = Math.round(va * 0.85);
+    const cosPhi = va >= 3000 ? 0.9 : 0.8;
+    const maxW = Math.round(va * cosPhi);
     // Typical 2U/3U rack online UPS battery bank: ~240 Wh per 1000 VA
     const batteryWh = Math.round((va / 1000) * 240);
-    return { va, maxW, batteryWh };
+    return { va, cosPhi, maxW, batteryWh };
   }
-  // Default 2U rack UPS: 3000 VA / 2700 W / 6x 12V 9Ah (~648 Wh)
+  // Default 2U rack UPS: 3000 VA / 2700 W (cos φ = 0.9) / 6x 12V 9Ah (~648 Wh)
   if (tpl.uHeight >= 3) {
-    return { va: 6000, maxW: 5400, batteryWh: 1440 };
+    return { va: 6000, cosPhi: 0.9, maxW: 5400, batteryWh: 1440 };
   }
-  return { va: 3000, maxW: 2700, batteryWh: 648 };
+  return { va: 3000, cosPhi: 0.9, maxW: 2700, batteryWh: 648 };
+}
+
+/** Recommends input circuit breaker and copper cable cross-section (ПУЭ-7 aligned) */
+export function calculateRackInputFeed(totalPowerW: number): InputFeedRecommendation {
+  const cosPhi = 0.85;
+  const designCurrentA =
+    totalPowerW > 0 ? Number((totalPowerW / (230 * cosPhi)).toFixed(1)) : 0;
+
+  if (designCurrentA <= 8) {
+    return {
+      totalPowerW,
+      cosPhi,
+      designCurrentA,
+      breakerLabel: '1P/2P C10 (10 А)',
+      cableLabel: 'ВВГнг(А)-LS 3×1.5 мм²',
+      phaseText: '1 фаза, 230 В',
+      needsThreePhase: false,
+    };
+  }
+  if (designCurrentA <= 13.5) {
+    return {
+      totalPowerW,
+      cosPhi,
+      designCurrentA,
+      breakerLabel: '1P/2P C16 (16 А)',
+      cableLabel: 'ВВГнг(А)-LS 3×2.5 мм²',
+      phaseText: '1 фаза, 230 В',
+      needsThreePhase: false,
+    };
+  }
+  if (designCurrentA <= 17) {
+    return {
+      totalPowerW,
+      cosPhi,
+      designCurrentA,
+      breakerLabel: '1P/2P C20 (20 А)',
+      cableLabel: 'ВВГнг(А)-LS 3×4 мм²',
+      phaseText: '1 фаза, 230 В',
+      needsThreePhase: false,
+    };
+  }
+  if (designCurrentA <= 21.5) {
+    return {
+      totalPowerW,
+      cosPhi,
+      designCurrentA,
+      breakerLabel: '1P/2P C25 (25 А)',
+      cableLabel: 'ВВГнг(А)-LS 3×4 мм²',
+      phaseText: '1 фаза, 230 В',
+      needsThreePhase: false,
+    };
+  }
+  if (designCurrentA <= 27) {
+    return {
+      totalPowerW,
+      cosPhi,
+      designCurrentA,
+      breakerLabel: '1P/2P C32 (32 А)',
+      cableLabel: 'ВВГнг(А)-LS 3×6 мм²',
+      phaseText: '1 фаза, 230 В',
+      needsThreePhase: false,
+    };
+  }
+  const threePhaseCurrentA = Number((totalPowerW / (Math.sqrt(3) * 400 * cosPhi)).toFixed(1));
+  const breaker3P = threePhaseCurrentA <= 13.5 ? '3P C16 (16 А)' : threePhaseCurrentA <= 21.5 ? '3P C25 (25 А)' : '3P C32 (32 А)';
+  const cable3P = threePhaseCurrentA <= 13.5 ? 'ВВГнг(А)-LS 5×2.5 мм²' : threePhaseCurrentA <= 21.5 ? 'ВВГнг(А)-LS 5×4 мм²' : 'ВВГнг(А)-LS 5×6 мм²';
+  return {
+    totalPowerW,
+    cosPhi,
+    designCurrentA,
+    breakerLabel: breaker3P,
+    cableLabel: cable3P,
+    phaseText: `3 фазы, 400 В (~${threePhaseCurrentA} А/фаза)`,
+    needsThreePhase: true,
+  };
+}
+
+/**
+ * Auto-arranges 19" front rackmount devices following TIA-942 & mechanical best practices:
+ * - Bottom zone (1U upward): UPS -> Heavy servers -> Shelves -> Front PDUs
+ * - Top zone (top downward): Interleaved Patch Panel -> 1U Cable Organizer -> Switch/Router -> Accessories
+ * - Blanking panels fill remaining empty front slots
+ * Preserves all device IDs, cables, shelf children, rear-mounted gear, and free-surface items.
+ */
+export function computeAutoArrangeDevices(
+  rack: RackConfig,
+  devices: PlacedDevice[]
+): { devices: PlacedDevice[]; movedCount: number } {
+  const occupiedFront = new Set<number>();
+  const rearFixed: PlacedDevice[] = [];
+  const freeFixed: PlacedDevice[] = [];
+  const shelfChildrenByParent = new Map<string, PlacedDevice[]>();
+
+  const upsList: PlacedDevice[] = [];
+  const serverList: PlacedDevice[] = [];
+  const shelfList: PlacedDevice[] = [];
+  const pduFrontList: PlacedDevice[] = [];
+  const patchList: PlacedDevice[] = [];
+  const organizerList: PlacedDevice[] = [];
+  const networkList: PlacedDevice[] = [];
+  const blankList: PlacedDevice[] = [];
+  const otherList: PlacedDevice[] = [];
+
+  for (const dev of devices) {
+    const tpl = resolveDeviceTemplate(dev);
+    if (!tpl) {
+      freeFixed.push({ ...dev });
+      continue;
+    }
+    if (dev.shelfId) {
+      const list = shelfChildrenByParent.get(dev.shelfId) ?? [];
+      list.push({ ...dev });
+      shelfChildrenByParent.set(dev.shelfId, list);
+      continue;
+    }
+    if (tpl.formFactor === 'tower' || (dev.surface && dev.surface !== 'rack')) {
+      freeFixed.push({ ...dev });
+      continue;
+    }
+    if (dev.mountSide === 'rear') {
+      rearFixed.push({ ...dev });
+      continue;
+    }
+    // Front 19" rackmount classification
+    if (tpl.visualStyle === 'ups-2u') upsList.push({ ...dev });
+    else if (tpl.category === 'server') serverList.push({ ...dev });
+    else if (tpl.visualStyle === 'shelf') shelfList.push({ ...dev });
+    else if (tpl.visualStyle === 'pdu') pduFrontList.push({ ...dev });
+    else if (tpl.category === 'patching') patchList.push({ ...dev });
+    else if (tpl.visualStyle === 'organizer') organizerList.push({ ...dev });
+    else if (tpl.category === 'switches' || tpl.category === 'routers') networkList.push({ ...dev });
+    else if (tpl.visualStyle === 'blank') blankList.push({ ...dev });
+    else otherList.push({ ...dev });
+  }
+
+  const byWeightDesc = (a: PlacedDevice, b: PlacedDevice) =>
+    (resolveDeviceTemplate(b)?.weightKg ?? 0) - (resolveDeviceTemplate(a)?.weightKg ?? 0);
+
+  upsList.sort(byWeightDesc);
+  serverList.sort(byWeightDesc);
+  networkList.sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+  patchList.sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+
+  const placedFront: PlacedDevice[] = [];
+
+  const isRangeFree = (startU: number, uH: number): boolean => {
+    if (startU < 1 || startU + uH - 1 > rack.units) return false;
+    for (let u = startU; u < startU + uH; u++) {
+      if (occupiedFront.has(u)) return false;
+    }
+    return true;
+  };
+
+  const markRange = (startU: number, uH: number) => {
+    for (let u = startU; u < startU + uH; u++) occupiedFront.add(u);
+  };
+
+  const placeFromBottom = (dev: PlacedDevice): boolean => {
+    const uH = resolveDeviceTemplate(dev)?.uHeight ?? 1;
+    for (let u = 1; u <= rack.units - uH + 1; u++) {
+      if (isRangeFree(u, uH)) {
+        markRange(u, uH);
+        placedFront.push({ ...dev, startUnit: u });
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const placeFromTop = (dev: PlacedDevice): boolean => {
+    const uH = resolveDeviceTemplate(dev)?.uHeight ?? 1;
+    for (let u = rack.units - uH + 1; u >= 1; u--) {
+      if (isRangeFree(u, uH)) {
+        markRange(u, uH);
+        placedFront.push({ ...dev, startUnit: u });
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 1. Heavy bottom zone: UPS -> Servers -> Shelves -> Front PDUs
+  const unplaced: PlacedDevice[] = [];
+  for (const dev of [...upsList, ...serverList, ...shelfList, ...pduFrontList]) {
+    if (!placeFromBottom(dev)) unplaced.push(dev);
+  }
+
+  // 2. Top switching zone: interleave Patch Panel -> Organizer 1U -> Switch/Router
+  const topSequence: PlacedDevice[] = [];
+  const pQueue = [...patchList];
+  const oQueue = [...organizerList];
+  const nQueue = [...networkList];
+
+  while (pQueue.length > 0 || nQueue.length > 0) {
+    if (pQueue.length > 0) topSequence.push(pQueue.shift()!);
+    if (oQueue.length > 0) topSequence.push(oQueue.shift()!);
+    if (nQueue.length > 0) topSequence.push(nQueue.shift()!);
+  }
+  // Remaining organizers & other accessories
+  topSequence.push(...oQueue, ...otherList);
+
+  for (const dev of topSequence) {
+    if (!placeFromTop(dev)) unplaced.push(dev);
+  }
+
+  // 3. Blanking panels fill remaining gaps from top down
+  for (const dev of [...blankList, ...unplaced]) {
+    if (!placeFromTop(dev) && !placeFromBottom(dev)) {
+      placedFront.push(dev);
+    }
+  }
+
+  // Sync shelf children startUnit to their parent shelf's new startUnit
+  const newUnitMap = new Map<string, number>();
+  for (const d of placedFront) newUnitMap.set(d.instanceId, d.startUnit);
+
+  const syncedChildren: PlacedDevice[] = [];
+  for (const [shelfId, children] of shelfChildrenByParent.entries()) {
+    const newShelfUnit = newUnitMap.get(shelfId);
+    for (const ch of children) {
+      syncedChildren.push({
+        ...ch,
+        startUnit: newShelfUnit ?? ch.startUnit,
+      });
+    }
+  }
+
+  const oldUnitById = new Map(devices.map((d) => [d.instanceId, d.startUnit]));
+  const result = [...placedFront, ...rearFixed, ...freeFixed, ...syncedChildren];
+  let movedCount = 0;
+  for (const d of result) {
+    if (!d.shelfId && oldUnitById.get(d.instanceId) !== d.startUnit) {
+      movedCount++;
+    }
+  }
+
+  return { devices: result, movedCount };
 }
 
 export function runProjectAudit(
@@ -288,9 +561,12 @@ export function runProjectAudit(
     }
   }
 
-  // 3. Center of gravity & rack structural weight check
+  // 3. Depth clearance (+100..120 mm rear cable/door reserve), Center of gravity & rack weight check
   let weightedUnitSum = 0;
   let totalWeightForCog = 0;
+  const frontRailSetbackMm = 60;
+  const requiredRearCableReserveMm = 110;
+
   for (const dev of devices) {
     const tpl = tplMap.get(dev.instanceId);
     if (!tpl) continue;
@@ -298,14 +574,46 @@ export function runProjectAudit(
     weightedUnitSum += midU * tpl.weightKg;
     totalWeightForCog += tpl.weightKg;
 
+    const isRackMounted =
+      !dev.shelfId &&
+      (!dev.surface || dev.surface === 'rack') &&
+      tpl.formFactor !== 'tower';
+
+    // Depth & rear cable bend clearance check (100–120 mm reserve behind chassis)
+    if (isRackMounted) {
+      const remainingRearMm = rack.depthMm - frontRailSetbackMm - tpl.depthMm;
+      const hasRearPorts = tpl.ports.some((p) => p.face === 'rear');
+      if (remainingRearMm < 0) {
+        findings.push({
+          id: `depth-over-${dev.instanceId}`,
+          severity: 'error',
+          category: 'mechanics',
+          title: `Не помещается по глубине шкафа: ${dev.label}`,
+          detail: `Глубина ${tpl.depthMm} мм превышает полезную глубину шкафа ${rack.depthMm} мм (с учётом передних направляющих ~60 мм). Выберите шкаф глубже (${tpl.depthMm + 200} мм).`,
+          deviceId: dev.instanceId,
+        });
+      } else if (
+        remainingRearMm < requiredRearCableReserveMm &&
+        (hasRearPorts || tpl.depthMm >= 300) &&
+        rack.rearDoorType !== 'none'
+      ) {
+        findings.push({
+          id: `depth-tight-${dev.instanceId}`,
+          severity: 'warning',
+          category: 'mechanics',
+          title: `Мало запаса сзади под кабели и дверь: ${dev.label} (${remainingRearMm} мм)`,
+          detail: `За корпусом (${tpl.depthMm} мм в шкафу ${rack.depthMm} мм) остаётся ${remainingRearMm} мм при рекомендуемом запасе 100–120 мм под вилки C13, радиус изгиба кабелей и заднюю дверь.`,
+          deviceId: dev.instanceId,
+        });
+      }
+    }
+
     // Heavy UPS or heavy server mounted in upper half of rack
     const isHeavy = tpl.weightKg >= 12 || tpl.visualStyle === 'ups-2u';
     const highThreshold = Math.max(8, Math.ceil(rack.units * 0.55));
     if (
       isHeavy &&
-      !dev.shelfId &&
-      (!dev.surface || dev.surface === 'rack') &&
-      tpl.formFactor !== 'tower' &&
+      isRackMounted &&
       dev.startUnit >= highThreshold
     ) {
       findings.push({
@@ -374,7 +682,74 @@ export function runProjectAudit(
     });
   }
 
-  // 5. UPS autonomy calculation
+  // 5. UPS autonomy calculation (with explicit cos φ) + Input Breaker / Cable + PoE budgets
+  const inputFeed = calculateRackInputFeed(stats.totalPowerW);
+  if (inputFeed.needsThreePhase) {
+    findings.push({
+      id: 'feed-3phase',
+      severity: 'warning',
+      category: 'power',
+      title: `Высокая мощность стойки (${stats.totalPowerW} Вт) — требуется 3-фазный ввод`,
+      detail: `Однофазный ток ${inputFeed.designCurrentA} А (cos φ = ${inputFeed.cosPhi}) превышает типовую линию 230В/32А. Рекомендуется ввод ${inputFeed.phaseText}, автомат ${inputFeed.breakerLabel}, кабель ${inputFeed.cableLabel}.`,
+    });
+  }
+
+  // PoE switch budget check (estimates ~12.5W Class 3/4 per connected access/patch-panel copper link)
+  const poeBudgets: PoeBudgetSummary[] = [];
+  for (const dev of devices) {
+    const tpl = tplMap.get(dev.instanceId);
+    if (!tpl || (!tpl.hasPoe && !(tpl.poeBudgetW && tpl.poeBudgetW > 0))) continue;
+    const budgetW = tpl.poeBudgetW ?? Math.max(65, Math.round(tpl.powerW * 0.78));
+    let activePoePorts = 0;
+
+    for (const cab of cables) {
+      if (cab.type !== 'utp') continue;
+      if (cab.fromDeviceId !== dev.instanceId && cab.toDeviceId !== dev.instanceId) continue;
+      const peerId = cab.fromDeviceId === dev.instanceId ? cab.toDeviceId : cab.fromDeviceId;
+      const peerTpl = tplMap.get(peerId);
+      // Links to patch panels or unknown endpoints represent field PoE lines (cameras, APs, VoIP); skip uplinks to routers/servers/switches
+      if (!peerTpl || peerTpl.category === 'patching') {
+        activePoePorts++;
+      }
+    }
+
+    const estimatedPoeW = Math.round(activePoePorts * 12.5);
+    const loadPct = budgetW > 0 ? Math.round((estimatedPoeW / budgetW) * 100) : 0;
+    const status: PoeBudgetSummary['status'] =
+      estimatedPoeW > budgetW ? 'overload' : loadPct >= 85 ? 'warning' : 'ok';
+
+    poeBudgets.push({
+      deviceId: dev.instanceId,
+      label: dev.label,
+      unit: dev.startUnit,
+      poeBudgetW: budgetW,
+      activePoePorts,
+      estimatedPoeW,
+      loadPct,
+      status,
+    });
+
+    if (status === 'overload') {
+      findings.push({
+        id: `poe-over-${dev.instanceId}`,
+        severity: 'error',
+        category: 'power',
+        title: `Превышен PoE-бюджет коммутатора ${dev.label} (${estimatedPoeW} > ${budgetW} Вт)`,
+        detail: `Подключено ${activePoePorts} линий (расчёт ~12.5 Вт/порт). Распределите PoE-потребители (камеры, точки доступа) между несколькими коммутаторами.`,
+        deviceId: dev.instanceId,
+      });
+    } else if (status === 'warning') {
+      findings.push({
+        id: `poe-warn-${dev.instanceId}`,
+        severity: 'warning',
+        category: 'power',
+        title: `PoE-бюджет ${dev.label} загружен на ${loadPct}% (${estimatedPoeW}/${budgetW} Вт)`,
+        detail: `Остаётся менее 15% запаса PoE-мощности. При добавлении камер с ИК-подсветкой возможны перезагрузки портов.`,
+        deviceId: dev.instanceId,
+      });
+    }
+  }
+
   const upsDevices = devices.filter((d) => {
     const style = tplMap.get(d.instanceId)?.visualStyle;
     return style === 'ups-2u' || style === 'ups-tower';
@@ -392,6 +767,7 @@ export function runProjectAudit(
     totalBatteryWh += spec.batteryWh;
     upsLabels.push(uDev.label);
   }
+  const upsCosPhi = totalRatedVa > 0 ? Number((totalRatedW / totalRatedVa).toFixed(2)) : 0.85;
 
   // Active load excludes UPS own standby draw
   const activeLoadW = devices.reduce((sum, d) => {
@@ -417,8 +793,16 @@ export function runProjectAudit(
         id: 'ups-overload',
         severity: 'error',
         category: 'power',
-        title: `Перегрузка ИБП: нагрузка ${activeLoadW} Вт > запас ${totalRatedW} Вт`,
-        detail: `Установленных ИБП (${upsLabels.join(', ')}) недостаточно для пиковой мощности стойки. Добавьте ИБП или увеличьте номинал.`,
+        title: `Перегрузка ИБП: ${activeLoadW} Вт > ${totalRatedW} Вт (${totalRatedVa} ВА × cos φ ${upsCosPhi})`,
+        detail: `Установленных ИБП (${upsLabels.join(', ')}) недостаточно для активной мощности стойки с учётом коэффициента мощности cos φ = ${upsCosPhi}. Добавьте ИБП или увеличьте номинал.`,
+      });
+    } else if (upsLoadPct > 80) {
+      findings.push({
+        id: 'ups-high-load',
+        severity: 'warning',
+        category: 'power',
+        title: `Загрузка ИБП выше 80% (${upsLoadPct}%, ${activeLoadW} / ${totalRatedW} Вт)`,
+        detail: `Рекомендуемый рабочий диапазон ИБП — до 75–80% от активной мощности (с учётом cos φ = ${upsCosPhi}) для запаса под пусковые токи и старение АКБ.`,
       });
     } else if (estimatedMinutes < 8) {
       findings.push({
@@ -438,6 +822,25 @@ export function runProjectAudit(
       detail: `Для защиты активной нагрузки ${activeLoadW} Вт рекомендуется ИБП от ${Math.ceil((activeLoadW * 1.35) / 500) * 500} ВА.`,
     });
   }
+
+  // Layout advisor check (compares current positions against optimal bottom-heavy + top patch/org/switch layout)
+  const autoPreview = computeAutoArrangeDevices(rack, devices);
+  const advisorReasons: string[] = [];
+  if (centerOfGravityPct > 52 && totalWeightForCog >= 15) {
+    advisorReasons.push('опустить тяжёлые ИБП и серверы вниз (1–10U)');
+  }
+  const hasPatchAndSwitch =
+    devices.some((d) => tplMap.get(d.instanceId)?.category === 'patching') &&
+    devices.some((d) => tplMap.get(d.instanceId)?.category === 'switches');
+  if (hasPatchAndSwitch && autoPreview.movedCount > 0) {
+    advisorReasons.push('выстроить чередование «Патч-панель → Органайзер 1U → Коммутатор» наверху под короткие патч-корды 0.5 м');
+  } else if (autoPreview.movedCount > 0 && advisorReasons.length === 0) {
+    advisorReasons.push(`упорядочить ${autoPreview.movedCount} устр. по зонам (питание/серверы снизу, сеть сверху)`);
+  }
+  const layoutAdvisor: LayoutAdvisorSummary = {
+    canImprove: autoPreview.movedCount > 0,
+    reasons: advisorReasons,
+  };
 
   const recommendedUpsVa = Math.max(
     1000,
@@ -532,12 +935,16 @@ export function runProjectAudit(
       upsLabels,
       totalRatedVa,
       totalRatedW,
+      cosPhi: upsCosPhi,
       totalBatteryWh,
       activeLoadW,
       loadPct: upsLoadPct,
       estimatedMinutes,
       recommendedUpsVa,
     },
+    inputFeed,
+    poeBudgets,
+    layoutAdvisor,
     centerOfGravityPct,
     maxRackLoadKg,
     totalWeightKg: stats.totalWeightKg,

@@ -139,6 +139,8 @@ export const Rack2DWorkspace: React.FC = () => {
   const selectCable = useRackStore((s) => s.selectCable);
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const openDeviceContextMenu = useRackStore((s) => s.openDeviceContextMenu);
+  const openNoteModal = useRackStore((s) => s.openNoteModal);
+  const showNotes = useRackStore((s) => s.showNotes);
   const startPlacingDevice = useRackStore((s) => s.startPlacingDevice);
   const placeDeviceAtUnit = useRackStore((s) => s.placeDeviceAtUnit);
   const placeDeviceOnShelf = useRackStore((s) => s.placeDeviceOnShelf);
@@ -886,6 +888,25 @@ export const Rack2DWorkspace: React.FC = () => {
             })}
           </g>
         </svg>
+
+        {/* Compact colored sticky note tag in 2D */}
+        {showNotes && isPrimaryFace && dev.notes?.trim() && (
+          <button
+            type="button"
+            className={`r2d-sticky-tag sticky-color-${dev.noteColor ?? 'amber'}`}
+            title={`${dev.label}: ${dev.notes.trim()}${readOnly ? '' : ' (клик — редактировать)'}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!readOnly) {
+                openNoteModal({ kind: 'device', deviceId: dev.instanceId });
+              } else {
+                selectDevice(dev.instanceId);
+              }
+            }}
+          >
+            {dev.notes.trim()}
+          </button>
+        )}
       </div>
     );
   };

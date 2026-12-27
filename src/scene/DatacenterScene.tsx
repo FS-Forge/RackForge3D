@@ -46,10 +46,12 @@ const DatacenterCabinetUnit: React.FC<{
   isActive: boolean;
   isLinkSource: boolean;
   thermalMode: boolean;
+  showNotes: boolean;
   effectiveAmbientC: number;
   roofFansEnabled: boolean;
   onSelect: () => void;
   onEdit: () => void;
+  onContextMenu: (x: number, y: number) => void;
 }> = React.memo(
   ({
     entry,
@@ -57,13 +59,41 @@ const DatacenterCabinetUnit: React.FC<{
     isActive,
     isLinkSource,
     thermalMode,
+    showNotes,
     effectiveAmbientC,
     roofFansEnabled,
     onSelect,
     onEdit,
+    onContextMenu,
   }) => {
     const [hovered, setHovered] = useState(false);
+    const rmbDownRef = useRef<{ x: number; y: number } | null>(null);
     const powderBump = useMemo(() => getPowderCoatBumpTexture(), []);
+
+    const handlePointerDown = (e: { button: number; clientX: number; clientY: number }) => {
+      if (e.button === 2) {
+        rmbDownRef.current = { x: e.clientX, y: e.clientY };
+      }
+    };
+
+    const handleContextMenu = (e: {
+      stopPropagation: () => void;
+      nativeEvent: MouseEvent;
+    }) => {
+      const start = rmbDownRef.current;
+      rmbDownRef.current = null;
+      const dist = start
+        ? Math.hypot(e.nativeEvent.clientX - start.x, e.nativeEvent.clientY - start.y)
+        : 0;
+      if (dist <= 6) {
+        e.stopPropagation();
+        e.nativeEvent.preventDefault();
+        onContextMenu(e.nativeEvent.clientX, e.nativeEvent.clientY);
+      }
+    };
+
+    const noteText = showNotes && entry.notes?.trim() ? entry.notes.trim() : null;
+    const noteColor = entry.noteColor ?? 'amber';
 
     const { rack, devices } = entry;
     const isCooler = entry.unitKind === 'inrow-cooler';
@@ -107,6 +137,8 @@ const DatacenterCabinetUnit: React.FC<{
             e.stopPropagation();
             onSelect();
           }}
+          onPointerDown={handlePointerDown}
+          onContextMenu={handleContextMenu}
         >
           {/* Precision AC steel body */}
           <mesh position={[0, h / 2, 0]} castShadow receiveShadow>
@@ -153,9 +185,16 @@ const DatacenterCabinetUnit: React.FC<{
             </mesh>
           )}
           <Html position={[0, h + 0.12, 0]} center zIndexRange={[20, 1]} style={{ pointerEvents: 'none' }}>
-            <div className={`dc-rack-tag ${isActive ? 'active' : ''}`} style={{ borderColor: '#38bdf8' }}>
-              <strong>{entry.code} (InRow)</strong>
-              <span>Холод: {entry.coolingKw ?? 12} кВт</span>
+            <div className="dc-rack-tag-stack">
+              <div className={`dc-rack-tag ${isActive ? 'active' : ''}`} style={{ borderColor: '#38bdf8' }}>
+                <strong>{entry.code} (InRow)</strong>
+                <span>Холод: {entry.coolingKw ?? 12} кВт</span>
+              </div>
+              {noteText && (
+                <div className={`dc-sticky-pill sticky-color-${noteColor}`}>
+                  {noteText}
+                </div>
+              )}
             </div>
           </Html>
         </group>
@@ -187,6 +226,8 @@ const DatacenterCabinetUnit: React.FC<{
             e.stopPropagation();
             onSelect();
           }}
+          onPointerDown={handlePointerDown}
+          onContextMenu={handleContextMenu}
         >
           {/* Main heavy industrial rolling UPS cabinet */}
           <mesh position={[0, bodyY, 0]} castShadow receiveShadow>
@@ -254,9 +295,16 @@ const DatacenterCabinetUnit: React.FC<{
             </mesh>
           )}
           <Html position={[0, bodyY + bodyH / 2 + 0.12, 0]} center zIndexRange={[20, 1]} style={{ pointerEvents: 'none' }}>
-            <div className={`dc-rack-tag ${isActive ? 'active' : ''}`} style={{ borderColor: '#22c55e' }}>
-              <strong>{entry.code} (ИБП)</strong>
-              <span>{((entry.upsRatedVa ?? 10000) / 1000).toFixed(0)} кВА · На колёсах</span>
+            <div className="dc-rack-tag-stack">
+              <div className={`dc-rack-tag ${isActive ? 'active' : ''}`} style={{ borderColor: '#22c55e' }}>
+                <strong>{entry.code} (ИБП)</strong>
+                <span>{((entry.upsRatedVa ?? 10000) / 1000).toFixed(0)} кВА · На колёсах</span>
+              </div>
+              {noteText && (
+                <div className={`dc-sticky-pill sticky-color-${noteColor}`}>
+                  {noteText}
+                </div>
+              )}
             </div>
           </Html>
         </group>
@@ -297,6 +345,8 @@ const DatacenterCabinetUnit: React.FC<{
           e.stopPropagation();
           onEdit();
         }}
+        onPointerDown={handlePointerDown}
+        onContextMenu={handleContextMenu}
       >
         {/* Plinth base */}
         <mesh position={[0, PLINTH_HEIGHT / 2, 0]} castShadow receiveShadow>
@@ -456,15 +506,22 @@ const DatacenterCabinetUnit: React.FC<{
 
         {/* Overhead Rack Code + Power / Thermal Floating Tag */}
         <Html position={[0, h + 0.12, 0]} center zIndexRange={[20, 1]} style={{ pointerEvents: 'none' }}>
-          <div
-            className={`dc-rack-tag ${isActive ? 'active' : ''} ${thermal ? `thermal-${thermal.status}` : ''}`}
-          >
-            <strong>{entry.code}</strong>
-            <span>
-              {thermal
-                ? `${thermal.tMaxC.toFixed(1)}°C · ${(thermal.totalHeatW / 1000).toFixed(1)} кВт`
-                : `${stats.frontUsedU}/${rack.units}U · ${(stats.totalPowerW / 1000).toFixed(1)} кВт`}
-            </span>
+          <div className="dc-rack-tag-stack">
+            <div
+              className={`dc-rack-tag ${isActive ? 'active' : ''} ${thermal ? `thermal-${thermal.status}` : ''}`}
+            >
+              <strong>{entry.code}</strong>
+              <span>
+                {thermal
+                  ? `${thermal.tMaxC.toFixed(1)}°C · ${(thermal.totalHeatW / 1000).toFixed(1)} кВт`
+                  : `${stats.frontUsedU}/${rack.units}U · ${(stats.totalPowerW / 1000).toFixed(1)} кВт`}
+              </span>
+            </div>
+            {noteText && (
+              <div className={`dc-sticky-pill sticky-color-${noteColor}`}>
+                {noteText}
+              </div>
+            )}
           </div>
         </Html>
       </group>
@@ -847,6 +904,7 @@ export const DatacenterScene: React.FC<DatacenterSceneProps> = ({
   const theme = useRackStore((s) => s.theme);
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
   const thermalMode = useRackStore((s) => s.thermalMode);
+  const showNotes = useRackStore((s) => s.showNotes);
   const ambientTempC = useRackStore((s) => s.ambientTempC);
   const roofFansEnabled = useRackStore((s) => s.roofFansEnabled);
   const readOnly = useRackStore((s) => s.readOnly);
@@ -854,6 +912,7 @@ export const DatacenterScene: React.FC<DatacenterSceneProps> = ({
   const selectDcRack = useRackStore((s) => s.selectDcRack);
   const enterDcRackEdit = useRackStore((s) => s.enterDcRackEdit);
   const selectDcLink = useRackStore((s) => s.selectDcLink);
+  const openDcRackContextMenu = useRackStore((s) => s.openDcRackContextMenu);
 
   const bgColor = resolveCanvasBgColor(theme, canvasBgColor);
   const isLight = isLightHexColor(bgColor);
@@ -969,6 +1028,7 @@ export const DatacenterScene: React.FC<DatacenterSceneProps> = ({
               isActive={entry.id === activeRackId}
               isLinkSource={connectMode && pendingLinkRackId === entry.id}
               thermalMode={thermalMode}
+              showNotes={showNotes}
               effectiveAmbientC={effectiveAmbientC}
               roofFansEnabled={roofFansEnabled}
               onSelect={() => {
@@ -978,6 +1038,12 @@ export const DatacenterScene: React.FC<DatacenterSceneProps> = ({
               onEdit={() => {
                 if (!readOnly && !connectMode && (!entry.unitKind || entry.unitKind === 'rack')) {
                   enterDcRackEdit(entry.id);
+                }
+              }}
+              onContextMenu={(x, y) => {
+                if (!readOnly) {
+                  selectDcRack(entry.id);
+                  openDcRackContextMenu(entry.id, x, y);
                 }
               }}
             />

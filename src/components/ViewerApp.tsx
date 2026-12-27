@@ -15,6 +15,7 @@ import {
   PanelLeft,
   Ruler,
   Server,
+  StickyNote,
   Sun,
 } from 'lucide-react';
 import { resolveDeviceTemplate } from '../data/catalog';
@@ -155,6 +156,12 @@ const ViewerInfoSidebar: React.FC = () => {
               <strong>{selectedTemplate.powerW} Вт</strong>
             </div>
           </div>
+
+          {selectedDevice.notes?.trim() && (
+            <div className={`viewer-sticky-card sticky-color-${selectedDevice.noteColor ?? 'amber'}`}>
+              <strong>Заметка:</strong> {selectedDevice.notes.trim()}
+            </div>
+          )}
 
           <div className="field">
             <label>Подключённые кабели ({devCables.length})</label>
@@ -371,10 +378,12 @@ export const ViewerApp: React.FC = () => {
   const mode = useRackStore((s) => s.mode);
   const theme = useRackStore((s) => s.theme);
   const thermalMode = useRackStore((s) => s.thermalMode);
+  const showNotes = useRackStore((s) => s.showNotes);
 
   const setMode = useRackStore((s) => s.setMode);
   const toggleTheme = useRackStore((s) => s.toggleTheme);
   const toggleThermalMode = useRackStore((s) => s.toggleThermalMode);
+  const toggleShowNotes = useRackStore((s) => s.toggleShowNotes);
   const updateRack = useRackStore((s) => s.updateRack);
   const setToast = useRackStore((s) => s.setToast);
 
@@ -563,6 +572,15 @@ export const ViewerApp: React.FC = () => {
               >
                 <Cable size={14} />
                 Кабели
+              </button>
+              <button
+                type="button"
+                className={`tool-btn ${showNotes ? 'notes-active' : ''}`}
+                onClick={toggleShowNotes}
+                title="Показать или скрыть стикеры и заметки"
+              >
+                <StickyNote size={14} />
+                Стикеры
               </button>
               <div className="divider-v" />
             </>

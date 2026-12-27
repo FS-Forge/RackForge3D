@@ -9,6 +9,7 @@ import {
   RotateCcw,
   Search,
   Sliders,
+  Sparkles,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -102,6 +103,7 @@ export const LeftPanel: React.FC = () => {
   const selectCable = useRackStore((s) => s.selectCable);
   const removeCable = useRackStore((s) => s.removeCable);
   const clearRack = useRackStore((s) => s.clearRack);
+  const autoArrangeRack = useRackStore((s) => s.autoArrangeRack);
   const loadDemoRack = useRackStore((s) => s.loadDemoRack);
   const loadFull47URack = useRackStore((s) => s.loadFull47URack);
   const loadTowerUpsDemoRack = useRackStore((s) => s.loadTowerUpsDemoRack);
@@ -629,6 +631,16 @@ export const LeftPanel: React.FC = () => {
             </div>
 
             <div className="action-stack">
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={autoArrangeRack}
+                disabled={devices.length === 0}
+                title="Оптимизировать расстановку: тяжёлые ИБП и серверы вниз, патч-панели/органайзеры/коммутаторы наверх"
+              >
+                <Sparkles size={14} />
+                Автокомпоновка шкафа
+              </button>
               <button type="button" className="secondary-btn" onClick={loadDemoRack}>
                 <RotateCcw size={14} />
                 Загрузить демо-проект (24U)

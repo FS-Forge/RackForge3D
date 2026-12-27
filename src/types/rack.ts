@@ -60,6 +60,8 @@ export type DatacenterSubMode = 'hall' | 'edit-rack';
 
 export type DatacenterUnitKind = 'rack' | 'inrow-cooler' | 'rolling-ups';
 
+export type StickyNoteColor = 'amber' | 'sky' | 'emerald' | 'rose' | 'violet';
+
 export interface DatacenterRackEntry {
   id: string;
   code: string;
@@ -70,6 +72,10 @@ export interface DatacenterRackEntry {
   coolingKw?: number;
   /** Rated VA for rolling-ups cabinet (default 10000 VA) */
   upsRatedVa?: number;
+  /** Optional sticky note attached to this cabinet / unit in Datacenter Hall */
+  notes?: string;
+  /** Optional sticky note color */
+  noteColor?: StickyNoteColor;
   rack: RackConfig;
   devices: PlacedDevice[];
   cables: CableConnection[];
@@ -271,8 +277,10 @@ export interface PlacedDevice {
   serverConfig?: CustomServerConfig;
   /** Optional management IP address (NetBox-style device passport) */
   mgmtIp?: string;
-  /** Optional device engineering notes */
+  /** Optional device engineering notes / sticky note text */
   notes?: string;
+  /** Optional sticky note color */
+  noteColor?: StickyNoteColor;
   /** Optional per-port passport metadata keyed by portId */
   portMeta?: Record<string, { ip?: string; vlan?: string; endpoint?: string }>;
 }

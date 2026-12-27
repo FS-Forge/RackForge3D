@@ -171,17 +171,46 @@ export const InspectorPanel: React.FC = () => {
           </div>
 
           <div className="field">
-            <label htmlFor="dev-notes">Назначение / Примечание</label>
+            <label htmlFor="dev-notes">Заметка / стикер (2D / 3D / HTML)</label>
             <input
               id="dev-notes"
               type="text"
               className="text-input"
-              placeholder="напр. Ядро 2 этажа, доступ СКУД"
+              placeholder="напр. Зарезервировано под СКУД"
               value={selectedDevice.notes ?? ''}
               onChange={(e) =>
-                updateDeviceMeta(selectedDevice.instanceId, { notes: e.target.value })
+                updateDeviceMeta(selectedDevice.instanceId, {
+                  notes: e.target.value,
+                  noteColor: e.target.value.trim()
+                    ? selectedDevice.noteColor ?? 'amber'
+                    : undefined,
+                })
               }
             />
+            {selectedDevice.notes?.trim() && (
+              <div className="inspector-sticky-colors">
+                {(
+                  [
+                    ['amber', '#f59e0b'],
+                    ['sky', '#0ea5e9'],
+                    ['emerald', '#10b981'],
+                    ['rose', '#f43f5e'],
+                    ['violet', '#8b5cf6'],
+                  ] as const
+                ).map(([cid, hex]) => (
+                  <button
+                    key={cid}
+                    type="button"
+                    className={`inspector-sticky-dot ${(selectedDevice.noteColor ?? 'amber') === cid ? 'active' : ''}`}
+                    style={{ backgroundColor: hex }}
+                    title="Цвет стикера"
+                    onClick={() =>
+                      updateDeviceMeta(selectedDevice.instanceId, { noteColor: cid })
+                    }
+                  />
+                ))}
+              </div>
+            )}
           </div>
 
           {isTower ? (

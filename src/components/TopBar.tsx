@@ -23,6 +23,7 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
+  StickyNote,
   Sun,
   Tag,
   Undo2,
@@ -112,6 +113,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   const theme = useRackStore((s) => s.theme);
   const thermalMode = useRackStore((s) => s.thermalMode);
   const toggleThermalMode = useRackStore((s) => s.toggleThermalMode);
+  const showNotes = useRackStore((s) => s.showNotes);
+  const toggleShowNotes = useRackStore((s) => s.toggleShowNotes);
+  const dcRacks = useRackStore((s) => s.dcRacks);
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
   const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
   const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
@@ -135,6 +139,12 @@ export const TopBar: React.FC<TopBarProps> = ({
       status: rep.status,
     };
   }, [rack, devices, cables]);
+
+  const notesCount = useMemo(() => {
+    const devNotes = devices.filter((d) => d.notes?.trim()).length;
+    const dcNotes = dcRacks.filter((r) => r.notes?.trim()).length;
+    return mode === 'dc' ? dcNotes + devNotes : devNotes;
+  }, [devices, dcRacks, mode]);
 
   const handleSaveJson = () => {
     setFileMenuOpen(false);
@@ -311,6 +321,21 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Flame size={14} />
           Теплокарта
+        </button>
+
+        <button
+          type="button"
+          className={`tool-btn ${showNotes ? 'notes-active' : ''}`}
+          onClick={toggleShowNotes}
+          title={
+            showNotes
+              ? 'Скрыть стикеры и заметки на оборудовании и шкафах (ПКМ → заметка)'
+              : 'Показать стикеры и заметки на оборудовании и шкафах'
+          }
+        >
+          <StickyNote size={14} />
+          Стикеры
+          {notesCount > 0 && <span className="notes-count-pill">{notesCount}</span>}
         </button>
 
         <button
