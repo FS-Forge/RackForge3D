@@ -53,6 +53,32 @@ export function isDeviceOverDepth(template: DeviceTemplate, rack: RackConfig): b
 }
 
 /**
+ * Computes physical footprint (base and yaw-rotated effective X width & Z depth in meters)
+ * for any rackmount, desktop shelf, or tower device.
+ */
+export function getDeviceFootprintMeters(
+  template: DeviceTemplate,
+  rotationYDeg = 0
+): { baseW: number; baseD: number; effW: number; effD: number; heightM: number } {
+  const isNonRack = template.formFactor === 'shelf' || template.formFactor === 'tower';
+  const baseW = isNonRack ? (template.widthMm ?? 120) / 1000 : PANEL_WIDTH;
+  const baseD = template.depthMm / 1000;
+  const heightM = isNonRack
+    ? (template.heightMm ?? 30) / 1000
+    : template.uHeight * U_HEIGHT;
+  const rad = (rotationYDeg * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const s = Math.abs(Math.sin(rad));
+  return {
+    baseW,
+    baseD,
+    effW: baseW * c + baseD * s,
+    effD: baseW * s + baseD * c,
+    heightM,
+  };
+}
+
+/**
  * Center X coordinate of the left (-1) or right (+1) vertical cable manager channel.
  * In 800mm cabinets there is a wide dedicated vertical tray beside the 19" rails (like TIA-942 racks);
  * in 600mm cabinets cables sit cleanly inside the compact side gap between 19" rails and side wall.
@@ -73,7 +99,8 @@ export function getDeviceWorldCenter(
   device: PlacedDevice,
   template: DeviceTemplate,
   rack: RackConfig,
-  allDevices?: PlacedDevice[]
+  allDevices?: PlacedDevice[],
+  visited?: Set<string>
 ): THREE.Vector3 {
   const depthM = template.depthMm / 1000;
 
@@ -119,23 +146,23 @@ export function getDeviceWorldCenter(
     return new THREE.Vector3(x, y, z);
   }
 
-  // 4. Stacked on top of another host rackmount device (small gear on top of large server/UPS)
+  // 4. Stacked on top of another host rackmount or free-surface device (small gear on top of larger gear)
   if (device.surface === 'on-device' && device.parentDeviceId && allDevices) {
+    const seen = visited ?? new Set<string>([device.instanceId]);
     const hostDev = allDevices.find((d) => d.instanceId === device.parentDeviceId);
     const hostTpl = hostDev ? resolveDeviceTemplate(hostDev) : null;
-    if (hostDev && hostTpl && hostDev.instanceId !== device.instanceId) {
-      const hostCenter = getDeviceWorldCenter(hostDev, hostTpl, rack, allDevices);
-      const hostH =
-        hostTpl.formFactor === 'shelf' || hostTpl.formFactor === 'tower'
-          ? (hostTpl.heightMm ?? 30) / 1000
-          : hostTpl.uHeight * U_HEIGHT;
+    if (hostDev && hostTpl && !seen.has(hostDev.instanceId)) {
+      const nextSeen = new Set(seen);
+      nextSeen.add(hostDev.instanceId);
+      const hostCenter = getDeviceWorldCenter(hostDev, hostTpl, rack, allDevices, nextSeen);
+      const hostFoot = getDeviceFootprintMeters(hostTpl, hostDev.rotationYDeg ?? 0);
       const devH =
         template.formFactor === 'shelf'
           ? (template.heightMm ?? 30) / 1000
           : template.uHeight * U_HEIGHT;
-      const y = hostCenter.y + hostH / 2 + devH / 2 + 0.002;
+      const y = hostCenter.y + hostFoot.heightM / 2 + devH / 2 + 0.002;
       const x = hostCenter.x + (device.shelfOffsetX ?? 0);
-      const hostFrontZ = hostCenter.z + hostTpl.depthMm / 2000;
+      const hostFrontZ = hostCenter.z + hostFoot.effD / 2;
       const z = hostFrontZ - (device.shelfOffsetZ ?? 0.02) - depthM / 2;
       return new THREE.Vector3(x, y, z);
     }
@@ -194,19 +221,29 @@ export function getPortWorldTransform(
     : null;
   const effectiveMountSide = parentShelf ? parentShelf.mountSide : device.mountSide;
   const isFlipped = effectiveMountSide === 'rear';
+  const isFreeSurface = Boolean(
+    device.shelfId ||
+      (device.surface && device.surface !== 'rack' && device.surface !== 'floor-side')
+  );
+  const yawRad =
+    (isFlipped ? Math.PI : 0) +
+    (isFreeSurface ? ((device.rotationYDeg ?? 0) * Math.PI) / 180 : 0);
 
   const localZ = port.face === 'front' ? halfDepth + 0.004 : -(halfDepth + 0.004);
   const localNormalZ = port.face === 'front' ? 1 : -1;
 
-  const worldX = center.x + (isFlipped ? -port.x : port.x);
+  const cos = Math.cos(yawRad);
+  const sin = Math.sin(yawRad);
+  const worldX = center.x + port.x * cos + localZ * sin;
   const worldY = center.y + port.y;
-  const worldZ = center.z + (isFlipped ? -localZ : localZ);
-  const worldNormalZ = isFlipped ? -localNormalZ : localNormalZ;
+  const worldZ = center.z - port.x * sin + localZ * cos;
+  const worldNormalX = localNormalZ * sin;
+  const worldNormalZ = localNormalZ * cos;
 
   return {
     position: new THREE.Vector3(worldX, worldY, worldZ),
-    normal: new THREE.Vector3(0, 0, worldNormalZ),
-    worldFace: worldNormalZ > 0 ? 'front' : 'rear',
+    normal: new THREE.Vector3(worldNormalX, 0, worldNormalZ),
+    worldFace: worldNormalZ >= 0 ? 'front' : 'rear',
   };
 }
 

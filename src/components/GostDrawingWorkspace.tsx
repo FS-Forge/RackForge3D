@@ -942,7 +942,7 @@ export const GostDrawingWorkspace: React.FC = () => {
             </button>
             <button type="button" className="secondary-btn full" onClick={handleExportSvg}>
               <Download size={14} />
-              Скачать вектор (SVG для Word / CAD)
+              Скачать вектор (.svg)
             </button>
             <button type="button" className="secondary-btn full" onClick={handleExportPng}>
               <FileImage size={14} />
@@ -1220,7 +1220,7 @@ export const GostDrawingWorkspace: React.FC = () => {
                         fontStyle="italic"
                         fill="#333"
                       >
-                        …не поместилось на лист: {overflowCount} строк (полный журнал доступен в выгрузке Excel .xlsx / CSV)
+                        …не поместилось на лист: {overflowCount} строк (полный журнал доступен в выгрузке .xlsx / .csv)
                       </text>
                     )}
                   </g>

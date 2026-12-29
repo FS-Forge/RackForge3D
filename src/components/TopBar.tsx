@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Building2,
   Cable,
   Camera,
@@ -16,7 +17,6 @@ import {
   Moon,
   Palette,
   Redo2,
-  RefreshCw,
   Ruler,
   Save,
   Search,
@@ -34,7 +34,6 @@ import {
   useRackStore,
 } from '../store/useRackStore';
 import { RackProjectFile } from '../types/rack';
-import type { UpdateCheckResult } from '../types/desktop';
 import { runProjectAudit } from '../utils/audit';
 import {
   exportProjectJson,
@@ -42,6 +41,7 @@ import {
   exportSpecCsv,
   exportStandaloneHtml,
 } from '../utils/export';
+import { WorkspaceLayoutButton } from './DockWorkspaceLayout';
 import { ExcelEstimateModal } from './ExcelEstimateModal';
 import {
   FirstLaunchTourPrompt,
@@ -50,25 +50,26 @@ import {
 } from './HelpGuideModal';
 import { LabelsAndSearchModal } from './LabelsAndSearchModal';
 import { ProjectAuditModal } from './ProjectAuditModal';
-import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 
 interface TopBarProps {
   onTakeScreenshot: () => string | null;
   onOpenProjectManager?: () => void;
   onManualSave?: () => void;
+  onBackToFloorplan?: () => void;
+  floorplanBackLabel?: string;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   onTakeScreenshot,
   onOpenProjectManager,
   onManualSave,
+  onBackToFloorplan,
+  floorplanBackLabel,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgPopoverRef = useRef<HTMLDivElement | null>(null);
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const [updateModalOpen, setUpdateModalOpen] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -110,20 +111,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
   }, [bgMenuOpen, fileMenuOpen]);
-
-  useEffect(() => {
-    if (!window.rackforgeDesktop) return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      checkUpdatesUnified().then((res) => {
-        if (active) setUpdateInfo(res);
-      });
-    }, 3000);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, []);
 
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
@@ -223,16 +210,29 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header className="topbar">
       <div className="topbar-left">
-        {onOpenProjectManager && (
+        {onBackToFloorplan ? (
           <button
             type="button"
             className="topbar-projects-btn"
-            onClick={onOpenProjectManager}
-            title="Открыть Менеджер проектов (сохраняет текущий проект и превью)"
+            style={{ background: '#2563eb', color: '#ffffff', borderColor: '#3b82f6' }}
+            onClick={onBackToFloorplan}
+            title="Сохранить шкаф и вернуться на 2D-план помещения"
           >
-            <FolderKanban size={14} />
-            Проекты
+            <ArrowLeft size={14} />
+            {floorplanBackLabel || 'На план'}
           </button>
+        ) : (
+          onOpenProjectManager && (
+            <button
+              type="button"
+              className="topbar-projects-btn"
+              onClick={onOpenProjectManager}
+              title="Открыть Менеджер проектов (сохраняет текущий проект и превью)"
+            >
+              <FolderKanban size={14} />
+              Проекты
+            </button>
+          )
         )}
         <div className="brand">
           <Server size={18} className="brand-icon" />
@@ -292,15 +292,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Двухсторонний 2D-конструктор стойки: Front и Rear на одном экране"
           >
             <LayoutGrid size={14} />
-            2D Сборка
+            2D
           </button>
           <button
             type="button"
             className={`seg-btn ${mode === 'build' ? 'active' : ''}`}
             onClick={() => setMode('build')}
+            title="3D-сборка серверного или настенного шкафа"
           >
             <Layers size={14} />
-            3D Сборка
+            3D
           </button>
           <button
             type="button"
@@ -309,15 +310,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Рентген-режим: скрывает двери, делает корпуса полупрозрачными и подсвечивает все порты и жгуты кабелей"
           >
             <Cable size={14} />
-            Трассировка (X-Ray)
+            X-Ray
           </button>
           <button
             type="button"
             className={`seg-btn ${mode === 'gost' ? 'active' : ''}`}
             onClick={() => setMode('gost')}
+            title="Чертёж компоновки и кабельный журнал по ГОСТ Р 21.101-2020"
           >
             <Ruler size={14} />
-            Чертёж ГОСТ
+            ГОСТ
           </button>
           <button
             type="button"
@@ -326,7 +328,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Машинный зал / ЦОД: 2 ряда (холодный коридор), верхний кабельрост и подрежим редактирования каждого шкафа"
           >
             <Building2 size={14} />
-            Зал ЦОД
+            ЦОД
           </button>
         </div>
       </div>
@@ -398,22 +400,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           <HelpCircle size={15} />
         </button>
 
-        <button
-          type="button"
-          data-tour="update-btn"
-          className={`tool-btn ${updateInfo?.status === 'available' ? 'update-ready' : ''}`}
-          onClick={() => setUpdateModalOpen(true)}
-          title={
-            updateInfo?.status === 'available'
-              ? `Доступно обновление v${updateInfo.latestVersion}`
-              : 'Проверить обновления и историю версий'
-          }
-        >
-          <RefreshCw size={14} />
-          Обновить
-          {updateInfo?.status === 'available' && <span className="update-dot" />}
-        </button>
-
         <div className="bg-picker-wrap" ref={bgPopoverRef}>
           <button
             type="button"
@@ -474,14 +460,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
+        {mode !== 'gost' && (
+          <WorkspaceLayoutButton layoutKey={mode === 'dc' ? 'datacenter' : 'rack'} />
+        )}
+
         <button
           type="button"
-          className="tool-btn"
+          className="icon-btn"
           onClick={toggleTheme}
           title={theme === 'dark' ? 'Переключить на светлую тему' : 'Переключить на тёмную тему'}
         >
-          {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-          {theme === 'dark' ? 'Светлая' : 'Тёмная'}
+          {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
         </button>
 
         <div className="divider-v" />
@@ -494,7 +483,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onChange={handleLoadJson}
         />
 
-        {/* Compact File / Export dropdown menu (replaces 5 separate buttons) */}
+        {/* Compact File / Export dropdown menu */}
         <div className="bg-picker-wrap" ref={fileMenuRef} data-tour="file-menu">
           <button
             type="button"
@@ -506,7 +495,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Открыть, сохранить или экспортировать проект"
           >
             <FolderOpen size={14} />
-            {exportingHtml ? 'Экспорт…' : 'Файл / Экспорт'}
+            {exportingHtml ? 'Экспорт…' : 'Экспорт'}
             <ChevronDown size={13} />
           </button>
 
@@ -565,7 +554,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <FileSpreadsheet size={14} />
                 <div>
-                  <strong>Смета Excel (.xlsx) с ценами</strong>
+                  <strong>Смета (.xlsx) с ценами</strong>
                   <span>3 листа с формулами SUM, кабельный журнал и M6</span>
                 </div>
               </button>
@@ -594,13 +583,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
       </div>
-
-      <UpdateModal
-        open={updateModalOpen}
-        onClose={() => setUpdateModalOpen(false)}
-        initialResult={updateInfo}
-        onResultChange={setUpdateInfo}
-      />
 
       <HelpGuideModal
         open={helpOpen}

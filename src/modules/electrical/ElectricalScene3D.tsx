@@ -13,6 +13,7 @@ import {
 } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+import { LONG_PRESS_DRAG_MS, LongPressRing } from '../../components/LongPressRing';
 import { isLightHexColor, resolveCanvasBgColor } from '../../store/presets';
 import { DIN_MODULE_WIDTH_MM, resolveDinTemplate } from './catalog';
 import { getDinFaceplateTexture } from './dinTextures';
@@ -1942,14 +1943,26 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   const dragGhostRef = useRef<DinGhostPreview | null>(null);
   const [grabLock, setGrabLock] = useState(false);
   const [draggingModuleId, setDraggingModuleId] = useState<string | null>(null);
+  const [holdRing, setHoldRing] = useState<{ x: number; y: number; label: string } | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
   const grabRef = useRef<{
     moduleId: string;
     widthM: number;
     label: string;
     startX: number;
     startY: number;
+    curX: number;
+    curY: number;
     active: boolean;
   } | null>(null);
+
+  const cancelHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setHoldRing(null);
+  };
 
   const updateGhost = (next: DinGhostPreview | null) => {
     dragGhostRef.current = next;
@@ -2000,15 +2013,19 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     });
   }, [onRegisterDragDrop, modules, enclosure, onDropTemplateAt]);
 
-  // Direct 3D LMB grab-and-drag of already-installed DIN modules + Inspector "Переместить" mode
+  // Direct 3D LMB long-press (450 ms) grab-and-drag of already-installed DIN modules + Inspector "Переместить" mode
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       if (grabRef.current) {
         const g = grabRef.current;
-        if (!g.active && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > 5) {
-          g.active = true;
-          setDraggingModuleId(g.moduleId);
-          document.body.style.cursor = 'grabbing';
+        g.curX = e.clientX;
+        g.curY = e.clientY;
+        // If user moves mouse > 7px BEFORE the 450 ms hold completes, treat as camera orbit (cancel drag!)
+        if (!g.active && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > 7) {
+          cancelHoldTimer();
+          grabRef.current = null;
+          setGrabLock(false);
+          return;
         }
         if (g.active && projectRef.current) {
           const hit = projectRef.current(e.clientX, e.clientY, g.widthM);
@@ -2066,6 +2083,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       if (grabRef.current) {
         const g = grabRef.current;
         const ghost = dragGhostRef.current;
+        cancelHoldTimer();
         grabRef.current = null;
         setGrabLock(false);
         setDraggingModuleId(null);
@@ -2088,6 +2106,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (grabRef.current) {
+          cancelHoldTimer();
           grabRef.current = null;
           setGrabLock(false);
           setDraggingModuleId(null);
@@ -2624,6 +2643,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   const interiorHex = isNku ? '#64748b' : '#cbd5e1';
 
   return (
+    <>
     <Canvas
       frameloop="always"
       shadows
@@ -2890,7 +2910,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         <group position={[busNX, busBarY, busBarZ]}>
           <mesh
             castShadow
-            onClick={(e) => {
+            onDoubleClick={(e) => {
               if (wiringMode) return;
               e.stopPropagation();
               onSelectModule(selectedModuleId === BUS_N_ID ? null : BUS_N_ID);
@@ -2949,7 +2969,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           <group position={[busPEX, busBarY, busBarZ]}>
             <mesh
               castShadow
-              onClick={(e) => {
+              onDoubleClick={(e) => {
                 if (wiringMode) return;
                 e.stopPropagation();
                 onSelectModule(selectedModuleId === BUS_PE_ID ? null : BUS_PE_ID);
@@ -3109,15 +3129,47 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               onClickTerminal={onClickTerminal}
               onStartGrab={(clientX, clientY) => {
                 if (movingModuleId) return;
+                cancelHoldTimer();
                 grabRef.current = {
                   moduleId: mod.id,
                   widthM: tpl.widthM,
                   label: mod.label,
                   startX: clientX,
                   startY: clientY,
+                  curX: clientX,
+                  curY: clientY,
                   active: false,
                 };
-                setGrabLock(true);
+                setHoldRing({ x: clientX, y: clientY, label: mod.label });
+                holdTimerRef.current = window.setTimeout(() => {
+                  const g = grabRef.current;
+                  if (!g || g.moduleId !== mod.id) return;
+                  g.active = true;
+                  setHoldRing(null);
+                  setGrabLock(true);
+                  setDraggingModuleId(g.moduleId);
+                  document.body.style.cursor = 'grabbing';
+                  if (projectRef.current) {
+                    const hit = projectRef.current(g.curX, g.curY, g.widthM);
+                    if (hit) {
+                      const valid = canPlaceDinModule(
+                        modules,
+                        enclosure,
+                        hit.railIndex,
+                        hit.slotM,
+                        g.widthM,
+                        g.moduleId
+                      );
+                      updateGhost({
+                        railIndex: hit.railIndex,
+                        slotM: hit.slotM,
+                        widthM: g.widthM,
+                        valid,
+                        label: g.label,
+                      });
+                    }
+                  }
+                }, LONG_PRESS_DRAG_MS);
               }}
             />
           );
@@ -3316,5 +3368,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         />
       </GizmoHelper>
     </Canvas>
+    {holdRing && <LongPressRing x={holdRing.x} y={holdRing.y} label={holdRing.label} />}
+    </>
   );
 };

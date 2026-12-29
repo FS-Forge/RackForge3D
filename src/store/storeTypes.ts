@@ -159,6 +159,13 @@ export interface RackStoreState {
     offsetX: number,
     offsetZ?: number
   ) => boolean;
+  placeDeviceOnSurface: (
+    templateId: string,
+    surface: 'rack-roof' | 'rack-bottom' | 'on-device',
+    offsetX: number,
+    offsetZ: number,
+    opts?: { parentDeviceId?: string; rotationYDeg?: number }
+  ) => boolean;
   quickAddDevice: (templateId: string) => boolean;
   moveDevice: (
     instanceId: string,
@@ -184,6 +191,7 @@ export interface RackStoreState {
       parentDeviceId?: string;
       offsetX?: number;
       offsetZ?: number;
+      rotationYDeg?: number;
     }
   ) => void;
   updateServerConfig: (instanceId: string, patch: Partial<CustomServerConfig>) => boolean;

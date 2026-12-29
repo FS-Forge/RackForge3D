@@ -61,7 +61,12 @@ const CATEGORIES: DeviceCategory[] = [
 type PoeFilter = 'all' | 'poe' | 'nopoe';
 type LayerFilter = 'all' | 'L1' | 'L2' | 'L3';
 
-export const LeftPanel: React.FC = () => {
+export interface LeftPanelProps {
+  /** When provided, renders only that tab without internal tab bar (used by Adobe-style DockWorkspaceLayout) */
+  forcedTab?: 'catalog' | 'rack' | 'cables';
+}
+
+export const LeftPanel: React.FC<LeftPanelProps> = ({ forcedTab }) => {
   const [search, setSearch] = useState('');
   const [poeFilter, setPoeFilter] = useState<PoeFilter>('all');
   const [layerFilter, setLayerFilter] = useState<LayerFilter>('all');
@@ -80,8 +85,9 @@ export const LeftPanel: React.FC = () => {
     setOpenCategories((prev) => ({ ...prev, [cat]: !prev[cat] }));
   };
 
-  const activeTab = useRackStore((s) => s.activeLeftTab);
+  const storeActiveTab = useRackStore((s) => s.activeLeftTab);
   const setActiveTab = useRackStore((s) => s.setActiveLeftTab);
+  const activeTab = forcedTab ?? storeActiveTab;
 
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
@@ -135,32 +141,34 @@ export const LeftPanel: React.FC = () => {
 
   return (
     <aside className="side-panel left-panel">
-      <div className="panel-tabs">
-        <button
-          type="button"
-          className={`panel-tab ${activeTab === 'catalog' ? 'active' : ''}`}
-          onClick={() => setActiveTab('catalog')}
-        >
-          <Box size={14} />
-          Каталог
-        </button>
-        <button
-          type="button"
-          className={`panel-tab ${activeTab === 'rack' ? 'active' : ''}`}
-          onClick={() => setActiveTab('rack')}
-        >
-          <Sliders size={14} />
-          Стойка
-        </button>
-        <button
-          type="button"
-          className={`panel-tab ${activeTab === 'cables' ? 'active' : ''}`}
-          onClick={() => setActiveTab('cables')}
-        >
-          <Cable size={14} />
-          Кабели ({cables.length})
-        </button>
-      </div>
+      {!forcedTab && (
+        <div className="panel-tabs">
+          <button
+            type="button"
+            className={`panel-tab ${activeTab === 'catalog' ? 'active' : ''}`}
+            onClick={() => setActiveTab('catalog')}
+          >
+            <Box size={14} />
+            Каталог
+          </button>
+          <button
+            type="button"
+            className={`panel-tab ${activeTab === 'rack' ? 'active' : ''}`}
+            onClick={() => setActiveTab('rack')}
+          >
+            <Sliders size={14} />
+            Стойка
+          </button>
+          <button
+            type="button"
+            className={`panel-tab ${activeTab === 'cables' ? 'active' : ''}`}
+            onClick={() => setActiveTab('cables')}
+          >
+            <Cable size={14} />
+            Кабели ({cables.length})
+          </button>
+        </div>
+      )}
 
       <div className="panel-body">
         {activeTab === 'catalog' && (

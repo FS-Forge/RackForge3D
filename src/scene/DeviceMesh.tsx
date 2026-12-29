@@ -32,6 +32,7 @@ import {
 
 interface DeviceMeshProps {
   device: PlacedDevice;
+  onStartLongPressDrag?: (deviceId: string, label: string, clientX: number, clientY: number) => void;
 }
 
 /** Rear/chassis cooling fan with housing, 5 blades & protective wire rings */
@@ -114,7 +115,7 @@ const HotSwapPsuBay: React.FC<{
   </group>
 );
 
-export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => {
+export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onStartLongPressDrag }) => {
   const [shelfHoverPos, setShelfHoverPos] = useState<{ x: number; z: number } | null>(null);
   const rmbDownRef = useRef<{ x: number; y: number } | null>(null);
   const rack = useRackStore((s) => s.rack);
@@ -126,7 +127,6 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
   const movingDeviceId = useRackStore((s) => s.movingDeviceId);
   const pendingPort = useRackStore((s) => s.pendingPort);
   const selectDevice = useRackStore((s) => s.selectDevice);
-  const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const openDeviceContextMenu = useRackStore((s) => s.openDeviceContextMenu);
   const placeDeviceOnShelf = useRackStore((s) => s.placeDeviceOnShelf);
   const moveDeviceOnShelf = useRackStore((s) => s.moveDeviceOnShelf);
@@ -201,7 +201,13 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
     ? devices.find((d) => d.instanceId === device.shelfId)
     : null;
   const effectiveMountSide = parentShelf ? parentShelf.mountSide : device.mountSide;
-  const rotationY = effectiveMountSide === 'rear' ? Math.PI : 0;
+  const isFreeSurfaceDevice = Boolean(
+    device.shelfId ||
+      (device.surface && device.surface !== 'rack' && device.surface !== 'floor-side')
+  );
+  const rotationY =
+    (effectiveMountSide === 'rear' ? Math.PI : 0) +
+    (isFreeSurfaceDevice ? ((device.rotationYDeg ?? 0) * Math.PI) / 180 : 0);
 
   const placingTemplate = placingTemplateId ? DEVICE_CATALOG_MAP[placingTemplateId] : null;
   const movingDevice = movingDeviceId
@@ -218,19 +224,30 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
   const isShelfInteractive =
     template.visualStyle === 'shelf' && activeShelfTargetTpl !== null;
 
-  const handleSelect = (e: { stopPropagation: () => void }) => {
+  const handleDoubleClick = (e: { stopPropagation: () => void }) => {
     e.stopPropagation();
     selectDevice(device.instanceId);
   };
 
-  const handleDoubleClick = (e: { stopPropagation: () => void }) => {
-    e.stopPropagation();
-    startMovingDevice(device.instanceId);
-  };
-
-  const handlePointerDown = (e: { button: number; clientX: number; clientY: number }) => {
+  const handlePointerDown = (e: {
+    button: number;
+    clientX: number;
+    clientY: number;
+    stopPropagation?: () => void;
+  }) => {
     if (e.button === 2) {
       rmbDownRef.current = { x: e.clientX, y: e.clientY };
+      return;
+    }
+    if (
+      e.button === 0 &&
+      onStartLongPressDrag &&
+      mode === 'build' &&
+      template.formFactor !== 'tower' &&
+      device.surface !== 'floor-side'
+    ) {
+      e.stopPropagation?.();
+      onStartLongPressDrag(device.instanceId, device.label, e.clientX, e.clientY);
     }
   };
 
@@ -263,7 +280,6 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
     return (
       <group position={[center.x, center.y, center.z]} rotation={[0, rotationY, 0]}>
         <group
-          onClick={handleSelect}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -413,7 +429,6 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
     return (
       <group position={[center.x, center.y, center.z]} rotation={[0, rotationY, 0]}>
         <group
-          onClick={handleSelect}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -608,7 +623,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
         <mesh
           castShadow={!isXray}
           receiveShadow
-          onClick={handleSelect}
+          onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
         >
@@ -759,7 +774,6 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
         <mesh
           castShadow={!isXray}
           receiveShadow
-          onClick={handleSelect}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -780,7 +794,6 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
         {/* Front bezel panel */}
         <mesh
           position={[0, 0, halfDepth - 0.001]}
-          onClick={handleSelect}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -988,7 +1001,6 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
       <mesh
         castShadow={!isXray}
         receiveShadow
-        onClick={handleSelect}
         onDoubleClick={handleDoubleClick}
       >
         <boxGeometry args={[CHASSIS_WIDTH, heightM, depthM]} />
@@ -1042,7 +1054,6 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device }) => 
       <mesh
         position={[0, 0, halfDepth - 0.0018]}
         castShadow={!isXray}
-        onClick={handleSelect}
         onDoubleClick={handleDoubleClick}
         onPointerDown={handlePointerDown}
         onContextMenu={handleContextMenu}

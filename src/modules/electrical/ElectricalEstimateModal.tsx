@@ -70,7 +70,7 @@ export const ElectricalEstimateModal: React.FC<ElectricalEstimateModalProps> = (
         <div className="modal-header">
           <div className="modal-title-row">
             <FileSpreadsheet size={18} style={{ color: '#10b981' }} />
-            <h2>Смета электрощита в Excel (.xlsx)</h2>
+            <h2>Смета электрощита (.xlsx)</h2>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} title="Закрыть">
             <X size={16} />
@@ -89,7 +89,7 @@ export const ElectricalEstimateModal: React.FC<ElectricalEstimateModalProps> = (
             }}
           >
             <p className="hint-line" style={{ margin: 0, flex: 1 }}>
-              Укажите ориентировочные цены (сохраняются автоматически). В книгу Excel попадут{' '}
+              Укажите ориентировочные цены (сохраняются автоматически). В таблицу .xlsx попадут{' '}
               <strong>3 листа</strong>: «Смета щита» с формулами <code>=SUM(...)</code>, «Отходящие
               линии» и «Паспорт и аудит ПУЭ».
             </p>

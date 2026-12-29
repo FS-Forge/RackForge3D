@@ -1,4 +1,5 @@
 import type { ElectricalProjectData } from '../modules/electrical/types';
+import type { FloorplanProjectData } from '../modules/floorplan/types';
 
 export type DeviceCategory =
   | 'switches'
@@ -54,7 +55,7 @@ export type RearDoorType = 'none' | 'mesh' | 'solid';
 
 export type CameraPreset = 'iso' | 'front' | 'rear' | 'side';
 
-export type AppMode = 'build' | '2d' | 'cable' | 'gost' | 'dc' | 'electrical';
+export type AppMode = 'build' | '2d' | 'cable' | 'gost' | 'dc' | 'electrical' | 'floorplan';
 
 export type DatacenterLayout = 'cold-aisle' | 'single-row';
 export type DatacenterRow = 'A' | 'B';
@@ -275,6 +276,8 @@ export interface PlacedDevice {
   shelfOffsetX?: number;
   /** Depth offset in meters from the front edge inward */
   shelfOffsetZ?: number;
+  /** Horizontal yaw rotation in degrees around vertical Y axis for free-surface devices */
+  rotationYDeg?: number;
   /** Per-instance configuration for configurable 1U-6U servers */
   serverConfig?: CustomServerConfig;
   /** Optional management IP address (NetBox-style device passport) */
@@ -336,4 +339,5 @@ export interface RackProjectFile {
   customTemplates?: DeviceTemplate[];
   datacenter?: DatacenterProjectData;
   electrical?: ElectricalProjectData;
+  floorplan?: FloorplanProjectData;
 }

@@ -14,7 +14,7 @@ export interface StoredProjectRecord {
   name: string;
   folderId: string | null;
   starred?: boolean;
-  kind: 'rack' | 'datacenter' | 'electrical';
+  kind: 'floorplan' | 'rack' | 'datacenter' | 'electrical';
   createdAt: string;
   updatedAt: string;
   /** Compact transparent WebP/PNG or SVG data URL for project card thumbnail */
@@ -200,9 +200,26 @@ export async function deleteFolder(id: string): Promise<void> {
 }
 
 export function computeProjectMeta(data: RackProjectFile): {
-  kind: 'rack' | 'datacenter' | 'electrical';
+  kind: 'floorplan' | 'rack' | 'datacenter' | 'electrical';
   meta: StoredProjectRecord['meta'];
 } {
+  if (data.floorplan) {
+    const fp = data.floorplan;
+    const totalPowerW = fp.items.reduce((s, i) => s + Math.max(0, i.powerW || 0), 0);
+    const containers = fp.items.filter(
+      (i) => i.kind === 'rack-floor' || i.kind === 'rack-wall' || i.kind === 'elec-panel'
+    ).length;
+    return {
+      kind: 'floorplan',
+      meta: {
+        units: fp.walls.length,
+        rackCount: containers,
+        deviceCount: fp.items.length,
+        cableCount: fp.routes.length,
+        powerW: totalPowerW,
+      },
+    };
+  }
   if (data.electrical) {
     const panels = data.electrical.panels;
     if (Array.isArray(panels) && panels.length > 0) {
@@ -336,6 +353,92 @@ export function generateSchematicThumbnail(
   const rackShellStroke = isLight ? '#94a3b8' : '#64748b';
   const rackInnerFill = isLight ? '#f1f5f9' : '#0f141c';
   const textMuted = isLight ? '#475569' : '#94a3b8';
+
+  if (data.floorplan) {
+    const fp = data.floorplan;
+    const pts: Array<{ x: number; y: number }> = [];
+    for (const wl of fp.walls) {
+      pts.push({ x: wl.x1, y: wl.y1 }, { x: wl.x2, y: wl.y2 });
+    }
+    for (const it of fp.items) {
+      pts.push({ x: it.x, y: it.y });
+    }
+
+    let bodySvg = '';
+    if (pts.length === 0) {
+      // Empty blueprint grid thumbnail
+      bodySvg = `<rect x="44" y="28" width="${w - 88}" height="${h - 62}" rx="6" fill="none" stroke="#10b981" stroke-width="1.5" stroke-dasharray="6 4"/>
+        <text x="${w / 2}" y="${h / 2 - 4}" text-anchor="middle" fill="#10b981" font-size="13" font-family="Segoe UI,sans-serif" font-weight="600">Пустой 2D-план</text>
+        <text x="${w / 2}" y="${h / 2 + 14}" text-anchor="middle" fill="${textMuted}" font-size="10" font-family="Segoe UI,sans-serif">Готов к рисованию стен</text>`;
+    } else {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const spanX = Math.max(1000, maxX - minX);
+      const spanY = Math.max(1000, maxY - minY);
+      const padX = 36;
+      const padY = 24;
+      const drawW = w - padX * 2;
+      const drawH = h - padY * 2 - 14;
+      const sc = Math.min(drawW / spanX, drawH / spanY);
+      const ox = padX + (drawW - spanX * sc) / 2 - minX * sc;
+      const oy = padY + (drawH - spanY * sc) / 2 - minY * sc;
+      const tx = (x: number) => (ox + x * sc).toFixed(1);
+      const ty = (y: number) => (oy + y * sc).toFixed(1);
+
+      const routeLines = fp.routes
+        .map((r) => {
+          const a = fp.items.find((i) => i.id === r.fromItemId);
+          const b = fp.items.find((i) => i.id === r.toItemId);
+          if (!a || !b) return '';
+          const col = r.cableType === 'power-vvg' ? '#ef4444' : '#38bdf8';
+          return `<line x1="${tx(a.x)}" y1="${ty(a.y)}" x2="${tx(b.x)}" y2="${ty(b.y)}" stroke="${col}" stroke-width="1" stroke-opacity="0.65"/>`;
+        })
+        .join('');
+
+      const wallLines = fp.walls
+        .map(
+          (wl) =>
+            `<line x1="${tx(wl.x1)}" y1="${ty(wl.y1)}" x2="${tx(wl.x2)}" y2="${ty(wl.y2)}" stroke="${isLight ? '#334155' : '#94a3b8'}" stroke-width="2.6" stroke-linecap="square"/>`
+        )
+        .join('');
+
+      const itemDots = fp.items
+        .map((it) => {
+          const isCont =
+            it.kind === 'rack-floor' || it.kind === 'rack-wall' || it.kind === 'elec-panel';
+          const col =
+            it.kind === 'elec-panel'
+              ? '#f59e0b'
+              : it.kind === 'rack-floor' || it.kind === 'rack-wall'
+                ? '#3b82f6'
+                : it.cableType === 'power-vvg'
+                  ? '#ef4444'
+                  : '#06b6d4';
+          return isCont
+            ? `<rect x="${(Number(tx(it.x)) - 4.5).toFixed(1)}" y="${(Number(ty(it.y)) - 4.5).toFixed(1)}" width="9" height="9" rx="1.5" fill="${col}"/>`
+            : `<circle cx="${tx(it.x)}" cy="${ty(it.y)}" r="2.6" fill="${col}"/>`;
+        })
+        .join('');
+
+      bodySvg = `${routeLines}${wallLines}${itemDots}`;
+    }
+
+    const subText = `2D План · ${fp.walls.length} стен · ${fp.items.length} точек · ${fp.routes.length} трасс`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}">
+      <rect width="${w}" height="${h}" fill="${bgColor}"/>
+      ${bodySvg}
+      <text x="${w / 2}" y="${h - 8}" text-anchor="middle" fill="${textMuted}" font-size="10.5" font-family="Consolas,monospace">${subText}</text>
+    </svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
 
   if (data.electrical) {
     const enc = data.electrical.enclosure;

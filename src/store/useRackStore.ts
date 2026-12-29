@@ -8,6 +8,7 @@ import {
 } from '../data/catalog';
 import { FULL_47U_CABLES, FULL_47U_DEVICES, FULL_47U_RACK } from '../data/preset47u';
 import { useElectricalStore } from '../modules/electrical/useElectricalStore';
+import { useFloorplanStore } from '../modules/floorplan/useFloorplanStore';
 import { RackConfig } from '../types/rack';
 import {
   buildTowerUpsData,
@@ -121,6 +122,21 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
     })),
 
   openStoredProject: (id, name, data) => {
+    if (data.floorplan) {
+      useFloorplanStore.getState().loadFloorplanProject(data.floorplan);
+      set({
+        currentProjectId: id,
+        currentProjectName: name,
+        projectManagerOpen: false,
+        mode: 'floorplan',
+        historyPast: [],
+        historyFuture: [],
+        projectSaveStatus: 'saved',
+        lastSavedAt: data.savedAt || new Date().toISOString(),
+        statusToast: `Открыт 2D-план: ${name}`,
+      });
+      return;
+    }
     if (data.electrical) {
       useElectricalStore.getState().loadElectricalProject(data.electrical);
       set({
@@ -534,6 +550,17 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
 
   exportProject: () => {
     const state = get();
+    if (state.mode === 'floorplan') {
+      const fpData = useFloorplanStore.getState().exportFloorplanProject();
+      return {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        rack: { ...state.rack, name: fpData.name || state.currentProjectName },
+        devices: [],
+        cables: [],
+        floorplan: fpData,
+      };
+    }
     if (state.mode === 'electrical') {
       const elecData = useElectricalStore.getState().exportElectricalProject();
       return {

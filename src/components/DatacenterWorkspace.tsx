@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -31,6 +31,7 @@ import {
 import { computeRackStats } from '../utils/geometry';
 import { computeRackThermalAnalysis } from '../utils/thermal';
 import { exportDatacenterXlsx, loadSavedEstimatePrices } from '../utils/xlsxExport';
+import { DockWorkspaceLayout } from './DockWorkspaceLayout';
 import { GostDrawingWorkspace } from './GostDrawingWorkspace';
 import { InspectorPanel } from './InspectorPanel';
 import { LeftPanel } from './LeftPanel';
@@ -53,6 +54,8 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
   const [dcCamPreset, setDcCamPreset] = useState<DcCameraPreset>('iso');
   const [dcCamTrigger, setDcCamTrigger] = useState(0);
   const [connectMode, setConnectMode] = useState(false);
+  const [panelCtxMenu, setPanelCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const dcRmbRef = useRef<{ x: number; y: number } | null>(null);
   const [pendingLinkRackId, setPendingLinkRackId] = useState<string | null>(null);
 
   // Inter-rack link builder form state
@@ -460,9 +463,7 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
     );
   };
 
-  return (
-    <main className="workspace">
-      {/* Left Datacenter Hall Panel */}
+  const dcLeftAside = (
       <aside className="side-panel left-panel">
         <div className="inspector-header">
           <h2>
@@ -633,8 +634,9 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
           )}
         </div>
       </aside>
+  );
 
-      {/* Center 3D Datacenter Hall Stage */}
+  const dcCenterStage = (
       <section className="viewport-stage">
         <DatacenterScene
           cameraPreset={dcCamPreset}
@@ -769,8 +771,9 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
           </div>
         </div>
       </section>
+  );
 
-      {/* Right Panel: Selected Rack Quick Actions + Overhead Trunk Builder + Hall Excel */}
+  const dcRightAside = (
       <aside className="side-panel right-panel">
         <div className="inspector-header">
           <h2>Управление залом</h2>
@@ -1052,10 +1055,49 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
             onClick={handleExportHallExcel}
           >
             <FileSpreadsheet size={14} />
-            Сводная смета ЦОД (Excel .xlsx)
+            Сводная смета ЦОД (.xlsx)
           </button>
         </div>
       </aside>
-    </main>
+  );
+
+  return (
+    <DockWorkspaceLayout
+      layoutKey="datacenter"
+      className="workspace"
+      defaultColumnWidthPx={288}
+      contextMenu={panelCtxMenu}
+      onCloseContextMenu={() => setPanelCtxMenu(null)}
+      onMouseDown={(e) => {
+        if (e.button === 2) dcRmbRef.current = { x: e.clientX, y: e.clientY };
+      }}
+      onContextMenu={(e) => {
+        const st = dcRmbRef.current;
+        dcRmbRef.current = null;
+        if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 6) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select')) return;
+        e.preventDefault();
+        setPanelCtxMenu({ x: e.clientX, y: e.clientY });
+      }}
+      panels={[
+        {
+          id: 'dc-left',
+          title: 'Машинный зал',
+          defaultSide: 'left',
+          defaultOrder: 0,
+          content: dcLeftAside,
+        },
+        {
+          id: 'dc-right',
+          title: 'Управление залом',
+          defaultSide: 'right',
+          defaultOrder: 0,
+          content: dcRightAside,
+        },
+      ]}
+    >
+      {dcCenterStage}
+    </DockWorkspaceLayout>
   );
 };

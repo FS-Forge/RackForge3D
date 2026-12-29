@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownUp,
   Building2,
+  Compass,
   Copy,
   Database,
   Download,
@@ -15,6 +16,7 @@ import {
   Moon,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   Search,
   Server,
   Star,
@@ -29,6 +31,7 @@ import {
   ProjectTemplateId,
   useRackStore,
 } from '../store/useRackStore';
+import type { UpdateCheckResult } from '../types/desktop';
 import { RackProjectFile } from '../types/rack';
 import { exportProjectJson } from '../utils/export';
 import {
@@ -43,8 +46,16 @@ import {
   saveProjectRecord,
   StoredProjectRecord,
 } from '../utils/projectLibrary';
+import { checkUpdatesUnified, UpdateModal } from './UpdateModal';
 
-type FilterScope = 'all' | 'starred' | 'rack' | 'datacenter' | 'electrical' | `folder:${string}`;
+type FilterScope =
+  | 'all'
+  | 'starred'
+  | 'floorplan'
+  | 'rack'
+  | 'datacenter'
+  | 'electrical'
+  | `folder:${string}`;
 type SortMode = 'updated' | 'name' | 'power';
 
 interface TemplateOption {
@@ -52,10 +63,24 @@ interface TemplateOption {
   title: string;
   subtitle: string;
   badge: string;
-  kind: 'rack' | 'datacenter' | 'electrical';
+  kind: 'floorplan' | 'rack' | 'datacenter' | 'electrical';
 }
 
 const TEMPLATE_OPTIONS: TemplateOption[] = [
+  {
+    id: 'floorplan-empty',
+    title: 'Пустой план помещения',
+    subtitle: 'Чистый 2D-холст: стены, шкафы 19", электрощиты DIN, розетки и Wi-Fi',
+    badge: '2D План',
+    kind: 'floorplan',
+  },
+  {
+    id: 'floorplan-building',
+    title: 'Условное здание (Офис 78 м²)',
+    subtitle: 'Готовые комнаты, серверная, ШК-1, ШТК-1, ЩР-1, Wi-Fi, камеры и трассы',
+    badge: 'План · Демо',
+    kind: 'floorplan',
+  },
   {
     id: 'empty-42u',
     title: 'Пустой шкаф 42U',
@@ -242,8 +267,26 @@ export const ProjectManager: React.FC = () => {
   // Create Project Dialog
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newTemplate, setNewTemplate] = useState<ProjectTemplateId>('empty-42u');
+  const [newTemplate, setNewTemplate] = useState<ProjectTemplateId>('floorplan-empty');
   const [newFolderId, setNewFolderId] = useState<string>('');
+
+  // App Updater (moved from editor TopBars into Project Manager!)
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
+  useEffect(() => {
+    if (!window.rackforgeDesktop) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      checkUpdatesUnified().then((res) => {
+        if (active) setUpdateInfo(res);
+      });
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   // Create Folder Inline
   const [addingFolder, setAddingFolder] = useState(false);
@@ -319,6 +362,7 @@ export const ProjectManager: React.FC = () => {
     const q = search.trim().toLowerCase();
     const list = projects.filter((p) => {
       if (scope === 'starred' && !p.starred) return false;
+      if (scope === 'floorplan' && p.kind !== 'floorplan') return false;
       if (scope === 'rack' && p.kind !== 'rack') return false;
       if (scope === 'datacenter' && p.kind !== 'datacenter') return false;
       if (scope === 'electrical' && p.kind !== 'electrical') return false;
@@ -327,7 +371,15 @@ export const ProjectManager: React.FC = () => {
         if (p.folderId !== fid) return false;
       }
       if (q) {
-        const hay = `${p.name} ${p.data.rack?.name ?? ''} ${p.kind === 'datacenter' ? 'цод зал' : p.kind === 'electrical' ? 'щит электрощит din электрика' : 'шкаф стойка'}`.toLowerCase();
+        const hay = `${p.name} ${p.data.rack?.name ?? ''} ${
+          p.kind === 'floorplan'
+            ? 'план помещение здание стены розетки wifi'
+            : p.kind === 'datacenter'
+              ? 'цод зал'
+              : p.kind === 'electrical'
+                ? 'щит электрощит din электрика'
+                : 'шкаф стойка'
+        }`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -348,9 +400,10 @@ export const ProjectManager: React.FC = () => {
   const activeScopeTitle = useMemo(() => {
     if (scope === 'all') return 'Проекты';
     if (scope === 'starred') return 'Избранные проекты';
-    if (scope === 'rack') return 'Шкафы 19"';
+    if (scope === 'floorplan') return 'Планы помещений и зданий';
+    if (scope === 'rack') return 'Шкафы 19" (отдельно)';
     if (scope === 'datacenter') return 'Залы ЦОД';
-    if (scope === 'electrical') return 'Электрощиты (DIN)';
+    if (scope === 'electrical') return 'Электрощиты DIN (отдельно)';
     if (scope.startsWith('folder:')) {
       const fid = scope.slice('folder:'.length);
       return folders.find((f) => f.id === fid)?.name ?? 'Папка';
@@ -364,10 +417,19 @@ export const ProjectManager: React.FC = () => {
     openStoredProject(proj.id, proj.name, proj.data);
   };
 
-  const handleStartCreate = () => {
+  const handleStartCreate = (defaultTpl?: ProjectTemplateId) => {
     const activeFolderId = scope.startsWith('folder:') ? scope.slice('folder:'.length) : '';
     setNewFolderId(activeFolderId);
-    setNewTemplate(scope === 'electrical' ? 'elec-apt-230' : 'empty-42u');
+    const fallback: ProjectTemplateId =
+      defaultTpl ??
+      (scope === 'electrical'
+        ? 'elec-apt-230'
+        : scope === 'rack'
+          ? 'empty-42u'
+          : scope === 'datacenter'
+            ? 'datacenter-2x2'
+            : 'floorplan-empty');
+    setNewTemplate(fallback);
     setNewName('');
     setCreateOpen(true);
   };
@@ -575,6 +637,7 @@ export const ProjectManager: React.FC = () => {
 
   const ctxProject = ctxMenu ? projects.find((p) => p.id === ctxMenu.projectId) ?? null : null;
 
+  const floorplanCount = projects.filter((p) => p.kind === 'floorplan').length;
   const rackCount = projects.filter((p) => p.kind === 'rack').length;
   const dcCount = projects.filter((p) => p.kind === 'datacenter').length;
   const elecCount = projects.filter((p) => p.kind === 'electrical').length;
@@ -622,6 +685,20 @@ export const ProjectManager: React.FC = () => {
           </div>
 
           <div className="pm-header-right">
+            <button
+              type="button"
+              className={`tool-btn ${updateInfo?.status === 'available' ? 'update-ready' : ''}`}
+              onClick={() => setUpdateModalOpen(true)}
+              title={
+                updateInfo?.status === 'available'
+                  ? `Доступно обновление v${updateInfo.latestVersion}`
+                  : 'Проверить обновления и историю версий'
+              }
+            >
+              <RefreshCw size={13} />
+              Обновить
+              {updateInfo?.status === 'available' && <span className="update-dot" />}
+            </button>
             <span className="pm-db-pill" title="Проекты хранятся локально в базе IndexedDB">
               <Database size={12} />
               {projects.length} пр.
@@ -669,6 +746,15 @@ export const ProjectManager: React.FC = () => {
 
               <div className="pm-side-label">Категории</div>
               <div className="pm-nav-list">
+                <button
+                  type="button"
+                  className={`pm-nav-item ${scope === 'floorplan' ? 'active' : ''}`}
+                  onClick={() => setScope('floorplan')}
+                >
+                  <Compass size={14} />
+                  <span>Планы помещений</span>
+                  <span className="pm-count-badge">{floorplanCount}</span>
+                </button>
                 <button
                   type="button"
                   className={`pm-nav-item ${scope === 'rack' ? 'active' : ''}`}
@@ -862,23 +948,23 @@ export const ProjectManager: React.FC = () => {
                     gridTemplateColumns: `repeat(auto-fill, minmax(${cardSize}px, 1fr))`,
                   }}
                 >
-                  {/* DaVinci-style first tile: New Project */}
+                  {/* DaVinci-style first tile: New Project (2D Floorplan by default) */}
                   <button
                     type="button"
                     className="pm-card pm-card-new"
-                    onClick={handleStartCreate}
+                    onClick={() => handleStartCreate('floorplan-empty')}
                   >
                     <div className="pm-thumb pm-thumb-new">
                       <div className="pm-new-badge-icon">
-                        <Server size={28} />
+                        <Compass size={28} />
                         <span className="pm-new-plus">
                           <Plus size={14} />
                         </span>
                       </div>
                     </div>
                     <div className="pm-card-caption">
-                      <div className="pm-card-title">Новый проект</div>
-                      <div className="pm-card-meta">Шкаф 19&quot;, ЦОД или Электрощит DIN</div>
+                      <div className="pm-card-title">Новый проект (План)</div>
+                      <div className="pm-card-meta">Пустой 2D-план или условное здание</div>
                     </div>
                   </button>
 
@@ -902,11 +988,13 @@ export const ProjectManager: React.FC = () => {
                         <div className="pm-thumb">
                           <img src={thumbSrc} alt={proj.name} draggable={false} />
                           <span className={`pm-kind-badge ${proj.kind}`}>
-                            {proj.kind === 'datacenter'
-                              ? `ЦОД · ${proj.meta.rackCount} ст.`
-                              : proj.kind === 'electrical'
-                                ? `DIN · ${proj.meta.units}М`
-                                : `${proj.meta.units}U`}
+                            {proj.kind === 'floorplan'
+                              ? `2D План · ${proj.meta.deviceCount} т.`
+                              : proj.kind === 'datacenter'
+                                ? `ЦОД · ${proj.meta.rackCount} ст.`
+                                : proj.kind === 'electrical'
+                                  ? `DIN · ${proj.meta.units}М`
+                                  : `${proj.meta.units}U`}
                           </span>
                           {isCurrent && <span className="pm-open-dot">Открыт</span>}
                           <div className="pm-thumb-actions">
@@ -1025,11 +1113,13 @@ export const ProjectManager: React.FC = () => {
                             </td>
                             <td>
                               <span className={`pm-kind-pill ${proj.kind}`}>
-                                {proj.kind === 'datacenter'
-                                  ? `ЦОД (${proj.meta.rackCount} ст.)`
-                                  : proj.kind === 'electrical'
-                                    ? `Электрощит ${proj.meta.units}М`
-                                    : `Шкаф ${proj.meta.units}U`}
+                                {proj.kind === 'floorplan'
+                                  ? `2D План (${proj.meta.units} стен)`
+                                  : proj.kind === 'datacenter'
+                                    ? `ЦОД (${proj.meta.rackCount} ст.)`
+                                    : proj.kind === 'electrical'
+                                      ? `Электрощит ${proj.meta.units}М`
+                                      : `Шкаф ${proj.meta.units}U`}
                               </span>
                             </td>
                             <td className="mono">{proj.meta.deviceCount}</td>
@@ -1086,7 +1176,7 @@ export const ProjectManager: React.FC = () => {
               {!loading && filteredProjects.length === 0 && (
                 <div className="pm-empty-state">
                   <p>В этом разделе пока нет проектов.</p>
-                  <button type="button" className="pm-btn primary" onClick={handleStartCreate}>
+                  <button type="button" className="pm-btn primary" onClick={() => handleStartCreate()}>
                     <Plus size={14} />
                     Создать проект
                   </button>
@@ -1126,9 +1216,32 @@ export const ProjectManager: React.FC = () => {
               </div>
 
               <div className="pm-footer-right">
-                <button type="button" className="pm-btn ghost" onClick={handleStartCreate}>
-                  <Plus size={14} />
-                  Новый проект
+                <button
+                  type="button"
+                  className="pm-btn ghost"
+                  onClick={() => handleStartCreate('empty-42u')}
+                  title="Создать отдельный серверный шкаф 19 без плана помещения"
+                >
+                  <Server size={14} />
+                  + Шкаф 19&quot;
+                </button>
+                <button
+                  type="button"
+                  className="pm-btn ghost"
+                  onClick={() => handleStartCreate('elec-apt-230')}
+                  title="Создать отдельный электрощит DIN без плана помещения"
+                >
+                  <Zap size={14} />
+                  + Электрощит
+                </button>
+                <button
+                  type="button"
+                  className="pm-btn ghost"
+                  onClick={() => handleStartCreate('floorplan-empty')}
+                  title="Создать проект с 2D-планом помещения (пустой или условное здание)"
+                >
+                  <Compass size={14} />
+                  Создать проект (План)
                 </button>
                 <button
                   type="button"
@@ -1308,7 +1421,9 @@ export const ProjectManager: React.FC = () => {
                       onClick={() => setNewTemplate(tpl.id)}
                     >
                       <div className="pm-tpl-top">
-                        {tpl.kind === 'datacenter' ? (
+                        {tpl.kind === 'floorplan' ? (
+                          <Compass size={15} />
+                        ) : tpl.kind === 'datacenter' ? (
                           <Building2 size={15} />
                         ) : tpl.kind === 'electrical' || tpl.id === 'tower-ups-32u' ? (
                           <Zap size={15} />
@@ -1340,6 +1455,13 @@ export const ProjectManager: React.FC = () => {
           </form>
         </div>
       )}
+
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        initialResult={updateInfo}
+        onResultChange={setUpdateInfo}
+      />
     </div>
   );
 };

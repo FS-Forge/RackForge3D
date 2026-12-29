@@ -43,7 +43,7 @@ export const ExcelEstimateModal: React.FC<ExcelEstimateModalProps> = ({ open, on
 
   const handleExport = () => {
     const filename = exportEstimateXlsx(rack, devices, cables, prices);
-    setToast(`Смета Excel выгружена: ${filename}`);
+    setToast(`Смета (.xlsx) выгружена: ${filename}`);
     onClose();
   };
 
@@ -56,7 +56,7 @@ export const ExcelEstimateModal: React.FC<ExcelEstimateModalProps> = ({ open, on
         <div className="modal-header">
           <div className="modal-title-row">
             <FileSpreadsheet size={18} style={{ color: '#10b981' }} />
-            <h2>Смета в Excel (.xlsx) с ценами</h2>
+            <h2>Смета (.xlsx) с ценами</h2>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} title="Закрыть">
             <X size={16} />
@@ -65,7 +65,7 @@ export const ExcelEstimateModal: React.FC<ExcelEstimateModalProps> = ({ open, on
 
         <div className="modal-body audit-body">
           <p className="hint-line" style={{ marginBottom: 10 }}>
-            Укажите ориентировочные цены (необязательно — сохраняются автоматически для следующих проектов). В файл Excel попадут <strong>3 листа</strong>: «Смета и BOM» с живыми формулами <code>=SUM(...)</code>, «Кабельный журнал» (с VLAN/IP) и «Паспорт стойки».
+            Укажите ориентировочные цены (необязательно — сохраняются автоматически для следующих проектов). В файл .xlsx попадут <strong>3 листа</strong>: «Смета и BOM» с живыми формулами <code>=SUM(...)</code>, «Кабельный журнал» (с VLAN/IP) и «Паспорт стойки».
           </p>
 
           <table className="audit-table">

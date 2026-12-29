@@ -3,6 +3,7 @@ import { Package, SlidersHorizontal } from 'lucide-react';
 import './styles/project-manager.css';
 import './styles/mobile.css';
 import { DeviceContextAndSpecs } from './components/DeviceContextAndSpecs';
+import { DockWorkspaceLayout } from './components/DockWorkspaceLayout';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LeftPanel } from './components/LeftPanel';
 import { ProjectManager } from './components/ProjectManager';
@@ -10,6 +11,9 @@ import { Rack2DWorkspace } from './components/Rack2DWorkspace';
 import { TopBar } from './components/TopBar';
 import { ViewportHud } from './components/ViewportHud';
 import { useElectricalStore } from './modules/electrical/useElectricalStore';
+import { DEFAULT_WIZARD_INPUT, generatePanelFromWizard } from './modules/electrical/wizardGenerator';
+import type { FloorplanItem } from './modules/floorplan/types';
+import { useFloorplanStore } from './modules/floorplan/useFloorplanStore';
 import { DragDropHandlers, RackScene, ScreenshotCaptureFn } from './scene/RackScene';
 import { useRackStore } from './store/useRackStore';
 
@@ -20,6 +24,7 @@ const GostDrawingWorkspace = lazy(() =>
   import('./components/GostDrawingWorkspace').then((m) => ({ default: m.GostDrawingWorkspace }))
 );
 const ElectricalWorkspace = lazy(() => import('./modules/electrical/ElectricalWorkspace'));
+const FloorplanWorkspace = lazy(() => import('./modules/floorplan/FloorplanWorkspace'));
 import {
   compressThumbnailDataUrl,
   computeProjectMeta,
@@ -35,6 +40,13 @@ export const App: React.FC = () => {
   const skipNextAutosaveRef = useRef(true);
   const autosaveTimerRef = useRef<number | null>(null);
   const [mobileDrawer, setMobileDrawer] = useState<'none' | 'left' | 'right'>('none');
+  const [rackPanelCtx, setRackPanelCtx] = useState<{ x: number; y: number } | null>(null);
+  const rackRmbRef = useRef<{ x: number; y: number } | null>(null);
+  const [nestedContainer, setNestedContainer] = useState<{
+    itemId: string;
+    kind: 'rack' | 'electrical';
+    itemLabel: string;
+  } | null>(null);
 
   const theme = useRackStore((s) => s.theme);
   const toggleTheme = useRackStore((s) => s.toggleTheme);
@@ -57,6 +69,13 @@ export const App: React.FC = () => {
   const elecModules = useElectricalStore((s) => s.modules);
   const elecWires = useElectricalStore((s) => s.wires);
   const elecOutgoing = useElectricalStore((s) => s.outgoingCables);
+  const fpWalls = useFloorplanStore((s) => s.walls);
+  const fpOpenings = useFloorplanStore((s) => s.openings);
+  const fpRooms = useFloorplanStore((s) => s.rooms);
+  const fpItems = useFloorplanStore((s) => s.items);
+  const fpRoutes = useFloorplanStore((s) => s.routes);
+  const fpUnderlay = useFloorplanStore((s) => s.underlay);
+  const fpDisplayMode = useFloorplanStore((s) => s.displayMode);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -89,13 +108,45 @@ export const App: React.FC = () => {
     return screenshotFnRef.current ? screenshotFnRef.current({ transparent: true }) : null;
   }, []);
 
+  const syncNestedContainerToFloorplan = useCallback(() => {
+    if (!nestedContainer) return;
+    const fpStore = useFloorplanStore.getState();
+    if (nestedContainer.kind === 'electrical') {
+      const elecData = useElectricalStore.getState().exportElectricalProject();
+      fpStore.updateItemNestedElectrical(nestedContainer.itemId, elecData);
+    } else {
+      const st = useRackStore.getState();
+      fpStore.updateItemNestedRack(nestedContainer.itemId, {
+        rack: st.rack,
+        devices: st.devices,
+        cables: st.cables,
+        gost: st.gost,
+      });
+    }
+  }, [nestedContainer]);
+
   const persistCurrentProject = useCallback(
     async (opts?: { captureThumb?: boolean; silent?: boolean }) => {
       const store = useRackStore.getState();
       if (store.readOnly) return;
 
       store.setProjectSaveStatus('saving');
-      const data = store.exportProject();
+      let data = store.exportProject();
+
+      // If currently editing a nested cabinet/panel opened from a 2D floorplan, save the parent floorplan!
+      if (nestedContainer) {
+        syncNestedContainerToFloorplan();
+        const fpData = useFloorplanStore.getState().exportFloorplanProject();
+        data = {
+          version: 1,
+          savedAt: new Date().toISOString(),
+          rack: { ...store.rack, name: fpData.name || store.currentProjectName },
+          devices: [],
+          cables: [],
+          floorplan: fpData,
+        };
+      }
+
       const { kind, meta } = computeProjectMeta(data);
       const now = new Date().toISOString();
 
@@ -105,14 +156,18 @@ export const App: React.FC = () => {
         : null;
 
       let thumbnailDataUrl: string | null = existing?.thumbnailDataUrl ?? null;
-      if (opts?.captureThumb) {
+      if (opts?.captureThumb && kind !== 'floorplan') {
         const rawShot = takeTransparentThumbnail();
         if (rawShot) {
           const compressed = await compressThumbnailDataUrl(rawShot);
           if (compressed) thumbnailDataUrl = compressed;
         }
       }
-      if (!thumbnailDataUrl || thumbnailDataUrl.startsWith('data:image/svg+xml')) {
+      if (
+        kind === 'floorplan' ||
+        !thumbnailDataUrl ||
+        thumbnailDataUrl.startsWith('data:image/svg+xml')
+      ) {
         thumbnailDataUrl = generateSchematicThumbnail(data, 'dark');
       }
 
@@ -148,12 +203,13 @@ export const App: React.FC = () => {
         store.setToast(`Проект сохранён: ${name}`);
       }
     },
-    [takeTransparentThumbnail]
+    [takeTransparentThumbnail, nestedContainer, syncNestedContainerToFloorplan]
   );
 
-  // Skip autosave right after opening a project so we don't rewrite immediately
+  // Clear nested container context whenever switching to another project
   useEffect(() => {
     skipNextAutosaveRef.current = true;
+    setNestedContainer(null);
   }, [currentProjectId]);
 
   // Debounced 1.5s auto-save whenever project data changes
@@ -194,8 +250,71 @@ export const App: React.FC = () => {
     elecModules,
     elecWires,
     elecOutgoing,
+    fpWalls,
+    fpOpenings,
+    fpRooms,
+    fpItems,
+    fpRoutes,
+    fpUnderlay,
+    fpDisplayMode,
     persistCurrentProject,
   ]);
+
+  const handleOpenNestedContainer = useCallback((item: FloorplanItem) => {
+    const store = useRackStore.getState();
+    if (item.kind === 'elec-panel') {
+      const elecData =
+        item.nestedElectrical ??
+        (() => {
+          const gen = generatePanelFromWizard(DEFAULT_WIZARD_INPUT);
+          return {
+            version: 1 as const,
+            savedAt: new Date().toISOString(),
+            enclosure: { ...gen.enclosure, name: item.label },
+            modules: gen.modules,
+            wizardInput: DEFAULT_WIZARD_INPUT,
+          };
+        })();
+      useElectricalStore.getState().loadElectricalProject(elecData);
+      setNestedContainer({ itemId: item.id, kind: 'electrical', itemLabel: item.label });
+      store.setMode('electrical');
+      return;
+    }
+
+    if (item.kind === 'rack-floor' || item.kind === 'rack-wall') {
+      const isWall = item.kind === 'rack-wall';
+      const nested = item.nestedRack ?? {
+        rack: {
+          ...store.rack,
+          name: item.label,
+          units: isWall ? 12 : 42,
+          widthMm: item.widthMm >= 800 ? (800 as const) : (600 as const),
+          depthMm: item.depthMm,
+          structure: isWall ? ('wall-cabinet' as const) : ('cabinet' as const),
+        },
+        devices: [],
+        cables: [],
+      };
+      store.importProject({
+        version: 1,
+        savedAt: new Date().toISOString(),
+        rack: nested.rack,
+        devices: nested.devices,
+        cables: nested.cables,
+        gost: nested.gost,
+      });
+      setNestedContainer({ itemId: item.id, kind: 'rack', itemLabel: item.label });
+      store.setMode('build');
+    }
+  }, []);
+
+  const handleBackToFloorplan = useCallback(async () => {
+    syncNestedContainerToFloorplan();
+    setNestedContainer(null);
+    useRackStore.getState().setMode('floorplan');
+    await persistCurrentProject({ captureThumb: false, silent: true });
+    useFloorplanStore.getState().setToast('Изменения сохранены на 2D-план помещения');
+  }, [syncNestedContainerToFloorplan, persistCurrentProject]);
 
   const handleOpenProjectManager = useCallback(async () => {
     if (useRackStore.getState().currentProjectId) {
@@ -238,7 +357,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (store.projectManagerOpen || store.mode === 'electrical') return;
+      if (store.projectManagerOpen || store.mode === 'electrical' || store.mode === 'floorplan') return;
 
       const target = e.target as HTMLElement | null;
       const isEditingText =
@@ -284,6 +403,31 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [persistCurrentProject]);
 
+  if (mode === 'floorplan') {
+    return (
+      <>
+        <Suspense
+          fallback={
+            <div className="pm-loading" style={{ height: '100vh' }}>
+              Загрузка редактора 2D-плана помещения...
+            </div>
+          }
+        >
+          <FloorplanWorkspace
+            projectName={currentProjectName}
+            saveStatus={projectSaveStatus}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onOpenProjectManager={handleOpenProjectManager}
+            onManualSave={handleManualSave}
+            onOpenNestedContainer={handleOpenNestedContainer}
+          />
+        </Suspense>
+        <ProjectManager />
+      </>
+    );
+  }
+
   if (mode === 'electrical') {
     return (
       <>
@@ -295,12 +439,14 @@ export const App: React.FC = () => {
           }
         >
           <ElectricalWorkspace
-            projectName={currentProjectName}
+            projectName={nestedContainer ? `${currentProjectName} / ${nestedContainer.itemLabel}` : currentProjectName}
             saveStatus={projectSaveStatus}
             theme={theme}
             onToggleTheme={toggleTheme}
             onOpenProjectManager={handleOpenProjectManager}
             onManualSave={handleManualSave}
+            onBackToFloorplan={nestedContainer ? handleBackToFloorplan : undefined}
+            floorplanBackLabel="На план"
           />
         </Suspense>
         <ProjectManager />
@@ -314,6 +460,8 @@ export const App: React.FC = () => {
         onTakeScreenshot={takeScreenshot}
         onOpenProjectManager={handleOpenProjectManager}
         onManualSave={handleManualSave}
+        onBackToFloorplan={nestedContainer ? handleBackToFloorplan : undefined}
+        floorplanBackLabel="На план"
       />
       {mode === 'dc' ? (
         <Suspense fallback={<div className="pm-loading">Загрузка Зала ЦОД...</div>}>
@@ -331,18 +479,63 @@ export const App: React.FC = () => {
           </Suspense>
         </main>
       ) : (
-        <main className="workspace">
-          <div
-            className={`mobile-drawer-backdrop ${mobileDrawer !== 'none' ? 'open' : ''}`}
-            onClick={() => setMobileDrawer('none')}
-          />
-          <div
-            data-tour="left-panel"
-            className={`mobile-drawer-slot left ${mobileDrawer === 'left' ? 'open' : ''}`}
-            style={{ display: 'flex', minHeight: 0 }}
-          >
-            <LeftPanel />
-          </div>
+        <DockWorkspaceLayout
+          layoutKey="rack"
+          className="workspace"
+          defaultColumnWidthPx={288}
+          mobileDrawer={mobileDrawer}
+          onCloseMobileDrawer={() => setMobileDrawer('none')}
+          contextMenu={rackPanelCtx}
+          onCloseContextMenu={() => setRackPanelCtx(null)}
+          onMouseDown={(e) => {
+            if (e.button === 2) rackRmbRef.current = { x: e.clientX, y: e.clientY };
+          }}
+          onContextMenu={(e) => {
+            const st = rackRmbRef.current;
+            rackRmbRef.current = null;
+            if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 6) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('.r2d-device, .ctx-menu, input, textarea')) return;
+            e.preventDefault();
+            setRackPanelCtx({ x: e.clientX, y: e.clientY });
+          }}
+          panels={[
+            {
+              id: 'rack-catalog',
+              title: 'Каталог',
+              defaultSide: 'left',
+              defaultGroupKey: 'rack-left',
+              defaultOrder: 0,
+              dataTour: 'left-panel',
+              content: <LeftPanel forcedTab="catalog" />,
+            },
+            {
+              id: 'rack-cabinet',
+              title: 'Шкаф',
+              defaultSide: 'left',
+              defaultGroupKey: 'rack-left',
+              defaultOrder: 0,
+              content: <LeftPanel forcedTab="rack" />,
+            },
+            {
+              id: 'rack-cables',
+              title: `Кабели (${cables.length})`,
+              defaultSide: 'left',
+              defaultGroupKey: 'rack-left',
+              defaultOrder: 0,
+              content: <LeftPanel forcedTab="cables" />,
+            },
+            {
+              id: 'rack-inspector',
+              title: 'Инспектор',
+              defaultSide: 'right',
+              defaultGroupKey: 'rack-right',
+              defaultOrder: 0,
+              dataTour: 'right-panel',
+              content: <InspectorPanel />,
+            },
+          ]}
+        >
           <div
             data-tour="viewport-area"
             style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0 }}
@@ -363,13 +556,6 @@ export const App: React.FC = () => {
               </section>
             )}
           </div>
-          <div
-            data-tour="right-panel"
-            className={`mobile-drawer-slot right ${mobileDrawer === 'right' ? 'open' : ''}`}
-            style={{ display: 'flex', minHeight: 0 }}
-          >
-            <InspectorPanel />
-          </div>
 
           <div className="mobile-drawer-bar" role="toolbar" aria-label="Панели мобильного режима">
             <button
@@ -389,7 +575,7 @@ export const App: React.FC = () => {
               Инспектор
             </button>
           </div>
-        </main>
+        </DockWorkspaceLayout>
       )}
       <DeviceContextAndSpecs />
       <ProjectManager />

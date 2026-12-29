@@ -7,6 +7,10 @@ import {
   generatePanelFromWizard,
 } from '../modules/electrical/wizardGenerator';
 import {
+  createEmptyFloorplan,
+  createSampleBuildingFloorplan,
+} from '../modules/floorplan/presets';
+import {
   CableConnection,
   GostSettings,
   PlacedDevice,
@@ -262,6 +266,8 @@ export function isLightHexColor(hex: string): boolean {
 }
 
 export type ProjectTemplateId =
+  | 'floorplan-empty'
+  | 'floorplan-building'
   | 'empty-42u'
   | 'wall-12u'
   | 'demo-24u'
@@ -356,6 +362,21 @@ export function createTemplateProjectFile(
 ): RackProjectFile {
   const savedAt = new Date().toISOString();
   const title = customName?.trim();
+
+  if (template === 'floorplan-empty' || template === 'floorplan-building') {
+    const fp =
+      template === 'floorplan-building'
+        ? createSampleBuildingFloorplan(title || 'Условное здание (Офис 78 м²)')
+        : createEmptyFloorplan(title || 'Новый план помещения');
+    return {
+      version: 1,
+      savedAt,
+      rack: { ...DEMO_RACK, name: fp.name },
+      devices: [],
+      cables: [],
+      floorplan: fp,
+    };
+  }
 
   if (
     template === 'elec-apt-230' ||

@@ -8,8 +8,10 @@ import { computeAutoArrangeDevices } from '../../utils/audit';
 import {
   canPlaceDevice,
   canPlaceOnShelf,
+  checkPlacedDeviceSurfaceCollision,
   findFreeShelfPosition,
   findFreeUnit,
+  getStackedOverheadUnits,
   makeId,
   pushHistory,
   SHELF_HALF_USABLE_W,
@@ -25,6 +27,7 @@ export type DeviceSlice = Pick<
   | 'setHoveredUnit'
   | 'placeDeviceAtUnit'
   | 'placeDeviceOnShelf'
+  | 'placeDeviceOnSurface'
   | 'quickAddDevice'
   | 'moveDevice'
   | 'duplicateDeviceToUnit'
@@ -175,6 +178,62 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
     return true;
   },
 
+  placeDeviceOnSurface: (templateId, surface, offsetX, offsetZ, opts) => {
+    const state = get();
+    const tpl = DEVICE_CATALOG_MAP[templateId];
+    if (!tpl) return false;
+
+    const sameCount = state.devices.filter((d) => d.templateId === templateId).length + 1;
+    const hostDev =
+      surface === 'on-device' && opts?.parentDeviceId
+        ? state.devices.find((d) => d.instanceId === opts.parentDeviceId)
+        : null;
+    const normRot =
+      opts?.rotationYDeg !== undefined
+        ? ((Math.round(opts.rotationYDeg) % 360) + 360) % 360
+        : undefined;
+
+    const newDevice: PlacedDevice = {
+      instanceId: makeId('dev'),
+      templateId,
+      label: `${tpl.shortName} #${sameCount}`,
+      startUnit: hostDev ? hostDev.startUnit : 1,
+      mountSide: 'front',
+      surface,
+      ...(surface === 'on-device' && opts?.parentDeviceId
+        ? { parentDeviceId: opts.parentDeviceId }
+        : {}),
+      shelfOffsetX: Number(offsetX.toFixed(3)),
+      shelfOffsetZ: Number(offsetZ.toFixed(3)),
+      ...(normRot ? { rotationYDeg: normRot } : {}),
+    };
+
+    if (checkPlacedDeviceSurfaceCollision(newDevice, state.devices, state.rack)) {
+      set({ statusToast: 'На этой части поверхности мешает соседнее устройство' });
+      return false;
+    }
+
+    const surfText =
+      surface === 'rack-roof'
+        ? 'на крышу шкафа'
+        : surface === 'rack-bottom'
+          ? 'на дно шкафа'
+          : hostDev
+            ? `на «${hostDev.label}»`
+            : 'на устройство';
+    set({
+      ...pushHistory(state),
+      devices: [...state.devices, newDevice],
+      selectedDeviceId: newDevice.instanceId,
+      selectedCableId: null,
+      placingTemplateId: null,
+      movingDeviceId: null,
+      hoveredUnit: null,
+      statusToast: `Установлено ${surfText}: ${newDevice.label}`,
+    });
+    return true;
+  },
+
   quickAddDevice: (templateId) => {
     const state = get();
     const tpl = DEVICE_CATALOG_MAP[templateId];
@@ -310,19 +369,25 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
     if (!tpl) return false;
     const targetMountSide = newMountSide ?? target.mountSide;
 
+    const extraStackedU = getStackedOverheadUnits(instanceId, state.devices);
     if (
       !canPlaceDevice(
         state.devices,
         state.rack.units,
         newStartUnit,
-        tpl.uHeight,
+        tpl.uHeight + extraStackedU,
         targetMountSide,
         tpl.depthMm,
         state.rack.depthMm,
         instanceId
       )
     ) {
-      set({ statusToast: `Невозможно перенести в ${newStartUnit}U — слот занят` });
+      set({
+        statusToast:
+          extraStackedU > 0
+            ? `Невозможно перенести в ${newStartUnit}U — мешает оборудование сверху на корпусе (+${extraStackedU}U)`
+            : `Невозможно перенести в ${newStartUnit}U — слот занят`,
+      });
       return false;
     }
 
@@ -334,8 +399,8 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
         if (d.instanceId === instanceId) {
           return { ...d, startUnit: newStartUnit, mountSide: targetMountSide };
         }
-        // Keep shelf children synced to parent shelf unit & mountSide
-        if (d.shelfId === instanceId) {
+        // Keep shelf and stacked on-device children synced to parent unit & mountSide
+        if (d.shelfId === instanceId || d.parentDeviceId === instanceId) {
           return { ...d, startUnit: newStartUnit, mountSide: targetMountSide };
         }
         return d;
@@ -692,8 +757,59 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
     set((state) => {
       const target = state.devices.find((d) => d.instanceId === instanceId);
       if (!target) return state;
+      const targetTpl = resolveDeviceTemplate(target);
+      const nextRot =
+        opts?.rotationYDeg !== undefined
+          ? ((Math.round(opts.rotationYDeg) % 360) + 360) % 360
+          : target.rotationYDeg;
+
+      // If returning a 19" device back into rack rails, find a free U slot if current startUnit is occupied
+      let rackUnitForReturn = target.startUnit;
+      if (surface === 'rack' && targetTpl) {
+        const curOk = canPlaceDevice(
+          state.devices,
+          state.rack.units,
+          target.startUnit,
+          targetTpl.uHeight,
+          target.mountSide,
+          targetTpl.depthMm,
+          state.rack.depthMm,
+          instanceId
+        );
+        if (!curOk) {
+          const found = findFreeUnit(
+            state.devices,
+            state.rack.units,
+            targetTpl.uHeight,
+            target.mountSide,
+            targetTpl.depthMm,
+            state.rack.depthMm,
+            true
+          );
+          if (found === null) {
+            return {
+              ...state,
+              statusToast: `Нет свободных ${targetTpl.uHeight}U в направляющих стойки`,
+            };
+          }
+          rackUnitForReturn = found;
+        }
+      }
+
       const updated = state.devices.map((d) => {
         if (d.instanceId !== instanceId) return d;
+        if (surface === 'rack') {
+          return {
+            ...d,
+            surface: undefined,
+            shelfId: undefined,
+            parentDeviceId: undefined,
+            startUnit: rackUnitForReturn,
+            shelfOffsetX: undefined,
+            shelfOffsetZ: undefined,
+            rotationYDeg: undefined,
+          };
+        }
         if (surface === 'shelf') {
           const shelves = state.devices.filter(
             (s) => resolveDeviceTemplate(s)?.visualStyle === 'shelf'
@@ -708,6 +824,7 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
             startUnit: sh ? sh.startUnit : d.startUnit,
             shelfOffsetX: opts?.offsetX ?? d.shelfOffsetX ?? 0,
             shelfOffsetZ: opts?.offsetZ ?? d.shelfOffsetZ ?? 0.012,
+            rotationYDeg: nextRot,
           };
         }
         if (surface === 'on-device') {
@@ -721,6 +838,7 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
             startUnit: host ? host.startUnit : d.startUnit,
             shelfOffsetX: opts?.offsetX ?? d.shelfOffsetX ?? 0,
             shelfOffsetZ: opts?.offsetZ ?? d.shelfOffsetZ ?? 0.02,
+            rotationYDeg: nextRot,
           };
         }
         if (surface === 'floor-side') {
@@ -731,6 +849,7 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
             parentDeviceId: undefined,
             shelfOffsetX: opts?.offsetX ?? d.shelfOffsetX ?? 1,
             shelfOffsetZ: opts?.offsetZ ?? d.shelfOffsetZ ?? 0.06,
+            rotationYDeg: undefined,
           };
         }
         return {
@@ -740,8 +859,16 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
           parentDeviceId: undefined,
           shelfOffsetX: opts?.offsetX ?? d.shelfOffsetX ?? 0,
           shelfOffsetZ: opts?.offsetZ ?? d.shelfOffsetZ ?? 0.03,
+          rotationYDeg: nextRot,
         };
       });
+      const movedCand = updated.find((d) => d.instanceId === instanceId);
+      if (movedCand && checkPlacedDeviceSurfaceCollision(movedCand, state.devices, state.rack)) {
+        return {
+          ...state,
+          statusToast: 'Мешает соседнее устройство на этой поверхности',
+        };
+      }
       const surfLabel: Record<DevicePlacementSurface, string> = {
         rack: 'в направляющие 19"',
         shelf: 'на консольную полку',

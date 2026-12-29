@@ -1157,3 +1157,10 @@
   gap: 10px;
   border-top: 1px solid var(--border-subtle);
 }
+
+.pm-kind-badge.floorplan,
+.pm-kind-pill.floorplan {
+  background: rgba(16, 185, 129, 0.2);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}

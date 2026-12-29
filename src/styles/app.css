@@ -78,8 +78,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px;
-  gap: 12px;
+  padding: 0 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -88,36 +88,41 @@ body,
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
   letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
 .brand-icon {
   color: var(--accent);
+  flex-shrink: 0;
 }
 
 .rack-pill-group {
   display: flex;
-  gap: 5px;
-  margin-left: 4px;
+  gap: 4px;
+  margin-left: 2px;
+  flex-shrink: 0;
 }
 
 .mono-badge {
   font-family: var(--font-mono);
   font-size: 11px;
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: 4px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .divider-v {
@@ -153,9 +158,10 @@ body,
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  padding: 5px 10px;
+  padding: 5px 8px;
   border-radius: 4px;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -180,12 +186,14 @@ body,
   align-items: center;
   gap: 5px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 5px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-primary);
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -226,6 +234,561 @@ body,
   flex-direction: column;
   flex-shrink: 0;
   min-height: 0;
+}
+
+/* Unified Dockable & Collapsible Side Panels across all workspaces */
+.dock-panel-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-panel);
+  border-color: var(--border-subtle);
+}
+
+.dock-resizer-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 25;
+  transition: background 0.14s;
+}
+
+.dock-resizer-edge.left {
+  right: -3px;
+}
+
+.dock-resizer-edge.right {
+  left: -3px;
+}
+
+.dock-resizer-edge:hover {
+  background: rgba(59, 130, 246, 0.55);
+}
+
+.dock-resizer-e {
+  position: absolute;
+  top: 26px;
+  right: 0;
+  bottom: 12px;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 10;
+}
+
+.dock-resizer-w {
+  position: absolute;
+  top: 26px;
+  left: 0;
+  bottom: 12px;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 10;
+}
+
+.dock-resizer-s {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 0;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 10;
+}
+
+.dock-resizer-se {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  z-index: 12;
+  background: linear-gradient(135deg, transparent 50%, rgba(148, 163, 184, 0.45) 50%);
+}
+
+.dock-resizer-sw {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nesw-resize;
+  z-index: 12;
+}
+
+.dock-panel-wrap.left {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.dock-panel-wrap.right {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.dock-panel-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dock-panel-content > aside,
+.dock-panel-content > .side-panel,
+.dock-panel-content > .left-panel,
+.dock-panel-content > .right-panel {
+  width: 100% !important;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: none !important;
+}
+
+.dock-panel-content .panel-scroll,
+.dock-panel-content .panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.dock-strip {
+  height: 26px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-base);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.dock-strip.floating-drag-handle {
+  cursor: move;
+  user-select: none;
+}
+
+.dock-strip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dock-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dock-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.dock-mini-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.dock-edge-tab {
+  width: 26px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 12px;
+  gap: 10px;
+  background: var(--bg-panel);
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  z-index: 15;
+}
+
+.dock-edge-tab.left {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.dock-edge-tab.right {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.dock-edge-tab:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.dock-edge-tab span {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+/* Multi-panel Dockable Columns, Vertical Splitters & Magnetic Drop Zones */
+.dock-workspace-host {
+  position: relative;
+}
+
+.dock-column {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-panel);
+  z-index: 12;
+}
+
+.dock-column.left {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.dock-column.right {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.dock-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 96px;
+  overflow: hidden;
+  background: var(--bg-panel);
+}
+
+.dock-strip.dock-drag-strip {
+  cursor: grab;
+  user-select: none;
+}
+
+.dock-strip.dock-drag-strip:active {
+  cursor: grabbing;
+}
+
+.dock-v-splitter {
+  height: 6px;
+  flex-shrink: 0;
+  cursor: row-resize;
+  background: var(--bg-base);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  position: relative;
+  transition: background 0.14s;
+}
+
+.dock-v-splitter::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 28px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+.dock-v-splitter:hover {
+  background: rgba(59, 130, 246, 0.35);
+}
+
+.dock-edge-strip {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  z-index: 15;
+}
+
+.dock-edge-strip.left {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.dock-edge-strip.right {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.dock-edge-strip .dock-edge-tab {
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 12px 0;
+  border-left: none;
+  border-right: none;
+}
+
+.dock-magnet-preview {
+  z-index: 60;
+  pointer-events: none;
+  background: rgba(59, 130, 246, 0.22);
+  border: 2px dashed #3b82f6;
+  border-radius: 6px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(2px);
+  transition: top 0.08s ease, height 0.08s ease, left 0.08s ease, right 0.08s ease;
+}
+
+.dock-magnet-preview span {
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.88);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid rgba(59, 130, 246, 0.65);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+/* Adobe CC Tabbed Dock Bar inside multi-tab groups */
+.dock-tab-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 5px 0;
+  background: var(--bg-base);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.dock-tab-bar::-webkit-scrollbar {
+  height: 3px;
+}
+
+.dock-tab-btn {
+  flex: 1 0 auto;
+  padding: 5px 7px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 5px 5px 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: grab;
+  white-space: nowrap;
+  user-select: none;
+  transition: color 0.12s, background 0.12s, border-color 0.12s;
+}
+
+.dock-tab-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+
+.dock-tab-btn.active {
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border-bottom-color: #3b82f6;
+}
+
+.dock-merge-preview {
+  position: fixed;
+  z-index: 95;
+  pointer-events: none;
+  background: rgba(59, 130, 246, 0.2);
+  border: 2px solid #3b82f6;
+  border-radius: 8px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 0 3px rgba(59, 130, 246, 0.25);
+}
+
+.dock-merge-preview span {
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid #3b82f6;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+/* Classic "Рабочая среда" TopBar popover */
+.dock-layout-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 248px;
+  padding: 10px;
+  border-radius: 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dock-layout-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.dock-preset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.dock-preset-btn {
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.dock-preset-btn:hover {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.dock-layout-pop-sub {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.dock-layout-panel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dock-layout-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dock-layout-panel-row:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.dock-layout-panel-row.on {
+  color: var(--text-primary);
+}
+
+.dock-layout-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dock-layout-check.on {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.dock-layout-panel-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.dock-layout-badge {
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-base);
+}
+
+.dock-layout-reset-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dock-layout-reset-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.dock-floating-window {
+  position: fixed;
+  max-height: calc(100vh - 60px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.48);
+  z-index: 65;
+  overflow: hidden;
 }
 
 .left-panel {
@@ -1912,8 +2475,9 @@ input[type='range'] {
   color: #047857;
 }
 
-/* === Device Right-Click Context Menu === */
-.device-context-menu {
+/* === Device & Workspace Right-Click Context Menus === */
+.device-context-menu,
+.ctx-menu {
   position: fixed;
   z-index: 2500;
   width: 224px;
@@ -1925,6 +2489,16 @@ input[type='range'] {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.ctx-menu {
+  width: auto;
+  min-width: 236px;
+}
+
+[data-theme='light'] .device-context-menu,
+[data-theme='light'] .ctx-menu {
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
 }
 
 .ctx-menu-head {
@@ -1966,7 +2540,7 @@ input[type='range'] {
 }
 
 .ctx-menu-item:hover {
-  background: var(--bg-elevated);
+  background: var(--bg-surface-hover);
 }
 
 .ctx-menu-item.primary {

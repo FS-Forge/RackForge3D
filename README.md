@@ -5,25 +5,25 @@
 [![Скачивания](https://img.shields.io/github/downloads/FS-Forge/RackForge3D/total?style=flat-square&color=10b981&label=%D0%A1%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9)](https://github.com/FS-Forge/RackForge3D/releases)
 [![Цена](https://img.shields.io/badge/%D0%A6%D0%B5%D0%BD%D0%B0-%D0%91%D0%B5%D1%81%D0%BF%D0%BB%D0%B0%D1%82%D0%BD%D0%BE-16a34a?style=flat-square)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 
-**RackForge 3D** — бесплатное настольное приложение для инженеров СКС, электриков, сетевых специалистов и монтажников. Позволяет проектировать **19-дюймовые серверные/настенные шкафы и залы ЦОД** и **электрощиты на DIN-рейках (`RackForge DIN`)** в 2D и 3D, проверять кабели, питание и нормы ПУЭ-7, а затем в один клик выгружать чертежи ГОСТ, наклейки 1:1 А4, смету в Excel и интерактивный 3D-файл для заказчика.
+**RackForge 3D** — бесплатное настольное приложение для инженеров СКС, электриков, сетевых специалистов и монтажников. Позволяет проектировать **2D-планы помещений (`RackForge Plan`)**, **19-дюймовые серверные/настенные шкафы и залы ЦОД** и **электрощиты на DIN-рейках (`RackForge DIN`)** в 2D и 3D, проверять Wi-Fi покрытие, обзор камер, кабели, питание и нормы ПУЭ-7, а затем в один клик выгружать чертежи ГОСТ, наклейки 1:1 А4, смету `.xlsx` и интерактивный 3D-файл `.html` для заказчика.
 
-### Скачать стабильную версию — `v2.0.0` (Windows, macOS, Linux)
+### Скачать стабильную версию — `v2.1.0` (Windows, macOS, Linux)
 
-[![Windows Portable](https://img.shields.io/badge/Windows_Portable_EXE-v2.0.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
-[![Windows Setup](https://img.shields.io/badge/Windows_Setup_EXE-v2.0.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
-[![macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon_ZIP-v2.0.0-0f172a?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-arm64.zip)
-[![macOS Intel](https://img.shields.io/badge/macOS_Intel_ZIP-v2.0.0-475569?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-x64.zip)
-[![Linux AppImage](https://img.shields.io/badge/Linux_AppImage-v2.0.0-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.AppImage)
-[![Linux DEB](https://img.shields.io/badge/Linux_DEB-v2.0.0-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.deb)
+[![Windows Portable](https://img.shields.io/badge/Windows_Portable_EXE-v2.1.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
+[![Windows Setup](https://img.shields.io/badge/Windows_Setup_EXE-v2.1.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
+[![macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon_ZIP-v2.1.0-0f172a?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-arm64.zip)
+[![macOS Intel](https://img.shields.io/badge/macOS_Intel_ZIP-v2.1.0-475569?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-x64.zip)
+[![Linux AppImage](https://img.shields.io/badge/Linux_AppImage-v2.1.0-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.AppImage)
+[![Linux DEB](https://img.shields.io/badge/Linux_DEB-v2.1.0-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.deb)
 [![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases)
 
-**Главное в `v2.0.0`:**
-- **Модуль «Электрощиты на DIN-рейках» (`RackForge DIN`):** 2D/3D сборка щитов, Мастер щитка (1Ф 230В, 3Ф 380В и 2-проводный старый фонд `TN-C`), прямое 3D перетаскивание аппаратов и **Заглушек 1M/2M** на DIN-рейки (включая разрывы), тумблеры и кнопка **ТЕСТ («T»)** на УЗО, глубокий корпус `152 мм` с перемычками ПуГВ «водопадом» за рейкой, плоские кабели в разрезе, 2-рядные шахматные сальники, кликабельные шины `N/PE`, мультищиты (`ЩР-1`..`ЩР-6`), живой **Тест-стенд** (кривые `B/C/D`, перегрев `>70°C`, КЗ, утечка 30 мА, обрыв нуля 380В) и аудит **ПУЭ «Анти-авось»**.
-- **Полный пакет выгрузок для электрика:** **наклейки на пластрон `1:1 А4` (шаг `17.5 мм` с иконками)**, **однолинейная расчётная схема ГОСТ 2.702 / 21.613 (A3 PDF/SVG/PNG со штампом Форма 3)** и **смета Excel (`.xlsx`)** с формулами, шинами, `ПуГВ` и `НШВИ`.
-- **Обновления стоек 19" и ЦОД:** стикеры/заметки по ПКМ, расширенный аудит (контроль глубины `+110 мм`, вводной автомат, ИБП `cos φ`, PoE-бюджет) + **«Автокомпоновка шкафа»**, обновлённые интерактивные туры и шпаргалка клавиш.
+**Главное в `v2.1.0`:**
+- **Новый модуль «2D-план помещения» (`RackForge Plan`):** прямые и радиальные (дуговые) стены по ГОСТ 2.306 с чистыми Т/L-стыками разных материалов, двери/стеклянные двери/окна, переключатель `УГО | 2D`, блочность розеток, 8 точек доступа **Ubiquiti UniFi** и **MikroTik**, физическая **теплокарта Wi-Fi (`5 / 2.4 ГГц`)** с учётом толщины стен, пустот кирпича и армирования, обзор IP-камер сквозь стекло с учётом 3D-высот шкафов, редактируемые комнаты (`м²`), раскрываемые слои с drag-and-drop, строго `90°` трассы, ведомость по группам и сквозной вход `2×ЛКМ` из плана в 3D-шкаф и 3D-щит.
+- **Гибкий докинг и «Рабочая среда» во всех 4 модулях:** любые вкладки отцепляются, объединяются и магнитятся к любому краю экрана с сохранением раскладки и пресетами в шапке и по ПКМ.
+- **3D-шкафы 19" и щиты DIN:** посадка настольного и 19" оборудования на крышу, дно и сверху на корпуса (маленькое на большое) с живым скольжением по X/Z (`220 мс`), 3D-ручкой поворота (`15°` / `R`), защитой от 2D-коллизий и блокировкой верхних юнитов; выбор 3D-оборудования по `2×ЛКМ`.
 - **Поддержка macOS (`Apple Silicon` + `Intel`):** распакуйте `.zip`, перетащите `RackForge 3D.app` в `/Applications`; при предупреждении Gatekeeper выполните `xattr -cr "/Applications/RackForge 3D.app"` (или *Настройки → Конфиденциальность и безопасность → Всё равно открыть*). Для Android доступна предыдущая сборка [`v1.3.0 APK`](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Android.apk).
 
-> После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд (`~890 КБ`) по кнопке **«Обновить»** в верхней панели. Переустанавливать EXE каждый раз не нужно.
+> После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд по кнопке **«Обновить»** в Менеджере проектов. Переустанавливать EXE каждый раз не нужно.
 
 ---
 
@@ -90,7 +90,8 @@ RackForge 3D появился из желания закрыть эту проб
 ## Последние обновления
 Полная история версий — в [CHANGELOG.md](./CHANGELOG.md). План развития — в [ROADMAP.md](./ROADMAP.md).
 
-- **v2.0.0-alpha (2026-12-27, Pre-release):** новый модуль **«Электрощиты DIN»** (2D/3D сборка, Мастер щитка, 3D drag-and-drop на DIN-рейки, Заглушки `1M/2M`, перемычки ПуГВ «водопадом» за рейкой, плоские кабели в разрезе, шахматные сальники, кликабельные шины `N/PE`, мультищиты `ЩР-1..ЩР-6`, Тест-стенд и аудит ПУЭ «Анти-авось»), стикеры по ПКМ, расширенный аудит + «Автокомпоновка шкафа», порт на **macOS (`.dmg`)**, обновлённые интерактивные туры и кнопка отката до стабильной `v1.3.0` в окне «Обновить».
+- **v2.1.0 (2026-12-29):** новый модуль **«2D-план помещения»** (`RackForge Plan` — ГОСТ-стены, дуги, чистые стыки разных материалов, УГО/2D, Wi-Fi RF-теплокарта, обзор камер с Z-высотами, комнаты, слои с drag-and-drop, 90°-трассы и сквозной вход `2×ЛКМ` в 3D-шкаф/щит), единый гибкий докинг панелей во всех 4 модулях, 3D-посадка настольного и 19" оборудования на крышу/дно/корпуса с 3D-ручкой поворота, коллизиями и блокировкой юнитов сверху, выбор в 3D по `2×ЛКМ`.
+- **v2.0.0 (2026-12-29):** стабильный релиз модуля **«Электрощиты DIN»** (наклейки А4 1:1 `17.5 мм`, однолинейка ГОСТ 2.702, смета `.xlsx`, Тест-стенд, ПУЭ «Анти-авось») и гарантированная сборка `macOS arm64/x64 .zip`.
 - **v1.3.0 (2026-12-26):** порты на **Linux** (`AppImage` и `.deb` с горячими обновлениями) и **Android** (`.apk` на базе Capacitor с адаптивными сенсорными шторками `Каталог / Инспектор` для телефонов и планшетов).
 - **v1.2.2 (2026-12-26):** критический фикс — нажатие «Зал ЦОД» больше не затирает нарисованный шкаф демо-пресетом 2×2 (ваш шкаф переносится в зал как `R1-A` и полностью сохраняется при возврате в 2D/3D/ГОСТ), добавлено подтверждение сброса для кнопки пресета.
 - **v1.2.1 (2026-12-26):** прокладка внешних кабелей через верхний/нижний кабельный ввод без пробивания задней стенки и оборудования (+ переключатель ввода в Инспекторе), глухая задняя стенка / открытый тыл для настенных шкафов, копирование устройств `Ctrl + Drag` на 2D-плане и быстрый батч-патчинг `Shift/Ctrl + клик` прямо по портам.

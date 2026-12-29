@@ -330,6 +330,7 @@ export const Rack2DWorkspace: React.FC = () => {
     return (
       <g
         key={`p2d-${dev.instanceId}-${port.id}`}
+        data-r2d-port="1"
         style={{ cursor: incompatible ? 'not-allowed' : 'pointer', opacity: incompatible ? 0.25 : 1 }}
         onClick={(e) => {
           e.stopPropagation();
@@ -1130,6 +1131,8 @@ export const Rack2DWorkspace: React.FC = () => {
                     key={`slot2d-${viewFace}-${u}`}
                     className={`r2d-slot ${slotStateClass}`}
                     style={{ height: `${UNIT_PX}px` }}
+                    data-r2d-face={viewFace}
+                    data-r2d-unit={u}
                     onMouseEnter={() => activeTarget && setHoverSlot({ face: viewFace, unit: u })}
                     onMouseLeave={() => setHoverSlot(null)}
                     onDragOver={(e) => {

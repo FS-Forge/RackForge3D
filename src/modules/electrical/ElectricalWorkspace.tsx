@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   Box,
   Cable,
   CheckCircle2,
@@ -39,6 +40,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import {
+  DockWorkspaceLayout,
+  useDockLayoutStore,
+  WorkspaceLayoutButton,
+} from '../../components/DockWorkspaceLayout';
 import {
   FirstLaunchTourPrompt,
   InteractiveTourOverlay,
@@ -110,6 +116,8 @@ interface ElectricalWorkspaceProps {
   onToggleTheme: () => void;
   onOpenProjectManager: () => void;
   onManualSave: () => void;
+  onBackToFloorplan?: () => void;
+  floorplanBackLabel?: string;
 }
 
 const SLOT_PX = 46;
@@ -214,13 +222,21 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   onToggleTheme,
   onOpenProjectManager,
   onManualSave,
+  onBackToFloorplan,
+  floorplanBackLabel,
 }) => {
   const bgPopoverRef = useRef<HTMLDivElement | null>(null);
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const dinDragDropRef = useRef<DinDragDropHandlers | null>(null);
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
-  const [leftTab, setLeftTab] = useState<'catalog' | 'enclosure' | 'wires'>('catalog');
-  const [rightTab, setRightTab] = useState<'inspector' | 'testbench'>('inspector');
+  const [rightTab, setRightTabState] = useState<'inspector' | 'testbench'>('inspector');
+  const setLeftTab = (t: 'catalog' | 'enclosure' | 'wires') => {
+    useDockLayoutStore.getState().activatePanel('electrical', `elec-${t}`);
+  };
+  const setRightTab = (t: 'inspector' | 'testbench') => {
+    setRightTabState(t);
+    useDockLayoutStore.getState().activatePanel('electrical', `elec-${t}`);
+  };
   const [movingModuleId, setMovingModuleId] = useState<string | null>(null);
 
   // Catalog search, accordions & pill filters (matching rack LeftPanel!)
@@ -246,6 +262,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [tourActive, setTourActive] = useState(false);
   const [tourPromptOpen, setTourPromptOpen] = useState(false);
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
+  const [panelCtxMenu, setPanelCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const rmbPosRef = useRef<{ x: number; y: number } | null>(null);
 
   // Shared studio canvas background color & manager state with RackForge 3D
   const projectManagerOpen = useRackStore((s) => s.projectManagerOpen);
@@ -775,15 +793,28 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
       {/* Unified TopBar matching RackForge 3D cabinets */}
       <header className="topbar">
         <div className="topbar-left">
-          <button
-            type="button"
-            className="topbar-projects-btn"
-            onClick={onOpenProjectManager}
-            title="Открыть Менеджер проектов"
-          >
-            <FolderKanban size={14} />
-            Проекты
-          </button>
+          {onBackToFloorplan ? (
+            <button
+              type="button"
+              className="topbar-projects-btn"
+              style={{ background: '#2563eb', color: '#ffffff', borderColor: '#3b82f6' }}
+              onClick={onBackToFloorplan}
+              title="Сохранить щит и вернуться на 2D-план помещения"
+            >
+              <ArrowLeft size={14} />
+              {floorplanBackLabel || 'На план'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="topbar-projects-btn"
+              onClick={onOpenProjectManager}
+              title="Открыть Менеджер проектов"
+            >
+              <FolderKanban size={14} />
+              Проекты
+            </button>
+          )}
           <div className="brand">
             <Zap size={18} className="brand-icon" style={{ color: '#f59e0b' }} />
             <span className="brand-title">RackForge DIN</span>
@@ -959,13 +990,15 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             )}
           </div>
 
+          <WorkspaceLayoutButton layoutKey="electrical" />
+
           <button
             type="button"
-            className="tool-btn"
+            className="icon-btn"
             onClick={onToggleTheme}
-            title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+            title={theme === 'dark' ? 'Переключить на светлую тему' : 'Переключить на тёмную тему'}
           >
-            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
           </button>
 
           <div className="divider-v" />
@@ -976,7 +1009,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
               data-tour="elec-export-btn"
               className={`tool-btn primary ${fileMenuOpen ? 'active' : ''}`}
               onClick={() => setFileMenuOpen((v) => !v)}
-              title="Выгрузка: наклейки 1:1 А4, однолинейная схема ГОСТ, смета Excel (.xlsx) и JSON"
+              title="Выгрузка: наклейки 1:1 А4, однолинейная схема ГОСТ, смета (.xlsx) и .json"
             >
               <Download size={14} />
               Экспорт
@@ -1015,7 +1048,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   }}
                 >
                   <FileSpreadsheet size={14} />
-                  <span>Смета щита в Excel (.xlsx) с ценами</span>
+                  <span>Смета щита (.xlsx) с ценами</span>
                 </button>
                 <div className="ctx-menu-sep" />
                 <button
@@ -1089,39 +1122,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         </div>
       )}
 
-      <main className="elec-workspace">
-        {/* Left Panel: 3 Unified Tabs matching Rack LeftPanel (Каталог / Щит / Провода) */}
-        <aside className="side-panel left-panel" data-tour="elec-left-panel">
-          <div className="panel-tabs">
-            <button
-              type="button"
-              className={`panel-tab ${leftTab === 'catalog' ? 'active' : ''}`}
-              onClick={() => setLeftTab('catalog')}
-            >
-              <Box size={14} />
-              Каталог
-            </button>
-            <button
-              type="button"
-              className={`panel-tab ${leftTab === 'enclosure' ? 'active' : ''}`}
-              onClick={() => setLeftTab('enclosure')}
-            >
-              <Sliders size={14} />
-              Щит
-            </button>
-            <button
-              type="button"
-              className={`panel-tab ${leftTab === 'wires' ? 'active' : ''}`}
-              onClick={() => setLeftTab('wires')}
-            >
-              <Cable size={14} />
-              Провода ({wires.length})
-            </button>
-          </div>
-
+      {/* Unified Workspace Body with Adobe-style Atomic Tabbed Docking */}
+      {(() => {
+        const elecCatalogPanel = (
+        <aside className="side-panel left-panel">
           <div className="panel-body">
-            {/* TAB 1: Unified DIN Catalog with Accordions, Pills, Vendor Subgroups & SVG Thumbnails */}
-            {leftTab === 'catalog' && (
               <div className="catalog-view">
                 <div className="search-box">
                   <Search size={14} />
@@ -1312,10 +1317,13 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   );
                 })}
               </div>
-            )}
+          </div>
+        </aside>
+        );
 
-            {/* TAB 2: Enclosure Settings, Display Checkboxes, Presets & Clear Panel (matching Rack tab!) */}
-            {leftTab === 'enclosure' && (
+        const elecEnclosurePanel = (
+        <aside className="side-panel left-panel">
+          <div className="panel-body">
               <div className="rack-settings">
                 <div className="elec-panels-card">
                   <div className="field-row">
@@ -1630,10 +1638,13 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </button>
                 </div>
               </div>
-            )}
+          </div>
+        </aside>
+        );
 
-            {/* TAB 3: Wires & Comb Busbars (matching Rack "Кабели" tab!) */}
-            {leftTab === 'wires' && (
+        const elecWiresPanel = (
+        <aside className="side-panel left-panel">
+          <div className="panel-body">
               <div className="cables-panel">
                 <p className="hint-line">
                   В режиме «Трассировка ПуГВ» кликните по винтовой клемме А, затем по клемме Б (или шине N/PE).
@@ -1751,11 +1762,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </div>
                 </div>
               </div>
-            )}
           </div>
         </aside>
+        );
 
-        {/* Center Viewport: Unified 3D Stage (matching RackScene + ViewportHud) OR 2D DIN Editor */}
+        const elecCenterStage = (
         <section className="elec-stage" data-tour="elec-viewport" onClick={() => selectModule(null)}>
           {(sim.fireAlarmModuleIds.length > 0 || sim.appliancesBurned) && (
             <div className="elec-emergency-banner">
@@ -2249,30 +2260,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             </div>
           )}
         </section>
+        );
 
-        {/* Right Panel: Inspector OR Test Bench */}
-        <aside className="side-panel right-panel" data-tour="elec-right-panel">
-          <div className="panel-tabs">
-            <button
-              type="button"
-              className={`panel-tab ${rightTab === 'inspector' ? 'active' : ''}`}
-              onClick={() => setRightTab('inspector')}
-            >
-              <Sliders size={14} />
-              Инспектор
-            </button>
-            <button
-              type="button"
-              className={`panel-tab ${rightTab === 'testbench' ? 'active' : ''}`}
-              onClick={() => setRightTab('testbench')}
-            >
-              <Activity size={14} />
-              Тест-стенд
-            </button>
-          </div>
-
+        const elecTestbenchPanel = (
+        <aside className="side-panel right-panel">
           <div className="panel-body">
-            {rightTab === 'testbench' ? (
               <div className="elec-testbench-panel">
                 <div className="elec-tb-head-row">
                   <button
@@ -2468,7 +2460,14 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </div>
                 </div>
               </div>
-            ) : selectedWire ? (
+          </div>
+        </aside>
+        );
+
+        const elecInspectorPanel = (
+        <aside className="side-panel right-panel">
+          <div className="panel-body">
+            {selectedWire ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div className="viewer-kv-list">
                   <div className="viewer-kv-row">
@@ -2856,7 +2855,76 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             )}
           </div>
         </aside>
-      </main>
+        );
+
+        return (
+          <DockWorkspaceLayout
+            layoutKey="electrical"
+            className="elec-workspace"
+            defaultColumnWidthPx={288}
+            contextMenu={panelCtxMenu}
+            onCloseContextMenu={() => setPanelCtxMenu(null)}
+            onMouseDown={(e) => {
+              if (e.button === 2) rmbPosRef.current = { x: e.clientX, y: e.clientY };
+            }}
+            onContextMenu={(e) => {
+              const st = rmbPosRef.current;
+              rmbPosRef.current = null;
+              if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 6) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('input, textarea, select')) return;
+              e.preventDefault();
+              setPanelCtxMenu({ x: e.clientX, y: e.clientY });
+            }}
+            panels={[
+              {
+                id: 'elec-catalog',
+                title: 'Каталог',
+                defaultSide: 'left',
+                defaultGroupKey: 'elec-left',
+                defaultOrder: 0,
+                dataTour: 'elec-left-panel',
+                content: elecCatalogPanel,
+              },
+              {
+                id: 'elec-enclosure',
+                title: 'Щит',
+                defaultSide: 'left',
+                defaultGroupKey: 'elec-left',
+                defaultOrder: 0,
+                content: elecEnclosurePanel,
+              },
+              {
+                id: 'elec-wires',
+                title: `Провода (${wires.length})`,
+                defaultSide: 'left',
+                defaultGroupKey: 'elec-left',
+                defaultOrder: 0,
+                content: elecWiresPanel,
+              },
+              {
+                id: 'elec-inspector',
+                title: 'Инспектор',
+                defaultSide: 'right',
+                defaultGroupKey: 'elec-right',
+                defaultOrder: 0,
+                dataTour: 'elec-right-panel',
+                content: elecInspectorPanel,
+              },
+              {
+                id: 'elec-testbench',
+                title: 'Тест-стенд',
+                defaultSide: 'right',
+                defaultGroupKey: 'elec-right',
+                defaultOrder: 0,
+                content: elecTestbenchPanel,
+              },
+            ]}
+          >
+            {elecCenterStage}
+          </DockWorkspaceLayout>
+        );
+      })()}
 
       {/* PUE Anti-Avos Audit Modal (matching ProjectAuditModal in racks!) */}
       {pueModalOpen &&

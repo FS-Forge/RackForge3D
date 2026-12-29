@@ -18,10 +18,12 @@ import {
   getTotalServerStorageGb,
   resolveDeviceTemplate,
 } from '../data/catalog';
+import { canStackOnHostDevice } from '../store/rackPlacement';
 import { useRackStore } from '../store/useRackStore';
 import {
   buildCableCurve,
   estimateCableLengthMeters,
+  getDeviceFootprintMeters,
   getPortWorldTransform,
   isDeviceOverDepth,
 } from '../utils/geometry';
@@ -72,18 +74,43 @@ export const InspectorPanel: React.FC = () => {
     const shelves = devices.filter(
       (d) => resolveDeviceTemplate(d)?.visualStyle === 'shelf'
     );
+    const isDescendantOfSelected = (candidateId: string): boolean => {
+      let cur = devices.find((x) => x.instanceId === candidateId);
+      const seen = new Set<string>();
+      while (cur?.parentDeviceId && !seen.has(cur.instanceId)) {
+        if (cur.parentDeviceId === selectedDevice.instanceId) return true;
+        seen.add(cur.instanceId);
+        cur = devices.find((x) => x.instanceId === cur!.parentDeviceId);
+      }
+      return false;
+    };
+    const selFoot = getDeviceFootprintMeters(selectedTemplate, selectedDevice.rotationYDeg ?? 0);
     const stackableHosts = devices.filter((d) => {
-      if (d.instanceId === selectedDevice.instanceId) return false;
+      if (d.instanceId === selectedDevice.instanceId || isDescendantOfSelected(d.instanceId)) {
+        return false;
+      }
       const t = resolveDeviceTemplate(d);
       if (!t) return false;
-      return (
-        !d.shelfId &&
-        (!d.surface || d.surface === 'rack') &&
-        t.formFactor !== 'tower' &&
-        t.visualStyle !== 'blank' &&
-        t.visualStyle !== 'organizer' &&
-        t.visualStyle !== 'shelf' &&
-        t.depthMm >= 180
+      if (
+        t.formFactor === 'tower' ||
+        d.surface === 'floor-side' ||
+        t.visualStyle === 'blank' ||
+        t.visualStyle === 'organizer' ||
+        t.visualStyle === 'shelf'
+      ) {
+        return false;
+      }
+      const hostFoot = getDeviceFootprintMeters(t, d.rotationYDeg ?? 0);
+      if (hostFoot.effW < selFoot.effW - 0.025 || hostFoot.effD < selFoot.effD - 0.025) {
+        return false;
+      }
+      return canStackOnHostDevice(
+        d,
+        selFoot.heightM,
+        devices,
+        rack.units,
+        rack.depthMm,
+        selectedDevice.instanceId
       );
     });
     const parentShelf = selectedDevice.shelfId
@@ -272,7 +299,16 @@ export const InspectorPanel: React.FC = () => {
               <div className="passport-box">
                 <div className="passport-box-title">Место размещения (3D-поверхность)</div>
                 <div className="segmented full">
-                  {shelves.length > 0 && (
+                  {selectedTemplate.formFactor !== 'shelf' && (
+                    <button
+                      type="button"
+                      className={`seg-btn ${currentSurface === 'rack' ? 'active' : ''}`}
+                      onClick={() => setDeviceSurface(selectedDevice.instanceId, 'rack')}
+                    >
+                      В 19&quot;
+                    </button>
+                  )}
+                  {selectedTemplate.formFactor === 'shelf' && shelves.length > 0 && (
                     <button
                       type="button"
                       className={`seg-btn ${currentSurface === 'shelf' ? 'active' : ''}`}
@@ -344,12 +380,46 @@ export const InspectorPanel: React.FC = () => {
                     >
                       {stackableHosts.map((h) => (
                         <option key={h.instanceId} value={h.instanceId}>
-                          {h.startUnit}U — {h.label}
+                          {h.surface === 'rack-roof'
+                            ? 'Крыша'
+                            : h.surface === 'rack-bottom'
+                              ? 'Дно'
+                              : h.shelfId
+                                ? 'Полка'
+                                : `${h.startUnit}U`}{' '}
+                          — {h.label}
                         </option>
                       ))}
                     </select>
                   </div>
                 )}
+
+                <div className="field" style={{ marginTop: 8 }}>
+                  <div className="field-row">
+                    <label>Поворот на плоскости (R / ручка в 3D)</label>
+                    <span className="mono-value">{Math.round(selectedDevice.rotationYDeg ?? 0)}°</span>
+                  </div>
+                  <div className="segmented full">
+                    {[0, 90, 180, 270].map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        className={`seg-btn ${Math.round(selectedDevice.rotationYDeg ?? 0) === deg ? 'active' : ''}`}
+                        onClick={() =>
+                          setDeviceSurface(selectedDevice.instanceId, currentSurface, {
+                            shelfId: selectedDevice.shelfId,
+                            parentDeviceId: selectedDevice.parentDeviceId,
+                            offsetX: selectedDevice.shelfOffsetX ?? 0,
+                            offsetZ: selectedDevice.shelfOffsetZ ?? 0.03,
+                            rotationYDeg: deg,
+                          })
+                        }
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="field">
@@ -429,8 +499,12 @@ export const InspectorPanel: React.FC = () => {
                 </div>
                 <input
                   type="range"
-                  min={0.006}
-                  max={Math.max(0.04, 0.35 - selectedTemplate.depthMm / 1000)}
+                  min={currentSurface === 'rack-roof' ? -0.12 : 0.006}
+                  max={
+                    currentSurface === 'rack-roof' || currentSurface === 'rack-bottom'
+                      ? Math.max(0.08, rack.depthMm / 1000 - 0.16 - selectedTemplate.depthMm / 1000)
+                      : Math.max(0.04, 0.35 - selectedTemplate.depthMm / 1000)
+                  }
                   step={0.005}
                   value={selectedDevice.shelfOffsetZ ?? 0.012}
                   onChange={(e) => {
