@@ -10,6 +10,8 @@ import {
   ChevronRight,
   Copy,
   Download,
+  FileSpreadsheet,
+  FileText,
   Flame,
   FolderKanban,
   HelpCircle,
@@ -21,6 +23,7 @@ import {
   Palette,
   Plus,
   Power,
+  Printer,
   Redo2,
   RotateCcw,
   Save,
@@ -53,6 +56,8 @@ import {
 } from './catalog';
 import { DinModuleThumbnail } from './DinModuleThumbnail';
 import './electrical.css';
+import { ElectricalEstimateModal } from './ElectricalEstimateModal';
+import { ElectricalGostModal } from './ElectricalGostModal';
 import {
   ELECTRICAL_TOUR_STEPS,
   ElectricalHelpModal,
@@ -62,6 +67,7 @@ import {
   ElecCameraPreset,
   ElectricalScene3D,
 } from './ElectricalScene3D';
+import { ElectricalStickersModal } from './ElectricalStickersModal';
 import { ElectricalWizardModal } from './ElectricalWizardModal';
 import { mapOutgoingCablesToGlands } from './glandLayout';
 import { OutgoingCableDialog } from './OutgoingCableDialog';
@@ -210,6 +216,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   onManualSave,
 }) => {
   const bgPopoverRef = useRef<HTMLDivElement | null>(null);
+  const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const dinDragDropRef = useRef<DinDragDropHandlers | null>(null);
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [leftTab, setLeftTab] = useState<'catalog' | 'enclosure' | 'wires'>('catalog');
@@ -231,6 +238,10 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   // Modals, Tour & Popovers
   const [wizardOpen, setWizardOpen] = useState(false);
   const [pueModalOpen, setPueModalOpen] = useState(false);
+  const [stickersModalOpen, setStickersModalOpen] = useState(false);
+  const [gostModalOpen, setGostModalOpen] = useState(false);
+  const [estimateModalOpen, setEstimateModalOpen] = useState(false);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [tourActive, setTourActive] = useState(false);
   const [tourPromptOpen, setTourPromptOpen] = useState(false);
@@ -335,17 +346,21 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const autoBalancePhases = useElectricalStore((s) => s.autoBalancePhases);
   const exportElectricalProject = useElectricalStore((s) => s.exportElectricalProject);
 
-  // Close bg popover on outside click
+  // Close bg & file popovers on outside click
   useEffect(() => {
-    if (!bgMenuOpen) return;
+    if (!bgMenuOpen && !fileMenuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (bgPopoverRef.current && !bgPopoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (bgMenuOpen && bgPopoverRef.current && !bgPopoverRef.current.contains(target)) {
         setBgMenuOpen(false);
+      }
+      if (fileMenuOpen && fileMenuRef.current && !fileMenuRef.current.contains(target)) {
+        setFileMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [bgMenuOpen]);
+  }, [bgMenuOpen, fileMenuOpen]);
 
   // Auto-hide toast
   useEffect(() => {
@@ -387,6 +402,10 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         setMovingModuleId(null);
         if (wiringMode) setWiringMode(false);
         if (pueModalOpen) setPueModalOpen(false);
+        if (stickersModalOpen) setStickersModalOpen(false);
+        if (gostModalOpen) setGostModalOpen(false);
+        if (estimateModalOpen) setEstimateModalOpen(false);
+        if (fileMenuOpen) setFileMenuOpen(false);
         if (helpOpen) setHelpOpen(false);
         if (tourPromptOpen) setTourPromptOpen(false);
         return;
@@ -951,10 +970,68 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
           <div className="divider-v" />
 
-          <button type="button" className="tool-btn primary" onClick={handleExportJson}>
-            <Download size={14} />
-            JSON
-          </button>
+          <div className="bg-picker-wrap" ref={fileMenuRef}>
+            <button
+              type="button"
+              data-tour="elec-export-btn"
+              className={`tool-btn primary ${fileMenuOpen ? 'active' : ''}`}
+              onClick={() => setFileMenuOpen((v) => !v)}
+              title="Выгрузка: наклейки 1:1 А4, однолинейная схема ГОСТ, смета Excel (.xlsx) и JSON"
+            >
+              <Download size={14} />
+              Экспорт
+              <ChevronDown size={13} />
+            </button>
+            {fileMenuOpen && (
+              <div className="file-dropdown-menu" style={{ right: 0, minWidth: 268 }}>
+                <button
+                  type="button"
+                  className="ctx-menu-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setStickersModalOpen(true);
+                  }}
+                >
+                  <Printer size={14} />
+                  <span>Наклейки на пластрон (1:1 А4 · 17.5 мм)</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-menu-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setGostModalOpen(true);
+                  }}
+                >
+                  <FileText size={14} />
+                  <span>Однолинейная схема ГОСТ (2.702 · A3)</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-menu-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setEstimateModalOpen(true);
+                  }}
+                >
+                  <FileSpreadsheet size={14} />
+                  <span>Смета щита в Excel (.xlsx) с ценами</span>
+                </button>
+                <div className="ctx-menu-sep" />
+                <button
+                  type="button"
+                  className="ctx-menu-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    handleExportJson();
+                  }}
+                >
+                  <Download size={14} />
+                  <span>Экспорт проекта щита (.din.json)</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -2914,6 +2991,29 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         initialInput={wizardInput}
         onApply={applyWizard}
         onClose={() => setWizardOpen(false)}
+      />
+
+      <ElectricalStickersModal
+        open={stickersModalOpen}
+        panels={livePanels}
+        activePanelId={activePanelId}
+        onClose={() => setStickersModalOpen(false)}
+      />
+
+      <ElectricalGostModal
+        open={gostModalOpen}
+        panels={livePanels}
+        activePanelId={activePanelId}
+        projectName={projectName}
+        onClose={() => setGostModalOpen(false)}
+      />
+
+      <ElectricalEstimateModal
+        open={estimateModalOpen}
+        panels={livePanels}
+        activePanelId={activePanelId}
+        projectName={projectName}
+        onClose={() => setEstimateModalOpen(false)}
       />
 
       <OutgoingCableDialog

@@ -5,39 +5,23 @@
 [![Скачивания](https://img.shields.io/github/downloads/FS-Forge/RackForge3D/total?style=flat-square&color=10b981&label=%D0%A1%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9)](https://github.com/FS-Forge/RackForge3D/releases)
 [![Цена](https://img.shields.io/badge/%D0%A6%D0%B5%D0%BD%D0%B0-%D0%91%D0%B5%D1%81%D0%BF%D0%BB%D0%B0%D1%82%D0%BD%D0%BE-16a34a?style=flat-square)](https://github.com/FS-Forge/RackForge3D/releases/latest)
 
-**RackForge 3D** — настольное приложение для инженеров СКС, сетевых специалистов, системных администраторов и монтажников. Позволяет собрать 19-дюймовый серверный или настенный шкаф в 2D и 3D, проложить реальные кабели по портам, проверить питание и охлаждение, а затем в один клик выгрузить чертёж ГОСТ, кабельный журнал, бирки на кабели, смету в Excel и интерактивный 3D-файл для заказчика.
+**RackForge 3D** — бесплатное настольное приложение для инженеров СКС, электриков, сетевых специалистов и монтажников. Позволяет проектировать **19-дюймовые серверные/настенные шкафы и залы ЦОД** и **электрощиты на DIN-рейках (`RackForge DIN`)** в 2D и 3D, проверять кабели, питание и нормы ПУЭ-7, а затем в один клик выгружать чертежи ГОСТ, наклейки 1:1 А4, смету в Excel и интерактивный 3D-файл для заказчика.
 
-### Выбор ветки скачивания: Стабильная (Stable) vs Тестовая (Test)
+### Скачать стабильную версию — `v2.0.0` (Windows, macOS, Linux)
 
-| Ветка | Версия | Состав и назначение | Платформы |
-| :--- | :--- | :--- | :--- |
-| **Stable (Стабильная)** | **`v1.3.0`** | Проверенная рабочая версия для ежедневного проектирования шкафов 19", залов ЦОД и чертежей ГОСТ | Windows, Linux, Android |
-| **Test (Тестовая Alpha)** | **`v2.0.0-alpha`** | Новые функции: **Электрощиты DIN (2D/3D + Тест-стенд + ПУЭ)**, стикеры, расширенный аудит + автокомпоновка, обновлённые туры, macOS (есть откат на `v1.3.0` в 1 клик) | Windows, macOS, Linux |
-
-#### 1. Стабильная версия — `Stable` (`v1.3.0`)
-
-[![Windows Portable Stable](https://img.shields.io/badge/Stable_Windows_Portable_EXE-v1.3.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Portable.exe)
-[![Windows Setup Stable](https://img.shields.io/badge/Stable_Windows_Setup_EXE-v1.3.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Setup.exe)
-[![Linux AppImage Stable](https://img.shields.io/badge/Stable_Linux_AppImage-v1.3.0-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Linux.AppImage)
-[![Linux DEB Stable](https://img.shields.io/badge/Stable_Linux_DEB-v1.3.0-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Linux.deb)
-[![Android APK Stable](https://img.shields.io/badge/Stable_Android_APK-v1.3.0-059669?style=for-the-badge&logo=android&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Android.apk)
-
-#### 2. Тестовая версия — `Test` (`v2.0.0-alpha`, Pre-release)
-
-[![Windows Portable Test](https://img.shields.io/badge/Test_Windows_Portable_EXE-v2.0.0--alpha-f59e0b?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-Portable.exe)
-[![Windows Setup Test](https://img.shields.io/badge/Test_Windows_Setup_EXE-v2.0.0--alpha-d97706?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-Setup.exe)
-[![macOS arm64 Test](https://img.shields.io/badge/Test_macOS_Apple_Silicon-v2.0.0--alpha-0f172a?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-macOS-arm64.dmg)
-[![macOS x64 Test](https://img.shields.io/badge/Test_macOS_Intel-v2.0.0--alpha-475569?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-macOS-x64.dmg)
-[![Linux AppImage Test](https://img.shields.io/badge/Test_Linux_AppImage-v2.0.0--alpha-ea580c?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-Linux.AppImage)
-[![Linux DEB Test](https://img.shields.io/badge/Test_Linux_DEB-v2.0.0--alpha-c2410c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/download/v2.0.0-alpha/RackForge3D-Linux.deb)
+[![Windows Portable](https://img.shields.io/badge/Windows_Portable_EXE-v2.0.0-16a34a?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Portable.exe)
+[![Windows Setup](https://img.shields.io/badge/Windows_Setup_EXE-v2.0.0-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Setup.exe)
+[![macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon_ZIP-v2.0.0-0f172a?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-arm64.zip)
+[![macOS Intel](https://img.shields.io/badge/macOS_Intel_ZIP-v2.0.0-475569?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-macOS-x64.zip)
+[![Linux AppImage](https://img.shields.io/badge/Linux_AppImage-v2.0.0-f59e0b?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.AppImage)
+[![Linux DEB](https://img.shields.io/badge/Linux_DEB-v2.0.0-ea580c?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases/latest/download/RackForge3D-Linux.deb)
 [![Все релизы](https://img.shields.io/badge/%D0%92%D1%81%D0%B5_%D1%80%D0%B5%D0%BB%D0%B8%D0%B7%D1%8B_%D0%B8_Changelog-GitHub-334155?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FS-Forge/RackForge3D/releases)
 
-**Что нового в тестовой `v2.0.0-alpha`:**
-- **Модуль «Электрощиты на DIN-рейках» (`RackForge DIN`):** 2D/3D сборка щитов, Мастер щитка (1Ф 230В, 3Ф 380В и 2-проводный старый фонд `TN-C`), 3D перетаскивание аппаратов и **Заглушек 1M/2M** прямо на DIN-рейки (включая разрывы), кликабельные тумблеры и кнопка **ТЕСТ («T»)** на УЗО, глубокий корпус `152 мм` с перемычками ПуГВ «водопадом» за рейкой, прямыми моножилами ВВГнг по задней стенке, плоскими кабелями в разрезе, 2-рядными шахматными сальниками, кликабельными шинами `N/PE`, мультищитами (`ЩР-1`..`ЩР-6`), живым **Тест-стендом** (кривые `B/C/D`, перегрев `>70°C`, КЗ, утечка 30 мА, обрыв нуля 380В) и аудитом **ПУЭ «Анти-авось»**.
+**Главное в `v2.0.0`:**
+- **Модуль «Электрощиты на DIN-рейках» (`RackForge DIN`):** 2D/3D сборка щитов, Мастер щитка (1Ф 230В, 3Ф 380В и 2-проводный старый фонд `TN-C`), прямое 3D перетаскивание аппаратов и **Заглушек 1M/2M** на DIN-рейки (включая разрывы), тумблеры и кнопка **ТЕСТ («T»)** на УЗО, глубокий корпус `152 мм` с перемычками ПуГВ «водопадом» за рейкой, плоские кабели в разрезе, 2-рядные шахматные сальники, кликабельные шины `N/PE`, мультищиты (`ЩР-1`..`ЩР-6`), живой **Тест-стенд** (кривые `B/C/D`, перегрев `>70°C`, КЗ, утечка 30 мА, обрыв нуля 380В) и аудит **ПУЭ «Анти-авось»**.
+- **Полный пакет выгрузок для электрика:** **наклейки на пластрон `1:1 А4` (шаг `17.5 мм` с иконками)**, **однолинейная расчётная схема ГОСТ 2.702 / 21.613 (A3 PDF/SVG/PNG со штампом Форма 3)** и **смета Excel (`.xlsx`)** с формулами, шинами, `ПуГВ` и `НШВИ`.
 - **Обновления стоек 19" и ЦОД:** стикеры/заметки по ПКМ, расширенный аудит (контроль глубины `+110 мм`, вводной автомат, ИБП `cos φ`, PoE-бюджет) + **«Автокомпоновка шкафа»**, обновлённые интерактивные туры и шпаргалка клавиш.
-- **Порт на macOS (`.dmg`) и безопасный откат:** в окне **«Обновить»** на `v2.0.0-alpha` встроена кнопка быстрого отката до стабильной **`v1.3.0`** в один клик (без переустановки EXE и с сохранением всех локальных проектов).
-
-> **Первый запуск на macOS (без платной подписи Apple Developer ID):** перетащите `RackForge 3D.app` в `/Applications` и при предупреждении Gatekeeper выполните в Терминале `xattr -cr "/Applications/RackForge 3D.app"` (или *Настройки → Конфиденциальность и безопасность → Всё равно открыть*). Сборка Android APK временно приостановлена на период релиза `v2.0`.
+- **Поддержка macOS (`Apple Silicon` + `Intel`):** распакуйте `.zip`, перетащите `RackForge 3D.app` в `/Applications`; при предупреждении Gatekeeper выполните `xattr -cr "/Applications/RackForge 3D.app"` (или *Настройки → Конфиденциальность и безопасность → Всё равно открыть*). Для Android доступна предыдущая сборка [`v1.3.0 APK`](https://github.com/FS-Forge/RackForge3D/releases/download/v1.3.0/RackForge3D-Android.apk).
 
 > После первого запуска `Portable` или `Setup` программа обновляется сама за пару секунд (`~890 КБ`) по кнопке **«Обновить»** в верхней панели. Переустанавливать EXE каждый раз не нужно.
 

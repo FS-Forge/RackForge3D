@@ -12,7 +12,7 @@ import {
 import { APP_CHANGELOG } from '../data/changelog';
 import type { UpdateCheckResult, UpdateProgress } from '../types/desktop';
 
-const FALLBACK_VERSION = '2.0.0-alpha';
+const FALLBACK_VERSION = '2.0.0';
 const GITHUB_RELEASES_LIST_API = 'https://api.github.com/repos/FS-Forge/RackForge3D/releases?per_page=15';
 const GITHUB_RELEASES_PAGE = 'https://github.com/FS-Forge/RackForge3D/releases';
 const PRERELEASE_PREF_KEY = 'rackforge-include-prerelease-v1';
