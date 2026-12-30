@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build-windows:
@@ -50,6 +51,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-windows
+          retention-days: 1
           path: |
             release/RELEASE_NOTES.md
             release/RackForge3D-app-dist.zip
@@ -85,6 +87,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-linux
+          retention-days: 1
           path: |
             release/*.AppImage
             release/*.deb
@@ -118,6 +121,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-macos
+          retention-days: 1
           path: |
             release/*.dmg
 
@@ -171,6 +175,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-android
+          retention-days: 1
           path: |
             release/*.apk
 
@@ -227,3 +232,15 @@ jobs:
             dist-release/*.AppImage
             dist-release/*.deb
             dist-release/*.dmg
+
+      - name: Cleanup temporary workflow artifacts (keep Actions storage at 0 MB)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          ART_IDS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '.artifacts[].id' 2>/dev/null || true)
+          for id in $ART_IDS; do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}" >/dev/null 2>&1 || true
+          done
+          echo "Cleaned up temporary artifacts for run ${GITHUB_RUN_ID}."
