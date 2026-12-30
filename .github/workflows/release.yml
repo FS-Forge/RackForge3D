@@ -12,17 +12,37 @@ on:
         default: false
         type: boolean
       target_tag:
-        description: 'Existing release tag (for only_macos dispatch, e.g. v2.0.0-alpha)'
+        description: 'Existing release tag (for only_macos dispatch, e.g. v2.2.0)'
         required: false
-        default: 'v2.0.0-alpha'
+        default: 'v2.2.0'
         type: string
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
+  # Step 1: Create/update the GitHub Release record once with CHANGELOG notes (prevents parallel race condition, 0 MB Actions Storage)
+  prepare-release:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.only_macos }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract release notes from CHANGELOG.md
+        run: node build/extract-release-notes.mjs
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: RackForge 3D ${{ github.ref_name }}
+          body_path: release/RELEASE_NOTES.md
+          prerelease: false
+
   build-windows:
+    needs: [prepare-release]
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.only_macos }}
     runs-on: windows-latest
 
@@ -39,26 +59,33 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build Windows Portable and Setup EXE + hot-update ZIP
+      - name: Build Windows Portable & Setup EXE + cross-platform hot-update ZIP
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run build:exe
 
-      - name: Extract human-readable release notes from CHANGELOG.md
-        run: node build/extract-release-notes.mjs
+      - name: Prepare versionless latest-download aliases
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for f in release/RackForge3D-*-Portable.exe; do cp -f "$f" release/RackForge3D-Portable.exe; break; done
+          for f in release/RackForge3D-*-Setup.exe; do cp -f "$f" release/RackForge3D-Setup.exe; break; done
+          ls -lh release/
 
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload Windows & hot-update files directly to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: artifacts-windows
-          retention-days: 1
-          path: |
-            release/RELEASE_NOTES.md
+          tag_name: ${{ github.ref_name }}
+          fail_on_unmatched_files: false
+          files: |
             release/RackForge3D-app-dist.zip
             release/RackForge3D-*-Portable.exe
             release/RackForge3D-*-Setup.exe
+            release/RackForge3D-Portable.exe
+            release/RackForge3D-Setup.exe
 
   build-linux:
+    needs: [prepare-release]
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.only_macos }}
     runs-on: ubuntu-latest
 
@@ -83,17 +110,27 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run build:mac-zip
 
-      - name: Upload Linux and macOS ZIP artifacts
-        uses: actions/upload-artifact@v4
+      - name: Prepare versionless latest-download aliases
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for f in release/RackForge3D-*.AppImage; do cp -f "$f" release/RackForge3D-Linux.AppImage; break; done
+          for f in release/RackForge3D-*.deb; do cp -f "$f" release/RackForge3D-Linux.deb; break; done
+          for f in release/RackForge3D-*-macOS-arm64.zip; do cp -f "$f" release/RackForge3D-macOS-arm64.zip; break; done
+          for f in release/RackForge3D-*-macOS-x64.zip; do cp -f "$f" release/RackForge3D-macOS-x64.zip; break; done
+          ls -lh release/
+
+      - name: Upload Linux & macOS ZIP files directly to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: artifacts-linux
-          retention-days: 1
-          path: |
+          tag_name: ${{ github.ref_name }}
+          fail_on_unmatched_files: false
+          files: |
             release/*.AppImage
             release/*.deb
             release/*-macOS-*.zip
 
-  # Optional manual DMG build (skipped on regular tag releases — macOS portable .zip + hot-update are built on ubuntu-latest without macOS runner quota)
+  # Optional manual DMG build (skipped on regular tag releases — macOS .zip + hot-update are built above on ubuntu-latest)
   build-macos:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.only_macos }}
     runs-on: macos-14
@@ -117,130 +154,17 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run build:mac
 
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: artifacts-macos
-          retention-days: 1
-          path: |
-            release/*.dmg
-
-  # Temporarily disabled — re-enable by removing `if: false` and adding build-android back to publish-release.needs
-  build-android:
-    if: false
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-
-      - name: Setup Java 17 (required by Android Gradle Plugin)
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build web assets and icons
-        run: npm run build:icon && npm run build
-
-      - name: Generate and sync Capacitor Android project
-        run: |
-          npx cap add android
-          node build/sync-android-icons.mjs
-          npx cap sync android
-
-      - name: Build Android APK
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
-
-      - name: Collect Android APK
-        shell: bash
-        run: |
-          mkdir -p release
-          VER=$(node -p "require('./package.json').version")
-          cp -f android/app/build/outputs/apk/debug/app-debug.apk "release/RackForge3D-${VER}-Android.apk"
-
-      - name: Upload Android artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: artifacts-android
-          retention-days: 1
-          path: |
-            release/*.apk
-
-  publish-release:
-    needs: [build-windows, build-linux, build-macos]
-    if: >-
-      always() &&
-      (
-        (startsWith(github.ref, 'refs/tags/v') && needs.build-windows.result == 'success' && needs.build-linux.result == 'success') ||
-        (github.event_name == 'workflow_dispatch' && inputs.only_macos && needs.build-macos.result == 'success')
-      )
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: all-artifacts
-          merge-multiple: true
-
-      - name: Flatten files and create versionless latest-download aliases
+      - name: Prepare versionless DMG aliases
         shell: bash
         run: |
           shopt -s nullglob
-          mkdir -p dist-release
-          find all-artifacts -type f -exec cp -f {} dist-release/ \;
+          for f in release/RackForge3D-*-macOS-arm64.dmg; do cp -f "$f" release/RackForge3D-macOS-arm64.dmg; break; done
+          for f in release/RackForge3D-*-macOS-x64.dmg; do cp -f "$f" release/RackForge3D-macOS-x64.dmg; break; done
 
-          for f in dist-release/RackForge3D-*-Portable.exe; do cp -f "$f" dist-release/RackForge3D-Portable.exe; break; done
-          for f in dist-release/RackForge3D-*-Setup.exe; do cp -f "$f" dist-release/RackForge3D-Setup.exe; break; done
-          for f in dist-release/RackForge3D-*.AppImage; do cp -f "$f" dist-release/RackForge3D-Linux.AppImage; break; done
-          for f in dist-release/RackForge3D-*.deb; do cp -f "$f" dist-release/RackForge3D-Linux.deb; break; done
-          for f in dist-release/RackForge3D-*-macOS-arm64.dmg; do cp -f "$f" dist-release/RackForge3D-macOS-arm64.dmg; break; done
-          for f in dist-release/RackForge3D-*-macOS-x64.dmg; do cp -f "$f" dist-release/RackForge3D-macOS-x64.dmg; break; done
-          for f in dist-release/RackForge3D-*-macOS-arm64.zip; do cp -f "$f" dist-release/RackForge3D-macOS-arm64.zip; break; done
-          for f in dist-release/RackForge3D-*-macOS-x64.zip; do cp -f "$f" dist-release/RackForge3D-macOS-x64.zip; break; done
-          for f in dist-release/RackForge3D-*-Android.apk; do cp -f "$f" dist-release/RackForge3D-Android.apk; break; done
-
-          if [ ! -f dist-release/RELEASE_NOTES.md ]; then
-            echo "RackForge 3D ${GITHUB_REF_NAME}" > dist-release/RELEASE_NOTES.md
-          fi
-          ls -lh dist-release/
-
-      - name: Publish GitHub Release
+      - name: Upload macOS DMG directly to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.only_macos && inputs.target_tag || github.ref_name }}
-          name: RackForge 3D ${{ github.event_name == 'workflow_dispatch' && inputs.only_macos && inputs.target_tag || github.ref_name }}
-          body_path: dist-release/RELEASE_NOTES.md
-          prerelease: false
+          tag_name: ${{ inputs.target_tag }}
           fail_on_unmatched_files: false
           files: |
-            dist-release/*.zip
-            dist-release/*.exe
-            dist-release/*.AppImage
-            dist-release/*.deb
-            dist-release/*.dmg
-
-      - name: Cleanup temporary workflow artifacts (keep Actions storage at 0 MB)
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          ART_IDS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '.artifacts[].id' 2>/dev/null || true)
-          for id in $ART_IDS; do
-            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}" >/dev/null 2>&1 || true
-          done
-          echo "Cleaned up temporary artifacts for run ${GITHUB_RUN_ID}."
+            release/*.dmg
