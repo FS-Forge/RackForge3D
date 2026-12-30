@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { zipSync } from 'fflate';
 
 const rootDir = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
@@ -22,22 +22,27 @@ const manifest = {
 };
 fs.writeFileSync(path.join(distDir, 'hot-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
 
-const zipPath = path.join(releaseDir, 'RackForge3D-app-dist.zip');
-if (fs.existsSync(zipPath)) {
-  fs.unlinkSync(zipPath);
+/** Recursively collects dist/ files using strictly POSIX forward-slash keys (macOS / Linux / Windows safe) */
+function collectFiles(dir, baseDir, out) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectFiles(fullPath, baseDir, out);
+    } else if (entry.isFile()) {
+      const relPosix = path.relative(baseDir, fullPath).split(path.sep).join('/');
+      out[relPosix] = new Uint8Array(fs.readFileSync(fullPath));
+    }
+  }
 }
 
-execFileSync(
-  'powershell.exe',
-  [
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-Command',
-    `Compress-Archive -Path "${distDir}\\*" -DestinationPath "${zipPath}" -Force`,
-  ],
-  { stdio: 'inherit' }
-);
+const filesMap = {};
+collectFiles(distDir, distDir, filesMap);
 
-const stat = fs.statSync(zipPath);
-console.log(`Packed hot-update bundle: release/RackForge3D-app-dist.zip (${Math.round(stat.size / 1024)} KB)`);
+const zipped = zipSync(filesMap, { level: 6 });
+const zipPath = path.join(releaseDir, 'RackForge3D-app-dist.zip');
+fs.writeFileSync(zipPath, zipped);
+
+const fileCount = Object.keys(filesMap).length;
+console.log(
+  `Packed cross-platform hot-update bundle: release/RackForge3D-app-dist.zip (${fileCount} files, ${Math.round(zipped.byteLength / 1024)} KB)`
+);

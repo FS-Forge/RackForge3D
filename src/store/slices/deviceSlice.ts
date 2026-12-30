@@ -31,6 +31,8 @@ export type DeviceSlice = Pick<
   | 'quickAddDevice'
   | 'moveDevice'
   | 'duplicateDeviceToUnit'
+  | 'duplicateDeviceSmart'
+  | 'disconnectDeviceCables'
   | 'moveDeviceOnShelf'
   | 'setDeviceSurface'
   | 'updateServerConfig'
@@ -483,6 +485,95 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
     return true;
   },
 
+  duplicateDeviceSmart: (sourceInstanceId) => {
+    const state = get();
+    const source = state.devices.find((d) => d.instanceId === sourceInstanceId);
+    const tpl = source ? resolveDeviceTemplate(source) : null;
+    if (!source || !tpl) return false;
+
+    // 1. Free-surface / shelf device -> place a copy right next to the source on the same plane
+    const isFree = Boolean(
+      source.shelfId || (source.surface && source.surface !== 'rack' && source.surface !== 'floor-side')
+    );
+    if (isFree) {
+      const existingLabels = new Set(state.devices.map((d) => d.label));
+      let idx = 2;
+      let nextLabel = `${source.label} #${idx}`;
+      while (existingLabels.has(nextLabel)) {
+        idx++;
+        nextLabel = `${source.label} #${idx}`;
+      }
+      const stepX = ((tpl.widthMm ?? 120) / 1000) + 0.015;
+      const baseOffX = source.shelfOffsetX ?? 0;
+      const baseOffZ = source.shelfOffsetZ ?? 0.02;
+      const candidateOffsets = [
+        { dx: stepX, dz: 0 },
+        { dx: -stepX, dz: 0 },
+        { dx: 0, dz: (tpl.depthMm / 1000) + 0.015 },
+        { dx: 0, dz: -(tpl.depthMm / 1000) - 0.015 },
+      ];
+      for (const off of candidateOffsets) {
+        const cand: PlacedDevice = {
+          ...source,
+          instanceId: makeId('dev'),
+          label: nextLabel,
+          mgmtIp: undefined,
+          shelfOffsetX: Number((baseOffX + off.dx).toFixed(3)),
+          shelfOffsetZ: Number((baseOffZ + off.dz).toFixed(3)),
+        };
+        if (!checkPlacedDeviceSurfaceCollision(cand, state.devices, state.rack)) {
+          set({
+            ...pushHistory(state),
+            devices: [...state.devices, cand],
+            selectedDeviceId: cand.instanceId,
+            selectedCableId: null,
+            statusToast: `Дублировано: ${cand.label}`,
+          });
+          return true;
+        }
+      }
+      set({ statusToast: 'Нет свободного места рядом на этой поверхности' });
+      return false;
+    }
+
+    // 2. Standard 19" rail-mounted device -> find nearest free U slot
+    const freeU = findFreeUnit(
+      state.devices,
+      state.rack.units,
+      tpl.uHeight,
+      source.mountSide,
+      tpl.depthMm,
+      state.rack.depthMm,
+      source.startUnit > state.rack.units / 2
+    );
+    if (freeU === null) {
+      set({ statusToast: `Нет свободных ${tpl.uHeight}U для дубликата` });
+      return false;
+    }
+    return get().duplicateDeviceToUnit(sourceInstanceId, freeU, source.mountSide);
+  },
+
+  disconnectDeviceCables: (instanceId) => {
+    const state = get();
+    const target = state.devices.find((d) => d.instanceId === instanceId);
+    const removed = state.cables.filter(
+      (c) => c.fromDeviceId === instanceId || c.toDeviceId === instanceId
+    ).length;
+    if (removed === 0) {
+      set({ statusToast: 'У этого устройства нет подключённых кабелей' });
+      return 0;
+    }
+    set({
+      ...pushHistory(state),
+      cables: state.cables.filter(
+        (c) => c.fromDeviceId !== instanceId && c.toDeviceId !== instanceId
+      ),
+      selectedCableId: null,
+      statusToast: `Отключено кабелей (${target?.label ?? 'устройство'}): ${removed}`,
+    });
+    return removed;
+  },
+
   moveDeviceOnShelf: (instanceId, newOffsetX, newOffsetZ, newShelfId) => {
     const state = get();
     const target = state.devices.find((d) => d.instanceId === instanceId);
@@ -734,6 +825,11 @@ export const createDeviceSlice = (set: StoreSet, get: StoreGet): DeviceSlice => 
         devices: state.devices.filter((d) => !removedIds.has(d.instanceId)),
         cables: state.cables.filter(
           (c) => !removedIds.has(c.fromDeviceId) && !removedIds.has(c.toDeviceId)
+        ),
+        incomingLines: state.incomingLines.map((ln) =>
+          ln.patchPanelId && removedIds.has(ln.patchPanelId)
+            ? { ...ln, patchPanelId: undefined, patchPortId: undefined }
+            : ln
         ),
         selectedDeviceId:
           state.selectedDeviceId && removedIds.has(state.selectedDeviceId)

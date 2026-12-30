@@ -2,17 +2,23 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BookOpen,
-  Building2,
+  Box,
   Cable,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
   Compass,
+  Copy,
   DoorOpen,
   Download,
   Eye,
   EyeOff,
   FileCode2,
+  FileSpreadsheet,
+  FileUp,
   FolderKanban,
+  GitBranch,
+  Grid2X2,
   Image as ImageIcon,
   Layers,
   Lock,
@@ -39,8 +45,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { CascadeContextMenu, type ContextMenuNode } from '../../components/CascadeContextMenu';
 import {
+  buildOpenSettingsAction,
+  buildWorkspacePanelsSubmenu,
   DockWorkspaceLayout,
+  useDockLayoutStore,
   WorkspaceLayoutButton,
 } from '../../components/DockWorkspaceLayout';
 import { LONG_PRESS_DRAG_MS, LongPressRing } from '../../components/LongPressRing';
@@ -51,40 +61,61 @@ import {
   useRackStore,
 } from '../../store/useRackStore';
 import {
+  buildViewportMouseHint,
+  getHotkeyLabel,
+  matchesHotkey,
+  useWorkspacePrefsStore,
+} from '../../store/useWorkspacePrefsStore';
+import { shouldStartMarquee2D, shouldStartPan2D } from '../../utils/mouseControls';
+import { resolveFloorplanLineRackStatus } from '../../utils/patchPanelLogic';
+import { exportFloorplanXlsx } from '../../utils/xlsxExport';
+import {
+  buildCustomFloorplanTemplates,
   FLOORPLAN_CATEGORY_LABELS,
   resolveFloorplanTemplate,
   VISIBLE_FLOORPLAN_CATALOG,
 } from './catalog';
 import './floorplan.css';
+import { FloorplanImportModal } from './FloorplanImportModal';
 import { FloorplanNormsModal } from './FloorplanNormsModal';
 import {
   autoDetectRoomPolygon,
-  buildWallMaterialSeamPaths,
-  buildWallOutlineStrokePath,
+  buildAllWallsRenderCache,
   buildWallPolygonPath,
   computeCameraVisibilityPath,
   computeWallRfLossDb,
   computeWifiRssiAtPoint,
+  DOOR_MATERIAL_META,
   extractCabinetObstacleSegmentsForCamera,
   extractCameraOpaqueSegments,
   extractRfWallSegments,
   extractWifiRadios,
   findRoomForPoint,
+  getColumnRectCorners,
   getContainerVerticalSpanMm,
   getWallLengthMm,
   getWallMidpoint,
+  isColumnReinforced,
   isWallReinforced,
+  projectPointOnColumn,
   projectPointOnWall,
   renderWifiHeatmapDataUrl,
+  resolveOpeningDoorMaterial,
   sampleWallAtOffset,
 } from './geometryAndPhysics';
 import {
   CABLE_TYPE_META,
   computeCableSummary,
+  computeEconomySavingsMeters,
   computeRouteLengthMeters,
   getRouteFullPoints,
+  resolveFloorplanRouteStroke,
 } from './routing';
 import {
+  ColumnMaterial,
+  ColumnShape,
+  DoorMaterial,
+  FloorplanColumn,
   FloorplanDisplayMode,
   FloorplanItem,
   FloorplanItemCategory,
@@ -116,18 +147,24 @@ function snapToGrid(v: number, step: number): number {
   return Math.round(v / step) * step;
 }
 
+type WallSnapKind = 'corner' | 'tee' | 'col-center' | 'col-face';
+
 /**
- * Visio-style wall endpoint magnetic snap:
- * 1) Corner snap to endpoints of other walls (L-joint)
- * 2) T-junction snap to centerline of another wall (preferring exact 90° intersection from anchor!)
+ * CAD-style wall endpoint magnetic snap:
+ * 1) Corner snap to endpoints of other walls (L-joint), column centers (axial snap),
+ *    and rectangular column corners / face midpoints
+ * 2) T-junction snap to centerline of another wall or outer face of a column (with 90° ortho alignment)
  */
 function findWallEndpointSnap(
   raw: FloorplanPoint,
   walls: FloorplanWall[],
   excludeWallId?: string,
-  anchor?: FloorplanPoint | null
-): { kind: 'corner' | 'tee'; x: number; y: number; wallId: string } | null {
-  let bestCorner: { dist: number; x: number; y: number; wallId: string } | null = null;
+  anchor?: FloorplanPoint | null,
+  columns: FloorplanColumn[] = []
+): { kind: WallSnapKind; x: number; y: number; wallId: string } | null {
+  let bestPoint: { dist: number; kind: WallSnapKind; x: number; y: number; wallId: string } | null =
+    null;
+
   for (const w of walls) {
     if (w.id === excludeWallId) continue;
     for (const [vx, vy] of [
@@ -135,16 +172,62 @@ function findWallEndpointSnap(
       [w.x2, w.y2],
     ]) {
       const d = Math.hypot(raw.x - vx, raw.y - vy);
-      if (d <= 230 && (!bestCorner || d < bestCorner.dist)) {
-        bestCorner = { dist: d, x: vx, y: vy, wallId: w.id };
+      if (d <= 230 && (!bestPoint || d < bestPoint.dist)) {
+        bestPoint = { dist: d, kind: 'corner', x: vx, y: vy, wallId: w.id };
       }
     }
   }
-  if (bestCorner) {
-    return { kind: 'corner', x: bestCorner.x, y: bestCorner.y, wallId: bestCorner.wallId };
+
+  for (const col of columns) {
+    // 1a. Column center (axial snap — cleanest way to run walls through a structural column grid)
+    const dCenter = Math.hypot(raw.x - col.x, raw.y - col.y);
+    const centerRadius = Math.max(190, Math.min(col.widthMm, col.depthMm) * 0.42);
+    if (dCenter <= centerRadius) {
+      const weighted = dCenter * 0.88;
+      if (!bestPoint || weighted < bestPoint.dist) {
+        bestPoint = { dist: weighted, kind: 'col-center', x: col.x, y: col.y, wallId: col.id };
+      }
+    }
+
+    // 1b. Rectangular column corners and face midpoints
+    if (col.shape === 'rect') {
+      const corners = getColumnRectCorners(col);
+      for (let i = 0; i < 4; i++) {
+        const cA = corners[i];
+        const cB = corners[(i + 1) % 4];
+        const dCorner = Math.hypot(raw.x - cA.x, raw.y - cA.y);
+        if (dCorner <= 170 && (!bestPoint || dCorner < bestPoint.dist)) {
+          bestPoint = {
+            dist: dCorner,
+            kind: 'corner',
+            x: Math.round(cA.x),
+            y: Math.round(cA.y),
+            wallId: col.id,
+          };
+        }
+        const mx = (cA.x + cB.x) * 0.5;
+        const my = (cA.y + cB.y) * 0.5;
+        const dMid = Math.hypot(raw.x - mx, raw.y - my);
+        if (dMid <= 165 && (!bestPoint || dMid < bestPoint.dist)) {
+          bestPoint = {
+            dist: dMid,
+            kind: 'col-face',
+            x: Math.round(mx),
+            y: Math.round(my),
+            wallId: col.id,
+          };
+        }
+      }
+    }
   }
 
-  let bestTee: { dist: number; x: number; y: number; wallId: string } | null = null;
+  if (bestPoint) {
+    return { kind: bestPoint.kind, x: bestPoint.x, y: bestPoint.y, wallId: bestPoint.wallId };
+  }
+
+  let bestTee: { dist: number; kind: WallSnapKind; x: number; y: number; wallId: string } | null =
+    null;
+
   for (const w of walls) {
     if (w.id === excludeWallId) continue;
     const pr = projectPointOnWall(raw.x, raw.y, w);
@@ -167,22 +250,51 @@ function findWallEndpointSnap(
         }
       }
 
-      bestTee = { dist: pr.dist, x: sx, y: sy, wallId: w.id };
+      bestTee = { dist: pr.dist, kind: 'tee', x: sx, y: sy, wallId: w.id };
     }
   }
+
+  for (const col of columns) {
+    const pr = projectPointOnColumn(raw.x, raw.y, col);
+    if (pr.dist <= 200 && (!bestTee || pr.dist < bestTee.dist)) {
+      let sx = Math.round(pr.x);
+      let sy = Math.round(pr.y);
+
+      // If rectangular axis-aligned column face and we have an anchor, align 90° along X or Y
+      if (anchor && col.shape === 'rect') {
+        const isVertFace = Math.abs(pr.nx) > 0.98;
+        const isHorizFace = Math.abs(pr.ny) > 0.98;
+        if (isVertFace && Math.abs(sy - anchor.y) <= 200) {
+          const halfSpan = Math.abs(col.rotationDeg % 180) === 90 ? col.widthMm * 0.5 : col.depthMm * 0.5;
+          if (anchor.y >= col.y - halfSpan && anchor.y <= col.y + halfSpan) {
+            sy = Math.round(anchor.y);
+          }
+        } else if (isHorizFace && Math.abs(sx - anchor.x) <= 200) {
+          const halfSpan = Math.abs(col.rotationDeg % 180) === 90 ? col.depthMm * 0.5 : col.widthMm * 0.5;
+          if (anchor.x >= col.x - halfSpan && anchor.x <= col.x + halfSpan) {
+            sx = Math.round(anchor.x);
+          }
+        }
+      }
+
+      bestTee = { dist: pr.dist, kind: 'col-face', x: sx, y: sy, wallId: col.id };
+    }
+  }
+
   if (bestTee) {
-    return { kind: 'tee', x: bestTee.x, y: bestTee.y, wallId: bestTee.wallId };
+    return { kind: bestTee.kind, x: bestTee.x, y: bestTee.y, wallId: bestTee.wallId };
   }
   return null;
 }
 
-/** Finds nearest wall (straight or curved) for magnetic snapping so UGO back bar sits flush on wall face */
+/** Finds nearest wall (straight/curved) or column face for magnetic snapping so UGO sits flush on face */
 function findNearestWallSnap(
   px: number,
   py: number,
   walls: FloorplanWall[],
   standoffExtraMm: number,
-  maxDistMm: number
+  maxDistMm: number,
+  columns: FloorplanColumn[] = []
 ): {
   wallId: string;
   x: number;
@@ -210,6 +322,21 @@ function findNearestWallSnap(
         wallId: w.id,
         x: Math.round(pr.x + pr.nx * standoff),
         y: Math.round(pr.y + pr.ny * standoff),
+        rotationDeg: pr.faceRotationDeg,
+        projX: pr.x,
+        projY: pr.y,
+      };
+    }
+  }
+
+  for (const col of columns) {
+    const pr = projectPointOnColumn(px, py, col);
+    if (pr.dist <= maxDistMm && (!best || pr.dist < best.dist)) {
+      best = {
+        dist: pr.dist,
+        wallId: col.id,
+        x: Math.round(pr.x + pr.nx * standoffExtraMm),
+        y: Math.round(pr.y + pr.ny * standoffExtraMm),
         rotationDeg: pr.faceRotationDeg,
         projX: pr.x,
         projY: pr.y,
@@ -306,6 +433,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const gridMm = useFloorplanStore((s) => s.gridMm);
   const displayMode = useFloorplanStore((s) => s.displayMode);
   const allowDirectRoutes = useFloorplanStore((s) => s.allowDirectRoutes);
+  const economySplit100M = useFloorplanStore((s) => s.economySplit100M);
   const routeStrokeMm = useFloorplanStore((s) => s.routeStrokeMm);
   const autoLayersEnabled = useFloorplanStore((s) => s.autoLayersEnabled);
   const layers = useFloorplanStore((s) => s.layers);
@@ -316,6 +444,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const showCamFov = useFloorplanStore((s) => s.showCamFov);
   const showDimensions = useFloorplanStore((s) => s.showDimensions);
   const walls = useFloorplanStore((s) => s.walls);
+  const columns = useFloorplanStore((s) => s.columns);
   const openings = useFloorplanStore((s) => s.openings);
   const rooms = useFloorplanStore((s) => s.rooms);
   const items = useFloorplanStore((s) => s.items);
@@ -325,6 +454,10 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const placingTemplateId = useFloorplanStore((s) => s.placingTemplateId);
   const wallThicknessMm = useFloorplanStore((s) => s.wallThicknessMm);
   const wallMaterial = useFloorplanStore((s) => s.wallMaterial);
+  const columnShape = useFloorplanStore((s) => s.columnShape);
+  const columnWidthMm = useFloorplanStore((s) => s.columnWidthMm);
+  const columnDepthMm = useFloorplanStore((s) => s.columnDepthMm);
+  const columnMaterial = useFloorplanStore((s) => s.columnMaterial);
   const selectedId = useFloorplanStore((s) => s.selectedId);
   const selectedKind = useFloorplanStore((s) => s.selectedKind);
   const pendingRouteFromId = useFloorplanStore((s) => s.pendingRouteFromId);
@@ -336,6 +469,11 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const setGridMm = useFloorplanStore((s) => s.setGridMm);
   const setDisplayMode = useFloorplanStore((s) => s.setDisplayMode);
   const setAllowDirectRoutes = useFloorplanStore((s) => s.setAllowDirectRoutes);
+  const setEconomySplit100M = useFloorplanStore((s) => s.setEconomySplit100M);
+  const toggleItemSplit100M = useFloorplanStore((s) => s.toggleItemSplit100M);
+  const toggleRouteSplit100M = useFloorplanStore((s) => s.toggleRouteSplit100M);
+  const pairRoutesIntoSplitCable = useFloorplanStore((s) => s.pairRoutesIntoSplitCable);
+  const unpairSplitCableRoute = useFloorplanStore((s) => s.unpairSplitCableRoute);
   const setRouteStrokeMm = useFloorplanStore((s) => s.setRouteStrokeMm);
   const setAutoLayersEnabled = useFloorplanStore((s) => s.setAutoLayersEnabled);
   const setShowWifiCoverage = useFloorplanStore((s) => s.setShowWifiCoverage);
@@ -345,6 +483,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const setShowDimensions = useFloorplanStore((s) => s.setShowDimensions);
   const setTool = useFloorplanStore((s) => s.setTool);
   const setWallSettings = useFloorplanStore((s) => s.setWallSettings);
+  const setColumnSettings = useFloorplanStore((s) => s.setColumnSettings);
   const selectEntity = useFloorplanStore((s) => s.selectEntity);
   const setToast = useFloorplanStore((s) => s.setToast);
   const setActiveLayer = useFloorplanStore((s) => s.setActiveLayer);
@@ -362,8 +501,15 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const moveWallEndpointLive = useFloorplanStore((s) => s.moveWallEndpointLive);
   const duplicateWall = useFloorplanStore((s) => s.duplicateWall);
   const removeWall = useFloorplanStore((s) => s.removeWall);
+  const addColumn = useFloorplanStore((s) => s.addColumn);
+  const updateColumn = useFloorplanStore((s) => s.updateColumn);
+  const moveColumnLive = useFloorplanStore((s) => s.moveColumnLive);
+  const rotateColumnLive = useFloorplanStore((s) => s.rotateColumnLive);
+  const duplicateColumn = useFloorplanStore((s) => s.duplicateColumn);
+  const removeColumn = useFloorplanStore((s) => s.removeColumn);
   const addOpening = useFloorplanStore((s) => s.addOpening);
   const updateOpening = useFloorplanStore((s) => s.updateOpening);
+  const updateOpeningLive = useFloorplanStore((s) => s.updateOpeningLive);
   const removeOpening = useFloorplanStore((s) => s.removeOpening);
   const addRoomLabel = useFloorplanStore((s) => s.addRoomLabel);
   const updateRoomLabel = useFloorplanStore((s) => s.updateRoomLabel);
@@ -384,17 +530,25 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const autoRouteAll = useFloorplanStore((s) => s.autoRouteAll);
   const clearRoutes = useFloorplanStore((s) => s.clearRoutes);
   const updateRoute = useFloorplanStore((s) => s.updateRoute);
+  const reassignPowerRoutePanel = useFloorplanStore((s) => s.reassignPowerRoutePanel);
   const updateRouteWaypoint = useFloorplanStore((s) => s.updateRouteWaypoint);
   const addRouteWaypoint = useFloorplanStore((s) => s.addRouteWaypoint);
   const removeRoute = useFloorplanStore((s) => s.removeRoute);
   const setUnderlay = useFloorplanStore((s) => s.setUnderlay);
   const updateUnderlay = useFloorplanStore((s) => s.updateUnderlay);
+  const applyImportedPlan = useFloorplanStore((s) => s.applyImportedPlan);
   const resetEmptyPlan = useFloorplanStore((s) => s.resetEmptyPlan);
-  const loadSampleBuilding = useFloorplanStore((s) => s.loadSampleBuilding);
   const deleteSelected = useFloorplanStore((s) => s.deleteSelected);
 
-  // Panels, Docking & Modals (5 atomic Adobe-style dockable panels!)
+  // Panels, Docking & Cascade Context Menus (object-aware RMB + background RMB)
   const [panelCtxMenu, setPanelCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [entityCtxMenu, setEntityCtxMenu] = useState<{
+    x: number;
+    y: number;
+    worldPt: FloorplanPoint;
+    kind: 'item' | 'wall' | 'column' | 'opening' | 'route' | 'room';
+    id: string;
+  } | null>(null);
   const rmbStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -419,6 +573,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     null
   );
   const [normsModalOpen, setNormsModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
 
@@ -428,13 +583,63 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const [placeRotation, setPlaceRotation] = useState(0);
   const [wallStart, setWallStart] = useState<FloorplanPoint | null>(null);
   const [wallEndSnapHint, setWallEndSnapHint] = useState<{
-    kind: 'corner' | 'tee';
+    kind: WallSnapKind;
     x: number;
     y: number;
   } | null>(null);
-  const clipboardRef = useRef<{ kind: 'item' | 'wall'; id: string } | null>(null);
+  const clipboardRef = useRef<{ items: string[]; walls: string[]; columns?: string[] } | null>(null);
+  const [hasClipboard, setHasClipboard] = useState(false);
   const cursorWorldRef = useRef<FloorplanPoint>({ x: 0, y: 0 });
-  cursorWorldRef.current = cursorWorld;
+  const cursorRafRef = useRef<number | null>(null);
+  const hudCoordSpanRef = useRef<HTMLSpanElement | null>(null);
+  const hudWifiStrongRef = useRef<HTMLElement | null>(null);
+  const hudWifiApRef = useRef<HTMLSpanElement | null>(null);
+  const hudWifiIconWrapRef = useRef<HTMLSpanElement | null>(null);
+  const lastWifiHudTsRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (cursorRafRef.current !== null) {
+        window.cancelAnimationFrame(cursorRafRef.current);
+      }
+    };
+  }, []);
+
+  const mouseConfig = useWorkspacePrefsStore((s) => s.mouseConfig);
+  const hotkeyOverrides = useWorkspacePrefsStore((s) => s.hotkeyOverrides);
+  const cablePalette = useWorkspacePrefsStore((s) => s.cablePalette);
+  const customFloorplanDevices = useWorkspacePrefsStore((s) => s.customFloorplanDevices);
+  const openSettingsModal = useWorkspacePrefsStore((s) => s.openSettingsModal);
+
+  // 2D Marquee box selection & group drag state
+  const [multiSel, setMultiSel] = useState<{
+    itemIds: string[];
+    wallIds: string[];
+    routeIds: string[];
+    roomIds: string[];
+  }>({ itemIds: [], wallIds: [], routeIds: [], roomIds: [] });
+  const multiSelTotal =
+    multiSel.itemIds.length +
+    multiSel.wallIds.length +
+    multiSel.routeIds.length +
+    multiSel.roomIds.length;
+  const clearMultiSel = useCallback(
+    () => setMultiSel({ itemIds: [], wallIds: [], routeIds: [], roomIds: [] }),
+    []
+  );
+  const [marqueeRect, setMarqueeRect] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const marqueeRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const groupDragRef = useRef<{
+    startWorld: FloorplanPoint;
+    origItems: Array<{ id: string; x: number; y: number }>;
+    origWalls: Array<{ id: string; x1: number; y1: number; x2: number; y2: number }>;
+    origRooms: Array<{ id: string; x: number; y: number; polygon?: FloorplanPoint[] }>;
+  } | null>(null);
 
   // Magnetic 200ms wall-snap state (shows animated 200ms ring on wall face, then locks item onto wall!)
   const [wallSnapRing, setWallSnapRing] = useState<{ x: number; y: number; key: string } | null>(
@@ -496,6 +701,16 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   } | null>(null);
 
   const rotateDragRef = useRef<{ itemId: string; cx: number; cy: number } | null>(null);
+  const columnDragRef = useRef<{ columnId: string; offsetX: number; offsetY: number } | null>(null);
+  const columnRotateDragRef = useRef<{ columnId: string; cx: number; cy: number } | null>(null);
+  const openingDragRef = useRef<{
+    openingId: string;
+    wallId: string;
+    mode: 'move' | 'left' | 'right';
+    origOffsetMm: number;
+    origWidthMm: number;
+    startWallOffsetMm: number;
+  } | null>(null);
   const wallCurveDragRef = useRef<{ wallId: string; x1: number; y1: number; x2: number; y2: number } | null>(
     null
   );
@@ -541,6 +756,10 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     const pts: FloorplanPoint[] = [];
     for (const w of live.walls) {
       pts.push({ x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 });
+    }
+    for (const c of live.columns) {
+      const r = Math.max(c.widthMm, c.depthMm) * 0.5;
+      pts.push({ x: c.x - r, y: c.y - r }, { x: c.x + r, y: c.y + r });
     }
     for (const it of live.items) {
       pts.push({ x: it.x, y: it.y });
@@ -633,9 +852,128 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     }
   }, [moveItem, duplicateItem]);
 
-  // Keyboard shortcuts
+  const copyCurrentSelection = useCallback(() => {
+    if (multiSelTotal > 0) {
+      if (multiSel.itemIds.length === 0 && multiSel.wallIds.length === 0) return;
+      clipboardRef.current = { items: [...multiSel.itemIds], walls: [...multiSel.wallIds] };
+      setHasClipboard(true);
+      setToast(
+        `Скопировано объектов: ${multiSel.itemIds.length + multiSel.wallIds.length} (${getHotkeyLabel('paste')} — вставить)`
+      );
+      return;
+    }
+    if (selectedKind === 'item' && selectedId) {
+      const it = items.find((x) => x.id === selectedId);
+      if (it) {
+        clipboardRef.current = { items: [it.id], walls: [] };
+        setHasClipboard(true);
+        setToast(`Скопировано: ${it.label} (${getHotkeyLabel('paste')} — вставить)`);
+      }
+    } else if (selectedKind === 'wall' && selectedId) {
+      clipboardRef.current = { items: [], walls: [selectedId], columns: [] };
+      setHasClipboard(true);
+      setToast(`Стена скопирована (${getHotkeyLabel('paste')} — вставить)`);
+    } else if (selectedKind === 'column' && selectedId) {
+      clipboardRef.current = { items: [], walls: [], columns: [selectedId] };
+      setHasClipboard(true);
+      setToast(`Колонна скопирована (${getHotkeyLabel('paste')} — вставить)`);
+    }
+  }, [multiSel, multiSelTotal, selectedKind, selectedId, items, setToast]);
+
+  const pasteClipboardAt = useCallback(
+    (targetPt?: FloorplanPoint) => {
+      const clip = clipboardRef.current;
+      const clipCols = clip?.columns ?? [];
+      if (!clip || (clip.items.length === 0 && clip.walls.length === 0 && clipCols.length === 0)) return;
+      const pt = targetPt ?? cursorWorldRef.current;
+
+      // Single column paste directly at target point (or +450 mm offset if same spot)
+      if (clipCols.length === 1 && clip.items.length === 0 && clip.walls.length === 0) {
+        const src = columns.find((c) => c.id === clipCols[0]);
+        if (!src) return;
+        const nearSame = Math.hypot(pt.x - src.x, pt.y - src.y) < 40;
+        const dx = nearSame ? src.widthMm + 300 : pt.x - src.x;
+        const dy = nearSame ? 0 : pt.y - src.y;
+        duplicateColumn(src.id, dx, dy);
+        return;
+      }
+
+      // Single item paste with magnetic wall/column/socket-block snapping
+      if (clip.items.length === 1 && clip.walls.length === 0 && clipCols.length === 0) {
+        const src = items.find((x) => x.id === clip.items[0]);
+        if (!src) return;
+        const tpl = resolveFloorplanTemplate(src.templateId);
+        const pasteX = Math.hypot(pt.x - src.x, pt.y - src.y) < 40 ? src.x + 300 : pt.x;
+        const pasteY = Math.hypot(pt.x - src.x, pt.y - src.y) < 40 ? src.y + 300 : pt.y;
+        if (tpl?.isSocketBlockable) {
+          const blkSnap = findSocketBlockSnap(pasteX, pasteY, items, displayMode);
+          if (blkSnap) {
+            const anchor = items.find((i) => i.id === blkSnap.anchorId);
+            if (anchor && !anchor.blockGroupId) {
+              updateItem(anchor.id, { blockGroupId: blkSnap.blockGroupId });
+            }
+            duplicateItem(
+              src.id,
+              blkSnap.x,
+              blkSnap.y,
+              blkSnap.rotationDeg,
+              blkSnap.snappedWallId,
+              blkSnap.blockGroupId
+            );
+            return;
+          }
+        }
+        if (tpl?.wallAttached) {
+          const standoffExtra = displayMode === '2d' ? tpl.depthMm / 2 : tpl.ugoBackMm;
+          const snap = findNearestWallSnap(
+            pasteX,
+            pasteY,
+            walls,
+            standoffExtra,
+            WALL_SNAP_RADIUS_MM,
+            columns
+          );
+          if (snap) {
+            duplicateItem(src.id, snap.x, snap.y, snap.rotationDeg, snap.wallId);
+            return;
+          }
+        }
+        duplicateItem(src.id, pasteX, pasteY, src.rotationDeg);
+        return;
+      }
+
+      // Group or wall paste with consistent offset
+      const dx = 350;
+      const dy = 350;
+      for (const wid of clip.walls) {
+        duplicateWall(wid, dx, dy);
+      }
+      for (const cid of clipCols) {
+        duplicateColumn(cid, dx, dy);
+      }
+      for (const iid of clip.items) {
+        const src = items.find((x) => x.id === iid);
+        if (src) duplicateItem(src.id, src.x + dx, src.y + dy, src.rotationDeg);
+      }
+      setToast(`Вставлено объектов: ${clip.items.length + clip.walls.length + clipCols.length}`);
+    },
+    [items, walls, columns, displayMode, updateItem, duplicateItem, duplicateWall, duplicateColumn, setToast]
+  );
+
+  const deleteMultiSelection = useCallback(() => {
+    if (multiSelTotal === 0) return;
+    for (const id of multiSel.routeIds) removeRoute(id);
+    for (const id of multiSel.itemIds) removeItem(id);
+    for (const id of multiSel.wallIds) removeWall(id);
+    for (const id of multiSel.roomIds) removeRoomLabel(id);
+    clearMultiSel();
+    setToast(`Удалено объектов: ${multiSelTotal}`);
+  }, [multiSel, multiSelTotal, removeRoute, removeItem, removeWall, removeRoomLabel, clearMultiSel, setToast]);
+
+  // Customizable keyboard shortcuts (RU/EN layout-independent)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (useWorkspacePrefsStore.getState().settingsModalOpen) return;
       if (e.key === 'Alt' && itemDragRef.current?.active && !itemDragRef.current.duplicatedMidDrag) {
         e.preventDefault();
         triggerMidDragAltDuplicate();
@@ -648,116 +986,157 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        if (e.code === 'KeyZ') {
-          e.preventDefault();
-          if (e.shiftKey) redo();
-          else undo();
-          return;
-        }
-        if (e.code === 'KeyY') {
-          e.preventDefault();
-          redo();
-          return;
-        }
-        if (e.code === 'KeyS') {
-          e.preventDefault();
-          onManualSave();
-          return;
-        }
-        if (e.code === 'KeyC') {
-          if (selectedKind === 'item' && selectedId) {
-            const it = items.find((x) => x.id === selectedId);
-            if (it) {
-              e.preventDefault();
-              clipboardRef.current = { kind: 'item', id: it.id };
-              setToast(`Скопировано: ${it.label} (Ctrl+V — вставить у курсора)`);
-            }
-          } else if (selectedKind === 'wall' && selectedId) {
-            e.preventDefault();
-            clipboardRef.current = { kind: 'wall', id: selectedId };
-            setToast('Стена скопирована (Ctrl+V — вставить копию)');
-          }
-          return;
-        }
-        if (e.code === 'KeyV') {
-          const clip = clipboardRef.current;
-          if (!clip) return;
-          e.preventDefault();
-          if (clip.kind === 'item') {
-            const src = items.find((x) => x.id === clip.id);
-            if (!src) return;
-            const tpl = resolveFloorplanTemplate(src.templateId);
-            const pt = cursorWorldRef.current;
-            const pasteX = Math.hypot(pt.x - src.x, pt.y - src.y) < 40 ? src.x + 300 : pt.x;
-            const pasteY = Math.hypot(pt.x - src.x, pt.y - src.y) < 40 ? src.y + 300 : pt.y;
-            if (tpl?.isSocketBlockable) {
-              const blkSnap = findSocketBlockSnap(pasteX, pasteY, items, displayMode);
-              if (blkSnap) {
-                const anchor = items.find((i) => i.id === blkSnap.anchorId);
-                if (anchor && !anchor.blockGroupId) {
-                  updateItem(anchor.id, { blockGroupId: blkSnap.blockGroupId });
-                }
-                duplicateItem(
-                  src.id,
-                  blkSnap.x,
-                  blkSnap.y,
-                  blkSnap.rotationDeg,
-                  blkSnap.snappedWallId,
-                  blkSnap.blockGroupId
-                );
-                return;
-              }
-            }
-            if (tpl?.wallAttached) {
-              const standoffExtra = displayMode === '2d' ? tpl.depthMm / 2 : tpl.ugoBackMm;
-              const snap = findNearestWallSnap(pasteX, pasteY, walls, standoffExtra, WALL_SNAP_RADIUS_MM);
-              if (snap) {
-                duplicateItem(src.id, snap.x, snap.y, snap.rotationDeg, snap.wallId);
-                return;
-              }
-            }
-            duplicateItem(src.id, pasteX, pasteY, src.rotationDeg);
-          } else if (clip.kind === 'wall') {
-            duplicateWall(clip.id, 400, 400);
-          }
-          return;
-        }
-        if (e.code === 'KeyD') {
-          if (selectedKind === 'item' && selectedId) {
-            const src = items.find((x) => x.id === selectedId);
-            if (src) {
-              e.preventDefault();
-              duplicateItem(src.id, src.x + 300, src.y + 300, src.rotationDeg);
-            }
-          } else if (selectedKind === 'wall' && selectedId) {
-            e.preventDefault();
-            duplicateWall(selectedId, 400, 400);
-          }
-          return;
-        }
+      if (matchesHotkey(e, 'undo')) {
+        e.preventDefault();
+        undo();
+        return;
       }
-      if (e.code === 'KeyR' && !e.ctrlKey && !e.metaKey) {
+      if (matchesHotkey(e, 'redo')) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (matchesHotkey(e, 'save')) {
+        e.preventDefault();
+        onManualSave();
+        return;
+      }
+      if (matchesHotkey(e, 'copy')) {
+        if (
+          multiSelTotal > 0 ||
+          (selectedId && (selectedKind === 'item' || selectedKind === 'wall' || selectedKind === 'column'))
+        ) {
+          e.preventDefault();
+          copyCurrentSelection();
+        }
+        return;
+      }
+      if (matchesHotkey(e, 'paste')) {
+        if (clipboardRef.current) {
+          e.preventDefault();
+          pasteClipboardAt();
+        }
+        return;
+      }
+      if (matchesHotkey(e, 'duplicate')) {
+        if (selectedKind === 'item' && selectedId) {
+          const src = items.find((x) => x.id === selectedId);
+          if (src) {
+            e.preventDefault();
+            duplicateItem(src.id, src.x + 300, src.y + 300, src.rotationDeg);
+          }
+        } else if (selectedKind === 'wall' && selectedId) {
+          e.preventDefault();
+          duplicateWall(selectedId, 400, 400);
+        } else if (selectedKind === 'column' && selectedId) {
+          e.preventDefault();
+          duplicateColumn(selectedId, 600, 0);
+        }
+        return;
+      }
+      if (matchesHotkey(e, 'rotate90')) {
+        e.preventDefault();
         if (activeTool === 'place') {
           setPlaceRotation((r) => (r + 90) % 360);
+        } else if (activeTool === 'column') {
+          setPlaceRotation((r) => (r + 45) % 360);
         } else if (selectedKind === 'item' && selectedId) {
           const it = items.find((x) => x.id === selectedId);
           if (it && !isLayerLocked(it.layerId)) {
             updateItem(it.id, { rotationDeg: (it.rotationDeg + 90) % 360 });
           }
+        } else if (selectedKind === 'column' && selectedId) {
+          const col = columns.find((x) => x.id === selectedId);
+          if (col && !isLayerLocked('layer-walls')) {
+            updateColumn(col.id, { rotationDeg: (col.rotationDeg + 45) % 360 });
+          }
         }
         return;
       }
-      if (e.key === 'Escape') {
+      if (matchesHotkey(e, 'fitView')) {
+        e.preventDefault();
+        fitView();
+        return;
+      }
+      if (matchesHotkey(e, 'toggleCleanScreen')) {
+        e.preventDefault();
+        const dStore = useDockLayoutStore.getState();
+        const curLayout = dStore.layouts.floorplan;
+        const allCollapsed = Boolean(
+          curLayout && curLayout.groups.every((g) => g.dock === 'collapsed')
+        );
+        dStore.applyPreset('floorplan', allCollapsed ? 'default' : 'clean');
+        return;
+      }
+      if (matchesHotkey(e, 'fpSelect')) {
+        e.preventDefault();
+        setWallStart(null);
+        clearWallSnap();
+        setTool('select');
+        return;
+      }
+      if (matchesHotkey(e, 'fpWall')) {
+        e.preventDefault();
+        clearWallSnap();
+        setTool('wall');
+        return;
+      }
+      if (matchesHotkey(e, 'fpArcWall')) {
+        e.preventDefault();
+        clearWallSnap();
+        setTool('arc-wall');
+        return;
+      }
+      if (matchesHotkey(e, 'fpDoor')) {
+        e.preventDefault();
+        setWallStart(null);
+        setTool('door');
+        return;
+      }
+      if (matchesHotkey(e, 'fpWindow')) {
+        e.preventDefault();
+        setWallStart(null);
+        setTool('window');
+        return;
+      }
+      if (matchesHotkey(e, 'fpRoom')) {
+        e.preventDefault();
+        setWallStart(null);
+        setTool('room');
+        return;
+      }
+      if (matchesHotkey(e, 'fpRoute')) {
+        e.preventDefault();
+        setWallStart(null);
+        setTool('route');
+        return;
+      }
+      if (matchesHotkey(e, 'fpWifiRf')) {
+        e.preventDefault();
+        setShowWifiHeatmap(!useFloorplanStore.getState().showWifiHeatmap);
+        return;
+      }
+      if (matchesHotkey(e, 'fpToggleUgo')) {
+        e.preventDefault();
+        setDisplayMode(displayMode === 'ugo' ? '2d' : 'ugo');
+        return;
+      }
+      if (matchesHotkey(e, 'escape')) {
         setWallStart(null);
         clearWallSnap();
         cancelPendingRoute();
+        clearMultiSel();
         if (activeTool !== 'select') setTool('select');
         else selectEntity(null, null);
         return;
       }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        deleteSelected();
+      if (matchesHotkey(e, 'delete')) {
+        e.preventDefault();
+        if (multiSelTotal > 0) {
+          deleteMultiSelection();
+        } else {
+          deleteSelected();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -768,6 +1147,17 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     onManualSave,
     activeTool,
     selectedKind,
+    selectedId,
+    items,
+    displayMode,
+    multiSelTotal,
+    copyCurrentSelection,
+    pasteClipboardAt,
+    deleteMultiSelection,
+    clearMultiSel,
+    fitView,
+    setDisplayMode,
+    setShowWifiHeatmap,
     selectedId,
     items,
     walls,
@@ -851,11 +1241,33 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
             return nextLock;
           }
         }
+        const lockedCol = columns.find((c) => c.id === wallSnapLocked.wallId);
+        if (lockedCol) {
+          const pr = projectPointOnColumn(raw.x, raw.y, lockedCol);
+          if (pr.dist <= WALL_UNSNAP_RADIUS_MM) {
+            const nextLock = {
+              wallId: lockedCol.id,
+              x: Math.round(pr.x + pr.nx * standoffExtraMm),
+              y: Math.round(pr.y + pr.ny * standoffExtraMm),
+              rotationDeg: pr.faceRotationDeg,
+            };
+            setWallSnapLocked(nextLock);
+            onLocked?.(nextLock);
+            return nextLock;
+          }
+        }
         clearWallSnap();
         return null;
       }
 
-      const cand = findNearestWallSnap(raw.x, raw.y, walls, standoffExtraMm, WALL_SNAP_RADIUS_MM);
+      const cand = findNearestWallSnap(
+        raw.x,
+        raw.y,
+        walls,
+        standoffExtraMm,
+        WALL_SNAP_RADIUS_MM,
+        columns
+      );
       if (!cand) {
         clearWallSnap();
         return null;
@@ -888,7 +1300,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       }
       return null;
     },
-    [walls, wallSnapLocked, clearWallSnap]
+    [walls, columns, wallSnapLocked, clearWallSnap]
   );
 
   const handleWheelRef = useRef<(e: WheelEvent) => void>(() => { });
@@ -930,18 +1342,21 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   };
 
   const handleSvgMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
+    const mCfg = useWorkspacePrefsStore.getState().mouseConfig;
     if (e.button === 2) {
       rmbStartRef.current = { x: e.clientX, y: e.clientY };
-      panRef.current = {
-        active: true,
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        camX: cam.x,
-        camY: cam.y,
-      };
+      if (!mCfg.rmbStrictMenu && mCfg.pan2d === 'lmb-or-rmb') {
+        panRef.current = {
+          active: true,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          camX: cam.x,
+          camY: cam.y,
+        };
+      }
       return;
     }
-    if (e.button === 1) {
+    if (e.button === 1 || (e.button === 0 && e.shiftKey && shouldStartPan2D(e, mCfg))) {
       e.preventDefault();
       panRef.current = {
         active: true,
@@ -957,7 +1372,9 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     const raw = clientToWorld(e.clientX, e.clientY);
     const isWallDrawing = activeTool === 'wall' || activeTool === 'arc-wall';
     const wallSnap =
-      isWallDrawing && !e.shiftKey ? findWallEndpointSnap(raw, walls, undefined, wallStart) : null;
+      isWallDrawing && !e.shiftKey
+        ? findWallEndpointSnap(raw, walls, undefined, wallStart, columns)
+        : null;
     const snapped = wallSnap
       ? { x: wallSnap.x, y: wallSnap.y }
       : snapWorldPoint(raw, e.shiftKey, isWallDrawing ? wallStart : null);
@@ -974,7 +1391,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
         if (len >= 100) {
           const initialCurve =
             activeTool === 'arc-wall'
-              ? Math.round(Math.min(1200, Math.max(350, len * 0.22)))
+              ? Math.round(Math.max(350, len * 0.22))
               : 0;
           addWall(wallStart.x, wallStart.y, snapped.x, snapped.y, initialCurve);
           // Finish chain cleanly when snapping into a T-junction or existing corner, or continue chain in open space
@@ -988,7 +1405,21 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       return;
     }
 
-    if (activeTool === 'door' || activeTool === 'glass-door' || activeTool === 'window') {
+    if (activeTool === 'column') {
+      if (isLayerLocked('layer-walls')) {
+        setToast('Слой «Стены и архитектура» заблокирован');
+        return;
+      }
+      addColumn(snapped.x, snapped.y, placeRotation);
+      return;
+    }
+
+    if (
+      activeTool === 'door' ||
+      activeTool === 'glass-door' ||
+      activeTool === 'window' ||
+      activeTool === 'arch'
+    ) {
       let bestWall: FloorplanWall | null = null;
       let bestProj: ReturnType<typeof projectPointOnWall> | null = null;
       for (const w of walls) {
@@ -1001,7 +1432,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       if (bestWall && bestProj) {
         addOpening(bestWall.id, activeTool, bestProj.offsetMm);
       } else {
-        setToast('Кликните по нарисованной стене, чтобы вставить дверь или окно');
+        setToast('Кликните по нарисованной стене, чтобы вставить дверь, окно или проём');
       }
       return;
     }
@@ -1047,13 +1478,21 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     }
 
     selectEntity(null, null);
-    panRef.current = {
-      active: true,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      camX: cam.x,
-      camY: cam.y,
-    };
+    clearMultiSel();
+    if (activeTool === 'select' && shouldStartMarquee2D(e, mCfg)) {
+      marqueeRef.current = { x1: raw.x, y1: raw.y, x2: raw.x, y2: raw.y };
+      setMarqueeRect({ x1: raw.x, y1: raw.y, x2: raw.x, y2: raw.y });
+      return;
+    }
+    if (shouldStartPan2D(e, mCfg)) {
+      panRef.current = {
+        active: true,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        camX: cam.x,
+        camY: cam.y,
+      };
+    }
   };
 
   const placingTpl = placingTemplateId ? resolveFloorplanTemplate(placingTemplateId) ?? null : null;
@@ -1062,11 +1501,43 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     const raw = clientToWorld(e.clientX, e.clientY);
     const isWallDrawing = activeTool === 'wall' || activeTool === 'arc-wall';
     const drawWallSnap =
-      isWallDrawing && !e.shiftKey ? findWallEndpointSnap(raw, walls, undefined, wallStart) : null;
+      isWallDrawing && !e.shiftKey
+        ? findWallEndpointSnap(raw, walls, undefined, wallStart, columns)
+        : null;
     const snapped = drawWallSnap
       ? { x: drawWallSnap.x, y: drawWallSnap.y }
       : snapWorldPoint(raw, e.shiftKey, isWallDrawing ? wallStart : null);
-    setCursorWorld(snapped);
+    cursorWorldRef.current = snapped;
+
+    // Direct DOM update for coordinate HUD (0 React re-renders on plain mousemove!)
+    if (hudCoordSpanRef.current) {
+      hudCoordSpanRef.current.textContent = `X: ${Math.round(snapped.x)} мм · Y: ${Math.round(snapped.y)} мм · Шаг: `;
+    }
+    if (wifiRadios.length > 0 && hudWifiStrongRef.current) {
+      const nowTs = performance.now();
+      if (nowTs - lastWifiHudTsRef.current >= 55) {
+        lastWifiHudTsRef.current = nowTs;
+        const sample = computeWifiRssiAtPoint(snapped.x, snapped.y, wifiRadios, rfWallSegments, wifiBand);
+        if (sample) {
+          const col =
+            sample.rssiDbm >= -60 ? '#10b981' : sample.rssiDbm >= -72 ? '#f59e0b' : '#ef4444';
+          hudWifiStrongRef.current.textContent = `${sample.rssiDbm} дБм`;
+          hudWifiStrongRef.current.style.color = col;
+          if (hudWifiApRef.current) hudWifiApRef.current.textContent = ` (${sample.bestApLabel})`;
+          if (hudWifiIconWrapRef.current) hudWifiIconWrapRef.current.style.color = col;
+        }
+      }
+    }
+
+    // Only trigger React preview state in active drawing/placement tools (throttled to 1× per animation frame)
+    const needsLiveCursorPreview =
+      isWallDrawing || activeTool === 'column' || activeTool === 'place';
+    if (needsLiveCursorPreview && cursorRafRef.current === null) {
+      cursorRafRef.current = window.requestAnimationFrame(() => {
+        cursorRafRef.current = null;
+        setCursorWorld(cursorWorldRef.current);
+      });
+    }
 
     if (isWallDrawing) {
       setWallEndSnapHint(
@@ -1088,10 +1559,52 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       return;
     }
 
+    if (marqueeRef.current) {
+      marqueeRef.current = { ...marqueeRef.current, x2: raw.x, y2: raw.y };
+      setMarqueeRect({ ...marqueeRef.current });
+      return;
+    }
+
+    if (groupDragRef.current) {
+      const gd = groupDragRef.current;
+      const step = e.shiftKey ? Math.max(1, Math.min(10, gridMm)) : gridMm;
+      const dx = snapToGrid(raw.x - gd.startWorld.x, step);
+      const dy = snapToGrid(raw.y - gd.startWorld.y, step);
+      const itemMap = new Map(gd.origItems.map((o) => [o.id, o]));
+      const wallMap = new Map(gd.origWalls.map((o) => [o.id, o]));
+      const roomMap = new Map(gd.origRooms.map((o) => [o.id, o]));
+      useFloorplanStore.setState((s) => ({
+        items: s.items.map((it) => {
+          const orig = itemMap.get(it.id);
+          return orig ? { ...it, x: orig.x + dx, y: orig.y + dy, snappedWallId: undefined } : it;
+        }),
+        walls: s.walls.map((w) => {
+          const orig = wallMap.get(w.id);
+          return orig
+            ? { ...w, x1: orig.x1 + dx, y1: orig.y1 + dy, x2: orig.x2 + dx, y2: orig.y2 + dy }
+            : w;
+        }),
+        rooms: s.rooms.map((rm) => {
+          const orig = roomMap.get(rm.id);
+          return orig
+            ? {
+                ...rm,
+                x: orig.x + dx,
+                y: orig.y + dy,
+                polygon: orig.polygon?.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+              }
+            : rm;
+        }),
+      }));
+      return;
+    }
+
     if (wallEndDragRef.current) {
       const wd = wallEndDragRef.current;
       const anchor = { x: wd.anchorX, y: wd.anchorY };
-      const snap = !e.shiftKey ? findWallEndpointSnap(raw, walls, wd.wallId, anchor) : null;
+      const snap = !e.shiftKey
+        ? findWallEndpointSnap(raw, walls, wd.wallId, anchor, columns)
+        : null;
       const targetPt = snap
         ? { x: snap.x, y: snap.y }
         : snapWorldPoint(raw, e.shiftKey, anchor);
@@ -1110,8 +1623,66 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       const nx = -dy / len;
       const ny = dx / len;
       const bulge = (raw.x - mx) * nx + (raw.y - my) * ny;
-      const clamped = Math.max(-2800, Math.min(2800, bulge));
-      setWallCurveLive(wc.wallId, clamped);
+      setWallCurveLive(wc.wallId, bulge);
+      return;
+    }
+
+    if (columnDragRef.current) {
+      const cd = columnDragRef.current;
+      const pt = snapWorldPoint(
+        { x: raw.x - cd.offsetX, y: raw.y - cd.offsetY },
+        e.shiftKey
+      );
+      moveColumnLive(cd.columnId, pt.x, pt.y);
+      return;
+    }
+
+    if (columnRotateDragRef.current) {
+      const cr = columnRotateDragRef.current;
+      const rawDeg = (Math.atan2(raw.y - cr.cy, raw.x - cr.cx) * 180) / Math.PI + 90;
+      const snappedDeg = e.shiftKey ? Math.round(rawDeg) : Math.round(rawDeg / 15) * 15;
+      rotateColumnLive(cr.columnId, snappedDeg);
+      return;
+    }
+
+    if (openingDragRef.current) {
+      const od = openingDragRef.current;
+      const hostWall = walls.find((w) => w.id === od.wallId);
+      if (hostWall) {
+        const pr = projectPointOnWall(raw.x, raw.y, hostWall);
+        const step = e.shiftKey ? 10 : 50;
+        const snappedOff = Math.round(pr.offsetMm / step) * step;
+        const wLen = Math.max(600, pr.lengthMm);
+        if (od.mode === 'move') {
+          const halfW = od.origWidthMm * 0.5;
+          const delta = snappedOff - Math.round(od.startWallOffsetMm / step) * step;
+          const nextOff = Math.max(
+            halfW + 30,
+            Math.min(wLen - halfW - 30, od.origOffsetMm + delta)
+          );
+          updateOpeningLive(od.openingId, { offsetMm: nextOff });
+        } else if (od.mode === 'left') {
+          const rightEdge = od.origOffsetMm + od.origWidthMm * 0.5;
+          const minLeft = Math.max(30, rightEdge - 4000);
+          const maxLeft = rightEdge - 500;
+          const leftEdge = Math.max(minLeft, Math.min(maxLeft, snappedOff));
+          const nextW = Math.max(500, Math.min(4000, Math.round(rightEdge - leftEdge)));
+          updateOpeningLive(od.openingId, {
+            widthMm: nextW,
+            offsetMm: Math.round((leftEdge + rightEdge) * 0.5),
+          });
+        } else if (od.mode === 'right') {
+          const leftEdge = od.origOffsetMm - od.origWidthMm * 0.5;
+          const minRight = leftEdge + 500;
+          const maxRight = Math.min(wLen - 30, leftEdge + 4000);
+          const rightEdge = Math.max(minRight, Math.min(maxRight, snappedOff));
+          const nextW = Math.max(500, Math.min(4000, Math.round(rightEdge - leftEdge)));
+          updateOpeningLive(od.openingId, {
+            widthMm: nextW,
+            offsetMm: Math.round((leftEdge + rightEdge) * 0.5),
+          });
+        }
+      }
       return;
     }
 
@@ -1125,7 +1696,9 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
 
     if (roomVertexDragRef.current) {
       const rv = roomVertexDragRef.current;
-      const wallSnap = !e.shiftKey ? findWallEndpointSnap(raw, walls) : null;
+      const wallSnap = !e.shiftKey
+        ? findWallEndpointSnap(raw, walls, undefined, null, columns)
+        : null;
       const pt = wallSnap ? { x: wallSnap.x, y: wallSnap.y } : snapWorldPoint(raw, e.shiftKey);
       updateRoomVertexLive(rv.roomId, rv.vertexIdx, pt);
       return;
@@ -1192,7 +1765,67 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     panRef.current = null;
     wpDragRef.current = null;
     rotateDragRef.current = null;
+    columnDragRef.current = null;
+    columnRotateDragRef.current = null;
+    openingDragRef.current = null;
     wallCurveDragRef.current = null;
+    if (groupDragRef.current) {
+      groupDragRef.current = null;
+      document.body.style.cursor = 'auto';
+    }
+    if (marqueeRef.current) {
+      const mq = marqueeRef.current;
+      marqueeRef.current = null;
+      setMarqueeRect(null);
+      const minX = Math.min(mq.x1, mq.x2);
+      const maxX = Math.max(mq.x1, mq.x2);
+      const minY = Math.min(mq.y1, mq.y2);
+      const maxY = Math.max(mq.y1, mq.y2);
+      if (maxX - minX > 30 || maxY - minY > 30) {
+        const st = useFloorplanStore.getState();
+        const inBox = (x: number, y: number) => x >= minX && x <= maxX && y >= minY && y <= maxY;
+        const hitItems = st.items
+          .filter((it) => isLayerVisible(it.layerId) && !isLayerLocked(it.layerId) && inBox(it.x, it.y))
+          .map((it) => it.id);
+        const hitWalls = isLayerVisible('layer-walls') && !isLayerLocked('layer-walls')
+          ? st.walls
+              .filter((w) => {
+                const mid = getWallMidpoint(w);
+                return inBox(mid.x, mid.y) || (inBox(w.x1, w.y1) && inBox(w.x2, w.y2));
+              })
+              .map((w) => w.id)
+          : [];
+        const hitRooms = isLayerVisible('layer-rooms') && !isLayerLocked('layer-rooms')
+          ? st.rooms.filter((rm) => inBox(rm.x, rm.y)).map((rm) => rm.id)
+          : [];
+        const hitRoutes = st.routes
+          .filter((rt) => {
+            const dst = st.items.find((i) => i.id === rt.toItemId);
+            if (!isLayerVisible(rt.layerId || dst?.layerId)) return false;
+            const pts = getRouteFullPoints(rt, st.items);
+            return pts.some((p) => inBox(p.x, p.y));
+          })
+          .map((rt) => rt.id);
+
+        const total = hitItems.length + hitWalls.length + hitRooms.length + hitRoutes.length;
+        if (total === 1) {
+          clearMultiSel();
+          if (hitItems.length === 1) selectEntity('item', hitItems[0]);
+          else if (hitWalls.length === 1) selectEntity('wall', hitWalls[0]);
+          else if (hitRooms.length === 1) selectEntity('room', hitRooms[0]);
+          else if (hitRoutes.length === 1) selectEntity('route', hitRoutes[0]);
+        } else if (total > 1) {
+          selectEntity(null, null);
+          setMultiSel({
+            itemIds: hitItems,
+            wallIds: hitWalls,
+            routeIds: hitRoutes,
+            roomIds: hitRooms,
+          });
+          setToast(`Выделено рамкой объектов: ${total}`);
+        }
+      }
+    }
     if (roomVertexDragRef.current) {
       roomVertexDragRef.current = null;
       document.body.style.cursor = 'auto';
@@ -1229,6 +1862,26 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       return;
     }
 
+    // Group drag when grabbing any item inside an active marquee multi-selection
+    if (activeTool === 'select' && multiSelTotal > 1 && multiSel.itemIds.includes(item.id)) {
+      commitHistory();
+      groupDragRef.current = {
+        startWorld: clientToWorld(e.clientX, e.clientY),
+        origItems: items
+          .filter((x) => multiSel.itemIds.includes(x.id))
+          .map((x) => ({ id: x.id, x: x.x, y: x.y })),
+        origWalls: walls
+          .filter((w) => multiSel.wallIds.includes(w.id))
+          .map((w) => ({ id: w.id, x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 })),
+        origRooms: rooms
+          .filter((r) => multiSel.roomIds.includes(r.id))
+          .map((r) => ({ id: r.id, x: r.x, y: r.y, polygon: r.polygon?.map((p) => ({ ...p })) })),
+      };
+      document.body.style.cursor = 'grabbing';
+      return;
+    }
+
+    clearMultiSel();
     selectEntity('item', item.id);
     if (activeTool !== 'select') return;
 
@@ -1307,7 +1960,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     }
     if (tpl?.wallAttached) {
       const standoffExtra = displayMode === '2d' ? tpl.depthMm / 2 : tpl.ugoBackMm;
-      const snap = findNearestWallSnap(raw.x, raw.y, walls, standoffExtra, WALL_SNAP_RADIUS_MM);
+      const snap = findNearestWallSnap(raw.x, raw.y, walls, standoffExtra, WALL_SNAP_RADIUS_MM, columns);
       if (snap) {
         addItem(tplId, snap.x, snap.y, snap.rotationDeg, snap.wallId);
         return;
@@ -1343,6 +1996,13 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     };
     reader.readAsDataURL(file);
     e.target.value = '';
+  };
+
+  const handleExportXlsx = () => {
+    setFileMenuOpen(false);
+    const plan = useFloorplanStore.getState().exportFloorplanProject();
+    const fname = exportFloorplanXlsx(plan);
+    setToast(`Смета по 2D-плану выгружена: ${fname}`);
   };
 
   const handleExportSvg = () => {
@@ -1395,18 +2055,27 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     setToast('2D-план ГОСТ экспортирован в PNG');
   };
 
-  // Filtered catalog (uses VISIBLE_FLOORPLAN_CATALOG grouped by subCategory)
+  // Filtered catalog (built-in + custom devices from Cable Palette settings)
   const filteredCatalog = useMemo(() => {
+    const all = [
+      ...VISIBLE_FLOORPLAN_CATALOG,
+      ...buildCustomFloorplanTemplates(customFloorplanDevices),
+    ];
     const q = catalogSearch.trim().toLowerCase();
-    if (!q) return VISIBLE_FLOORPLAN_CATALOG;
-    return VISIBLE_FLOORPLAN_CATALOG.filter(
+    if (!q) return all;
+    return all.filter(
       (t) =>
         t.name.toLowerCase().includes(q) ||
         t.shortName.toLowerCase().includes(q) ||
         t.subCategory.toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q)
     );
-  }, [catalogSearch]);
+  }, [catalogSearch, customFloorplanDevices]);
+
+  const economySavings = useMemo(
+    () => computeEconomySavingsMeters(routes, items, ceilingHeightMm),
+    [routes, items, ceilingHeightMm]
+  );
 
   // Visible items filtered by active CAD layers
   const visibleItems = useMemo(
@@ -1414,35 +2083,100 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
     [items, isLayerVisible]
   );
 
-  // Opaque wall segments for procedural IP camera obstacle raycasting (sees cleanly through glass & windows!)
+  // Opaque wall & column segments for procedural IP camera obstacle raycasting (sees cleanly through glass & windows!)
   const opaqueCameraSegments = useMemo(
-    () => extractCameraOpaqueSegments(walls, openings),
-    [walls, openings]
+    () => extractCameraOpaqueSegments(walls, openings, columns),
+    [walls, openings, columns]
   );
 
-  // Physical Wi-Fi RF engine (FSPL + wall attenuation for 5 GHz / 2.4 GHz)
+  // Physical Wi-Fi RF engine (FSPL + wall/column attenuation for 5 GHz / 2.4 GHz)
   const wifiRadios = useMemo(
     () => extractWifiRadios(visibleItems, wifiBand),
     [visibleItems, wifiBand]
   );
   const rfWallSegments = useMemo(
-    () => extractRfWallSegments(walls, openings),
-    [walls, openings]
+    () => extractRfWallSegments(walls, openings, columns),
+    [walls, openings, columns]
   );
   const wifiHeatmap = useMemo(
     () =>
       showWifiHeatmap
-        ? renderWifiHeatmapDataUrl(visibleItems, walls, openings, wifiBand)
+        ? renderWifiHeatmapDataUrl(visibleItems, walls, openings, wifiBand, columns)
         : null,
-    [showWifiHeatmap, visibleItems, walls, openings, wifiBand]
+    [showWifiHeatmap, visibleItems, walls, openings, wifiBand, columns]
   );
-  const cursorWifi = useMemo(
-    () =>
-      wifiRadios.length > 0
-        ? computeWifiRssiAtPoint(cursorWorld.x, cursorWorld.y, wifiRadios, rfWallSegments, wifiBand)
-        : null,
-    [cursorWorld.x, cursorWorld.y, wifiRadios, rfWallSegments, wifiBand]
+
+  // Single-pass wall geometry cache & batched SVG paths with real geometric opening cutouts
+  const wallsRenderCache = useMemo(
+    () => buildAllWallsRenderCache(walls, openings),
+    [walls, openings]
   );
+
+  // Cached IP camera FOV visibility polygons (raycasts run ONLY when cameras/walls/columns change)
+  const cameraFovPaths = useMemo(() => {
+    if (!showCamFov) return [];
+    const list: Array<{ id: string; d: string }> = [];
+    for (const camItem of visibleItems) {
+      if (camItem.kind !== 'cam-dome' && camItem.kind !== 'cam-bullet') continue;
+      const cabSegs = extractCabinetObstacleSegmentsForCamera(camItem, visibleItems);
+      const allObs =
+        cabSegs.length > 0 ? [...opaqueCameraSegments, ...cabSegs] : opaqueCameraSegments;
+      const polyPath = computeCameraVisibilityPath(
+        camItem.x,
+        camItem.y,
+        camItem.rotationDeg,
+        camItem.camFovDeg ?? 85,
+        (camItem.camRangeM ?? 6) * 1000,
+        allObs
+      );
+      list.push({ id: camItem.id, d: polyPath });
+    }
+    return list;
+  }, [showCamFov, visibleItems, opaqueCameraSegments]);
+
+  // Precomputed cable routes (O(1) endpoint lookup + cached polyline strings & palette colors)
+  const preparedRoutes = useMemo(() => {
+    const itemById = new Map(items.map((i) => [i.id, i]));
+    const out: Array<{
+      route: (typeof routes)[number];
+      polyStr: string;
+      color: string;
+      outlineColor?: string;
+      dash?: string;
+    }> = [];
+    for (const rt of routes) {
+      const dst = itemById.get(rt.toItemId);
+      const effLayerId = rt.layerId || dst?.layerId;
+      if (!isLayerVisible(effLayerId)) continue;
+      const pts = getRouteFullPoints(rt, items);
+      if (pts.length < 2) continue;
+      const rStroke = resolveFloorplanRouteStroke(
+        rt,
+        items,
+        isLight,
+        cablePalette,
+        customFloorplanDevices
+      );
+      out.push({
+        route: rt,
+        polyStr: pts.map((p) => `${p.x},${p.y}`).join(' '),
+        color: rStroke.color,
+        outlineColor: rStroke.outlineColor,
+        dash: rStroke.dash,
+      });
+    }
+    return out;
+  }, [routes, items, isLayerVisible, isLight, cablePalette, customFloorplanDevices]);
+
+  // Ref-bridges so memoized SVG layers always invoke latest handlers without breaking memoization
+  const handleItemMouseDownRef = useRef(handleItemMouseDown);
+  handleItemMouseDownRef.current = handleItemMouseDown;
+  const clientToWorldRef = useRef(clientToWorld);
+  clientToWorldRef.current = clientToWorld;
+  const snapWorldPointRef = useRef(snapWorldPoint);
+  snapWorldPointRef.current = snapWorldPoint;
+  const onOpenNestedContainerRef = useRef(onOpenNestedContainer);
+  onOpenNestedContainerRef.current = onOpenNestedContainer;
 
   // Multi-gang socket block groups (for rendering outer frame in 2D mode)
   const socketBlockFrames = useMemo(() => {
@@ -1593,7 +2327,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
 
   const layerCounts = useMemo(() => {
     const map = new Map<string, number>();
-    map.set('layer-walls', walls.length + openings.length);
+    map.set('layer-walls', walls.length + columns.length + openings.length);
     map.set('layer-rooms', rooms.length);
     map.set('layer-underlay', underlay ? 1 : 0);
     for (const it of items) {
@@ -1601,10 +2335,12 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       map.set(lid, (map.get(lid) ?? 0) + 1);
     }
     return map;
-  }, [walls, openings, rooms, underlay, items]);
+  }, [walls, columns, openings, rooms, underlay, items]);
 
   const selectedWall =
     selectedKind === 'wall' ? walls.find((w) => w.id === selectedId) ?? null : null;
+  const selectedColumn =
+    selectedKind === 'column' ? columns.find((c) => c.id === selectedId) ?? null : null;
   const selectedOpening =
     selectedKind === 'opening' ? openings.find((o) => o.id === selectedId) ?? null : null;
   const selectedRoom =
@@ -1628,6 +2364,252 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
   const wallsVisible = isLayerVisible('layer-walls');
   const roomsVisible = isLayerVisible('layer-rooms');
   const underlayVisible = isLayerVisible('layer-underlay');
+
+  // LOD threshold: hide tiny illegible wall dimensions when zoomed far out (< ~34 screen px)
+  const minDimChordMm = Math.max(400, Math.round((cam.w / 1100) * 34));
+
+  // Memoized Pass 1 + Pass 2 + Pass 2.5 batched wall geometry (6-10 <path> total instead of 1000+!)
+  const wallsBatchedVisualLayer = useMemo(() => {
+    if (!wallsVisible || wallsRenderCache.entries.length === 0) return null;
+    const matOrder: WallMaterial[] = ['glass', 'drywall', 'brick', 'concrete'];
+    const hatchByMat: Record<WallMaterial, string> = {
+      glass: 'url(#gost-hatch-glass)',
+      drywall: 'url(#gost-hatch-drywall)',
+      brick: 'url(#gost-hatch-brick)',
+      concrete: 'url(#gost-hatch-concrete)',
+    };
+    return (
+      <g pointerEvents="none">
+        {matOrder.map((mat) => {
+          const d = wallsRenderCache.outlineByMat[mat];
+          if (!d) return null;
+          const outlineColor = mat === 'glass' ? '#0ea5e9' : wallOutlineStroke;
+          const outerStrokeW = mat === 'glass' ? 34 : 44;
+          return (
+            <path
+              key={`w-out-batch-${mat}`}
+              d={d}
+              fill="none"
+              stroke={outlineColor}
+              strokeWidth={outerStrokeW}
+              strokeLinecap="butt"
+              strokeLinejoin="miter"
+              strokeMiterlimit={10}
+            />
+          );
+        })}
+        {matOrder.map((mat) => {
+          const d = wallsRenderCache.fillByMat[mat];
+          if (!d) return null;
+          return (
+            <path
+              key={`w-fill-batch-${mat}`}
+              d={d}
+              fill={hatchByMat[mat]}
+              fillRule="nonzero"
+              stroke="none"
+            />
+          );
+        })}
+        {wallsRenderCache.seamNormalD && (
+          <path
+            d={wallsRenderCache.seamNormalD}
+            fill="none"
+            stroke={wallOutlineStroke}
+            strokeWidth={22}
+            strokeLinecap="butt"
+          />
+        )}
+        {wallsRenderCache.seamGlassD && (
+          <path
+            d={wallsRenderCache.seamGlassD}
+            fill="none"
+            stroke="#0ea5e9"
+            strokeWidth={17}
+            strokeLinecap="butt"
+          />
+        )}
+      </g>
+    );
+  }, [wallsVisible, wallsRenderCache, wallOutlineStroke]);
+
+  // Memoized static cable routes layer (zero React reconciliation during pan/zoom/hover!)
+  const staticRoutesLayer = useMemo(() => {
+    if (preparedRoutes.length === 0) return null;
+    const outlineStrokeW = routeStrokeMm + Math.max(3, Math.round(routeStrokeMm * 0.25));
+    const hitStrokeW = Math.max(46, routeStrokeMm * 3);
+    return (
+      <g>
+        {preparedRoutes.map(({ route: rt, polyStr, color, outlineColor, dash }) => {
+          const isSel = selectedKind === 'route' && selectedId === rt.id;
+          const strokeW = isSel ? Math.max(16, Math.round(routeStrokeMm * 1.35)) : routeStrokeMm;
+          return (
+            <g key={rt.id}>
+              <polyline
+                points={polyStr}
+                fill="none"
+                stroke="transparent"
+                strokeWidth={hitStrokeW}
+                style={{ cursor: 'pointer' }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  selectEntity('route', rt.id);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  const raw = clientToWorldRef.current(e.clientX, e.clientY);
+                  const snapped = snapWorldPointRef.current(raw, e.shiftKey);
+                  addRouteWaypoint(rt.id, rt.waypoints.length, snapped);
+                }}
+              />
+              {!isSel && outlineColor && (
+                <polyline
+                  points={polyStr}
+                  fill="none"
+                  stroke={outlineColor}
+                  strokeOpacity={0.5}
+                  strokeWidth={outlineStrokeW}
+                  strokeDasharray={dash}
+                  strokeLinejoin="miter"
+                  strokeLinecap="round"
+                  pointerEvents="none"
+                />
+              )}
+              <polyline
+                points={polyStr}
+                fill="none"
+                stroke={isSel ? '#3b82f6' : color}
+                strokeWidth={strokeW}
+                strokeDasharray={dash}
+                strokeLinejoin="miter"
+                strokeLinecap="round"
+                pointerEvents="none"
+              />
+            </g>
+          );
+        })}
+      </g>
+    );
+  }, [preparedRoutes, routeStrokeMm, selectedKind, selectedId, selectEntity, addRouteWaypoint]);
+
+  // Memoized items layer (450+ UGO/2D symbols stay completely frozen during zoom/pan/cursor movement!)
+  const itemsVisualLayer = useMemo(() => {
+    return (
+      <g>
+        {items.map((item) => {
+          if (!isLayerVisible(item.layerId)) return null;
+          const tpl = resolveFloorplanTemplate(item.templateId);
+          const layerObj = item.layerId ? layerMap.get(item.layerId) : null;
+          const accent = layerObj?.color || tpl?.accentColor || '#3b82f6';
+          const isSel = selectedKind === 'item' && selectedId === item.id;
+          const isPendingSrc = pendingRouteFromId === item.id;
+          const isContainer = Boolean(tpl?.isContainer);
+          const locked = isLayerLocked(item.layerId);
+
+          const rotRad = ((item.rotationDeg - 90) * Math.PI) / 180;
+          const handleDist = Math.max(360, Math.max(item.widthMm, item.depthMm) * 0.55 + 160);
+          const hx = item.x + Math.cos(rotRad) * handleDist;
+          const hy = item.y + Math.sin(rotRad) * handleDist;
+
+          return (
+            <g key={item.id}>
+              <g
+                role="button"
+                aria-label={item.label}
+                style={{
+                  cursor: locked
+                    ? 'not-allowed'
+                    : activeTool === 'route'
+                      ? 'crosshair'
+                      : 'pointer',
+                }}
+                onMouseDown={(e) => handleItemMouseDownRef.current(e, item)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (isContainer) {
+                    onOpenNestedContainerRef.current(item);
+                  }
+                }}
+              >
+                <FloorplanItemVisual
+                  item={item}
+                  accentColor={accent}
+                  displayMode={displayMode}
+                  showWifiCoverage={showWifiCoverage}
+                  isLight={isLight}
+                  selected={isSel || isPendingSrc}
+                />
+                <text
+                  x={item.x}
+                  y={item.y + (isContainer ? 340 : 235)}
+                  textAnchor="middle"
+                  fontSize={isContainer ? 175 : 140}
+                  fontWeight={700}
+                  fill={isSel ? '#3b82f6' : isLight ? '#0f172a' : '#f1f5f9'}
+                  pointerEvents="none"
+                >
+                  {item.label}
+                </text>
+              </g>
+
+              {isSel && !locked && activeTool === 'select' && (
+                <g>
+                  <line
+                    x1={item.x}
+                    y1={item.y}
+                    x2={hx}
+                    y2={hy}
+                    stroke="#3b82f6"
+                    strokeWidth={18}
+                    strokeDasharray="45 35"
+                    pointerEvents="none"
+                  />
+                  <circle
+                    cx={hx}
+                    cy={hy}
+                    r={92}
+                    fill="#2563eb"
+                    stroke="#ffffff"
+                    strokeWidth={24}
+                    style={{ cursor: 'grab' }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      rotateDragRef.current = { itemId: item.id, cx: item.x, cy: item.y };
+                    }}
+                  >
+                    <title>Потяните, чтобы повернуть (шаг 15°, Shift — плавно 1°)</title>
+                  </circle>
+                  <text
+                    x={hx}
+                    y={hy - 135}
+                    textAnchor="middle"
+                    fontSize={125}
+                    fontWeight={700}
+                    fill="#3b82f6"
+                    pointerEvents="none"
+                  >
+                    {item.rotationDeg}°
+                  </text>
+                </g>
+              )}
+            </g>
+          );
+        })}
+      </g>
+    );
+  }, [
+    items,
+    layerMap,
+    isLayerVisible,
+    isLayerLocked,
+    displayMode,
+    showWifiCoverage,
+    isLight,
+    selectedKind,
+    selectedId,
+    pendingRouteFromId,
+    activeTool,
+  ]);
 
   return (
     <div className="fp-shell">
@@ -1725,6 +2707,24 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
             </button>
             <button
               type="button"
+              className={`seg-btn ${activeTool === 'column' ? 'active' : ''}`}
+              onClick={() => {
+                setWallStart(null);
+                clearWallSnap();
+                setTool('column');
+              }}
+              title="Поставить несущую колонну (прямоугольную или круглую, ЖБ / кирпич)"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
+                <rect x="3" y="3" width="10" height="10" />
+                <line x1="3" y1="8" x2="8" y2="3" strokeWidth="1.1" />
+                <line x1="3" y1="13" x2="13" y2="3" strokeWidth="1.1" />
+                <line x1="8" y1="13" x2="13" y2="8" strokeWidth="1.1" />
+              </svg>
+              Колонна
+            </button>
+            <button
+              type="button"
               className={`seg-btn ${activeTool === 'door' ? 'active' : ''}`}
               onClick={() => {
                 setWallStart(null);
@@ -1765,6 +2765,23 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
             </button>
             <button
               type="button"
+              className={`seg-btn ${activeTool === 'arch' ? 'active' : ''}`}
+              onClick={() => {
+                setWallStart(null);
+                setTool('arch');
+              }}
+              title="Вставить пустой проём / арку (разрыв стены без дверного полотна, 0 дБ RF)"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
+                <line x1="2" y1="3" x2="2" y2="13" />
+                <line x1="14" y1="3" x2="14" y2="13" />
+                <line x1="4" y1="5" x2="12" y2="5" strokeDasharray="2 2" strokeWidth="1.2" />
+                <line x1="4" y1="11" x2="12" y2="11" strokeDasharray="2 2" strokeWidth="1.2" />
+              </svg>
+              Проём
+            </button>
+            <button
+              type="button"
               className={`seg-btn ${activeTool === 'room' ? 'active' : ''}`}
               onClick={() => {
                 setWallStart(null);
@@ -1800,6 +2817,16 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
           >
             <Sparkles size={13} />
             Авто
+          </button>
+
+          <button
+            type="button"
+            className="tool-btn"
+            onClick={() => setImportModalOpen(true)}
+            title="Импорт векторного или растрового плана (DXF, DWG, PDF, VSDX, SVG, PNG, JPG)"
+          >
+            <FileUp size={13} />
+            Импорт
           </button>
 
           <button
@@ -1894,7 +2921,18 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
               <ChevronDown size={13} />
             </button>
             {fileMenuOpen && (
-              <div className="file-dropdown-menu" style={{ right: 0, minWidth: 256 }}>
+              <div className="file-dropdown-menu" style={{ right: 0, minWidth: 278 }}>
+                <button
+                  type="button"
+                  className="ctx-menu-item primary"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setImportModalOpen(true);
+                  }}
+                >
+                  <FileUp size={14} />
+                  <span>Импорт плана (DXF / DWG / PDF / VSDX / PNG)...</span>
+                </button>
                 <button
                   type="button"
                   className="ctx-menu-item"
@@ -1904,21 +2942,13 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                   }}
                 >
                   <Upload size={14} />
-                  <span>Загрузить подложку плана (PNG / JPG)</span>
-                </button>
-                <button
-                  type="button"
-                  className="ctx-menu-item"
-                  onClick={() => {
-                    setFileMenuOpen(false);
-                    loadSampleBuilding();
-                    window.setTimeout(() => fitView(), 40);
-                  }}
-                >
-                  <Building2 size={14} />
-                  <span>Загрузить шаблон «Условное здание»</span>
+                  <span>Только подложка плана (PNG / JPG)</span>
                 </button>
                 <div className="ctx-menu-sep" />
+                <button type="button" className="ctx-menu-item primary" onClick={handleExportXlsx}>
+                  <FileSpreadsheet size={14} />
+                  <span>Смета и кабельный журнал (.xlsx)</span>
+                </button>
                 <button type="button" className="ctx-menu-item" onClick={handleExportSvg}>
                   <FileCode2 size={14} />
                   <span>Экспорт чертежа ГОСТ (SVG)</span>
@@ -2518,6 +3548,106 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                 </div>
 
                 <div className="form-section">
+                  <div className="section-label">Новая колонна</div>
+                  <div className="segmented" style={{ marginBottom: 6 }}>
+                    <button
+                      type="button"
+                      className={`seg-btn ${columnShape === 'rect' ? 'active' : ''}`}
+                      onClick={() =>
+                        setColumnSettings('rect', columnWidthMm, columnDepthMm, columnMaterial)
+                      }
+                    >
+                      Прямоугольная
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${columnShape === 'round' ? 'active' : ''}`}
+                      onClick={() =>
+                        setColumnSettings('round', columnWidthMm, columnWidthMm, columnMaterial)
+                      }
+                    >
+                      Круглая
+                    </button>
+                  </div>
+                  {columnShape === 'round' ? (
+                    <label className="field-label">
+                      Диаметр (мм)
+                      <input
+                        type="number"
+                        className="text-input"
+                        min={150}
+                        max={3000}
+                        step={50}
+                        value={columnWidthMm}
+                        onChange={(e) => {
+                          const d = Number(e.target.value) || 500;
+                          setColumnSettings('round', d, d, columnMaterial);
+                        }}
+                      />
+                    </label>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <label className="field-label">
+                        Ширина (мм)
+                        <input
+                          type="number"
+                          className="text-input"
+                          min={150}
+                          max={3000}
+                          step={50}
+                          value={columnWidthMm}
+                          onChange={(e) =>
+                            setColumnSettings(
+                              'rect',
+                              Number(e.target.value) || 500,
+                              columnDepthMm,
+                              columnMaterial
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="field-label">
+                        Глубина (мм)
+                        <input
+                          type="number"
+                          className="text-input"
+                          min={150}
+                          max={3000}
+                          step={50}
+                          value={columnDepthMm}
+                          onChange={(e) =>
+                            setColumnSettings(
+                              'rect',
+                              columnWidthMm,
+                              Number(e.target.value) || 500,
+                              columnMaterial
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+                  )}
+                  <label className="field-label">
+                    Материал колонны
+                    <select
+                      className="select-input"
+                      value={columnMaterial}
+                      onChange={(e) =>
+                        setColumnSettings(
+                          columnShape,
+                          columnWidthMm,
+                          columnDepthMm,
+                          e.target.value as ColumnMaterial
+                        )
+                      }
+                    >
+                      <option value="concrete">Бетон / ЖБ (несущая)</option>
+                      <option value="brick">Кирпич (кладка)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="form-section">
                   <div className="section-label">Физика Wi-Fi и камеры</div>
                   <label className="check-row">
                     <input
@@ -2661,6 +3791,46 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                   />
                   <span>Пускать линии напрямую</span>
                 </label>
+
+                <label
+                  className="check-row"
+                  style={{ fontSize: 11 }}
+                  title="Эконом-монтаж: 1 кабель UTP (8 жил) расщепляется на 2 порта 2×RJ-45 по 100 Мбит/с (4+4 жилы T568B)"
+                >
+                  <input
+                    type="checkbox"
+                    checked={economySplit100M}
+                    onChange={(e) => setEconomySplit100M(e.target.checked)}
+                  />
+                  <span>Эконом 2×100М (1 UTP на 2×RJ-45)</span>
+                </label>
+
+                {economySavings.splitCount > 0 && (
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      padding: '5px 7px',
+                      borderRadius: 6,
+                      background: 'rgba(16, 185, 129, 0.12)',
+                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                      color: '#10b981',
+                      lineHeight: 1.35,
+                    }}
+                  >
+                    Сплит 4+4ж: <strong>{economySavings.splitCount}</strong> линий · экономия{' '}
+                    <strong>~{economySavings.savedMeters} м</strong> UTP
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  className="secondary-btn full"
+                  onClick={() => openSettingsModal('cables', 'floorplan')}
+                  title="Настроить цвета кабелей по типам устройств и добавить кастомные устройства"
+                >
+                  <Palette size={13} />
+                  Палитра кабелей и свои устройства
+                </button>
 
                 <label className="field-label">
                   Толщина линий ({routeStrokeMm} мм)
@@ -2895,6 +4065,149 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
               const st = rmbStartRef.current;
               rmbStartRef.current = null;
               if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 6) return;
+              const worldPt = clientToWorld(e.clientX, e.clientY);
+
+              // 1. Check visible equipment items
+              let hitItem: FloorplanItem | null = null;
+              let bestItemDist = Infinity;
+              for (const it of visibleItems) {
+                const rad = Math.max(190, Math.max(it.widthMm, it.depthMm) * 0.55);
+                const d = Math.hypot(worldPt.x - it.x, worldPt.y - it.y);
+                if (d <= rad && d < bestItemDist) {
+                  bestItemDist = d;
+                  hitItem = it;
+                }
+              }
+              if (hitItem) {
+                selectEntity('item', hitItem.id);
+                setPanelCtxMenu(null);
+                setEntityCtxMenu({ x: e.clientX, y: e.clientY, worldPt, kind: 'item', id: hitItem.id });
+                return;
+              }
+
+              // 2. Check visible cable routes (point-to-segment distance <= 140 mm)
+              let hitRouteId: string | null = null;
+              let bestRouteDist = 140;
+              for (const rt of routes) {
+                const dst = items.find((i) => i.id === rt.toItemId);
+                if (!isLayerVisible(rt.layerId || dst?.layerId)) continue;
+                const pts = getRouteFullPoints(rt, items);
+                for (let i = 1; i < pts.length; i++) {
+                  const a = pts[i - 1];
+                  const b = pts[i];
+                  const dx = b.x - a.x;
+                  const dy = b.y - a.y;
+                  const lenSq = dx * dx + dy * dy || 1;
+                  const t = Math.max(0, Math.min(1, ((worldPt.x - a.x) * dx + (worldPt.y - a.y) * dy) / lenSq));
+                  const d = Math.hypot(worldPt.x - (a.x + t * dx), worldPt.y - (a.y + t * dy));
+                  if (d < bestRouteDist) {
+                    bestRouteDist = d;
+                    hitRouteId = rt.id;
+                  }
+                }
+              }
+              if (hitRouteId) {
+                selectEntity('route', hitRouteId);
+                setPanelCtxMenu(null);
+                setEntityCtxMenu({ x: e.clientX, y: e.clientY, worldPt, kind: 'route', id: hitRouteId });
+                return;
+              }
+
+              // 3. Check room label anchor
+              if (roomsVisible) {
+                let hitRoomId: string | null = null;
+                let bestRmDist = 380;
+                for (const rm of rooms) {
+                  const d = Math.hypot(worldPt.x - rm.x, worldPt.y - rm.y);
+                  if (d < bestRmDist) {
+                    bestRmDist = d;
+                    hitRoomId = rm.id;
+                  }
+                }
+                if (hitRoomId) {
+                  selectEntity('room', hitRoomId);
+                  setPanelCtxMenu(null);
+                  setEntityCtxMenu({ x: e.clientX, y: e.clientY, worldPt, kind: 'room', id: hitRoomId });
+                  return;
+                }
+              }
+
+              // 3.4 Check openings (doors & windows) before walls/columns
+              if (wallsVisible) {
+                let hitOpId: string | null = null;
+                let bestOpDist = Infinity;
+                for (const op of openings) {
+                  const hostW = walls.find((w) => w.id === op.wallId);
+                  if (!hostW) continue;
+                  const sample = sampleWallAtOffset(hostW, op.offsetMm);
+                  const d = Math.hypot(worldPt.x - sample.x, worldPt.y - sample.y);
+                  if (d <= Math.max(op.widthMm * 0.55, 320) && d < bestOpDist) {
+                    bestOpDist = d;
+                    hitOpId = op.id;
+                  }
+                }
+                if (hitOpId) {
+                  selectEntity('opening', hitOpId);
+                  setPanelCtxMenu(null);
+                  setEntityCtxMenu({ x: e.clientX, y: e.clientY, worldPt, kind: 'opening', id: hitOpId });
+                  return;
+                }
+              }
+
+              // 3.5 Check columns (before walls so columns overlapping wall joints are hit cleanly)
+              if (wallsVisible) {
+                let hitColId: string | null = null;
+                let bestColDist = Infinity;
+                for (const col of columns) {
+                  let inside = false;
+                  if (col.shape === 'round') {
+                    inside = Math.hypot(worldPt.x - col.x, worldPt.y - col.y) <= col.widthMm * 0.5 + 45;
+                  } else {
+                    const rad = (-(col.rotationDeg || 0) * Math.PI) / 180;
+                    const dx = worldPt.x - col.x;
+                    const dy = worldPt.y - col.y;
+                    const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+                    const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+                    inside = Math.abs(lx) <= col.widthMm * 0.5 + 45 && Math.abs(ly) <= col.depthMm * 0.5 + 45;
+                  }
+                  if (inside) {
+                    const d = Math.hypot(worldPt.x - col.x, worldPt.y - col.y);
+                    if (d < bestColDist) {
+                      bestColDist = d;
+                      hitColId = col.id;
+                    }
+                  }
+                }
+                if (hitColId) {
+                  selectEntity('column', hitColId);
+                  setPanelCtxMenu(null);
+                  setEntityCtxMenu({ x: e.clientX, y: e.clientY, worldPt, kind: 'column', id: hitColId });
+                  return;
+                }
+              }
+
+              // 4. Check walls
+              if (wallsVisible) {
+                let hitWallId: string | null = null;
+                let bestWallDist = Infinity;
+                for (const w of walls) {
+                  const pr = projectPointOnWall(worldPt.x, worldPt.y, w);
+                  const maxD = w.thicknessMm / 2 + 75;
+                  if (pr.dist <= maxD && pr.dist < bestWallDist) {
+                    bestWallDist = pr.dist;
+                    hitWallId = w.id;
+                  }
+                }
+                if (hitWallId) {
+                  selectEntity('wall', hitWallId);
+                  setPanelCtxMenu(null);
+                  setEntityCtxMenu({ x: e.clientX, y: e.clientY, worldPt, kind: 'wall', id: hitWallId });
+                  return;
+                }
+              }
+
+              // 5. Empty canvas background -> workspace background context menu
+              setEntityCtxMenu(null);
               setPanelCtxMenu({ x: e.clientX, y: e.clientY });
             }}
           >
@@ -2983,37 +4296,27 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                       ? wallStart
                         ? 'Дуга: клик второй точки стены'
                         : 'Радиальная стена: клик старта → клик конца → тяните ручку выгиба'
-                      : activeTool === 'door'
+                      : activeTool === 'column'
+                        ? `Колонна (${columnShape === 'round' ? `Ø${columnWidthMm}` : `${columnWidthMm}×${columnDepthMm}`} мм): клик — установить · ${getHotkeyLabel('rotate90', hotkeyOverrides)} — поворот 45°`
+                        : activeTool === 'door'
                         ? 'Дверь: клик по стене'
                         : activeTool === 'glass-door'
                           ? 'Стеклянная дверь: клик по стене (прозрачна для камер)'
                           : activeTool === 'window'
                             ? 'Окно: клик по стене (прозрачно для камер)'
-                            : activeTool === 'room'
+                            : activeTool === 'arch'
+                              ? 'Пустой проём / арка: клик по стене (0 дБ RF, свободный обзор)'
+                              : activeTool === 'room'
                               ? 'Комната: клик внутри помещения'
                               : activeTool === 'route'
                                 ? pendingRouteFromId
                                   ? `Трасса (${allowDirectRoutes ? 'прямая' : '90°'}): клик целевого УГО`
                                   : `Трасса (${allowDirectRoutes ? 'прямая' : '90°'}): клик стартового УГО`
                                 : activeTool === 'place' && placingTpl
-                                  ? `${placingTpl.shortName} · R — поворот · у стены 0.2с = привязка`
-                                  : '2×ЛКМ по шкафу/щиту → 3D · Удержать 0.22с → перенос · ПКМ → панели'}
+                                  ? `${placingTpl.shortName} · ${getHotkeyLabel('rotate90', hotkeyOverrides)} — поворот · у стены 0.2с = привязка`
+                                  : buildViewportMouseHint('2d-floorplan', mouseConfig, hotkeyOverrides)}
                 </span>
               </div>
-
-              {walls.length === 0 && items.length === 0 && (
-                <button
-                  type="button"
-                  className="tool-btn primary"
-                  onClick={() => {
-                    loadSampleBuilding();
-                    window.setTimeout(() => fitView(), 40);
-                  }}
-                >
-                  <Building2 size={13} />
-                  Условное здание
-                </button>
-              )}
             </div>
 
             <svg
@@ -3024,10 +4327,12 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                 cursor:
                   activeTool === 'wall' ||
                     activeTool === 'arc-wall' ||
+                    activeTool === 'column' ||
                     activeTool === 'place' ||
                     activeTool === 'door' ||
                     activeTool === 'glass-door' ||
-                    activeTool === 'window'
+                    activeTool === 'window' ||
+                    activeTool === 'arch'
                     ? 'crosshair'
                     : 'default',
               }}
@@ -3235,79 +4540,18 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                   );
                 })}
 
-              {/* GOST 2.306 Monolithic Architectural Walls: global Pass 1 (outlines) -> Pass 2 (hatches) -> Pass 2.5 (cross-material seams) */}
-              {wallsVisible && walls.length > 0 && (() => {
-                const matOrder: WallMaterial[] = ['glass', 'drywall', 'brick', 'concrete'];
-                const hatchByMat: Record<WallMaterial, string> = {
-                  glass: 'url(#gost-hatch-glass)',
-                  drywall: 'url(#gost-hatch-drywall)',
-                  brick: 'url(#gost-hatch-brick)',
-                  concrete: 'url(#gost-hatch-concrete)',
-                };
-                const seams = buildWallMaterialSeamPaths(walls);
-                return (
-                  <g pointerEvents="none">
-                    {/* Pass 1: Outer perimeter strokes of all walls */}
-                    {matOrder.map((mat) => {
-                      const matWalls = walls.filter((w) => w.material === mat);
-                      if (matWalls.length === 0) return null;
-                      const outlineColor = mat === 'glass' ? '#0ea5e9' : wallOutlineStroke;
-                      const outerStrokeW = mat === 'glass' ? 34 : 44;
-                      return matWalls.map((w) => (
-                        <path
-                          key={`w-out-${w.id}`}
-                          d={buildWallOutlineStrokePath(w, walls)}
-                          fill="none"
-                          stroke={outlineColor}
-                          strokeWidth={outerStrokeW}
-                          strokeLinecap="butt"
-                          strokeLinejoin="miter"
-                          strokeMiterlimit={10}
-                        />
-                      ));
-                    })}
-                    {/* Pass 2: Seamless world-aligned GOST hatch fills */}
-                    {matOrder.map((mat) => {
-                      const matWalls = walls.filter((w) => w.material === mat);
-                      if (matWalls.length === 0) return null;
-                      const hatchId = hatchByMat[mat];
-                      return matWalls.map((w) => (
-                        <path
-                          key={`w-fill-${w.id}`}
-                          d={buildWallPolygonPath(w, walls)}
-                          fill={hatchId}
-                          stroke="none"
-                        />
-                      ));
-                    })}
-                    {/* Pass 2.5: Clean architectural material-divider lines at cross-material T & L joints */}
-                    {seams.map((s) => (
-                      <path
-                        key={s.key}
-                        d={s.d}
-                        fill="none"
-                        stroke={s.isGlass ? '#0ea5e9' : wallOutlineStroke}
-                        strokeWidth={s.strokeWidth}
-                        strokeLinecap="butt"
-                      />
-                    ))}
-                  </g>
-                );
-              })()}
+              {/* GOST 2.306 Monolithic Architectural Walls: memoized batched Pass 1 (outlines) -> Pass 2 (hatches) -> Pass 2.5 (seams) */}
+              {wallsBatchedVisualLayer}
 
-              {/* Pass 3: Interactive hit-targets, blue selection outline, SPDS dimensions & Visio endpoint/arc handles */}
+              {/* Pass 3: Interactive hit-targets & LOD SPDS dimensions (from O(1) cached wall geometry) */}
               {wallsVisible &&
-                walls.map((w) => {
+                wallsRenderCache.entries.map((entry) => {
+                  const w = entry.wall;
                   const isSel = selectedKind === 'wall' && selectedId === w.id;
-                  const dx = w.x2 - w.x1;
-                  const dy = w.y2 - w.y1;
-                  const chordLen = Math.hypot(dx, dy) || 1;
-                  const arcLenMm = getWallLengthMm(w);
-                  const isCurved = Math.abs(w.curveOffsetMm ?? 0) >= 2;
-                  const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
-                  const normAng = ang > 90 || ang < -90 ? ang + 180 : ang;
-                  const mid = getWallMidpoint(w);
+                  const { chordLen, arcLenMm, isCurved, normAng, mid, polygonPath } = entry;
                   const dimOff = -(w.thicknessMm / 2 + 260);
+                  const showThisDim =
+                    showDimensions && roomsVisible && (isSel || chordLen >= minDimChordMm);
 
                   return (
                     <g
@@ -3325,14 +4569,10 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                       }}
                     >
                       {/* Transparent hit target (selection outline & handles render in top-most SVG priority layer!) */}
-                      <path
-                        d={buildWallPolygonPath(w, walls)}
-                        fill="transparent"
-                        stroke="none"
-                      />
+                      <path d={polygonPath} fill="transparent" stroke="none" />
 
-                      {/* SPDS / GOST Dimension Line with 45° Architectural Ticks (straight walls) or Arc Length label */}
-                      {showDimensions && roomsVisible && chordLen >= 400 && !isCurved && (
+                      {/* SPDS / GOST Dimension Line with 45° Architectural Ticks (LOD hides tiny illegible labels at far zoom) */}
+                      {showThisDim && !isCurved && (
                         <g
                           transform={`translate(${(w.x1 + w.x2) / 2}, ${(w.y1 + w.y2) / 2}) rotate(${normAng})`}
                           stroke={isSel ? '#3b82f6' : dimStroke}
@@ -3356,7 +4596,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                         </g>
                       )}
 
-                      {showDimensions && roomsVisible && isCurved && (
+                      {showThisDim && isCurved && (
                         <text
                           x={mid.x}
                           y={mid.y - w.thicknessMm / 2 - 140}
@@ -3373,7 +4613,90 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                   );
                 })}
 
-              {/* Doors, Glass Doors & Windows (positioned along straight or curved walls) */}
+              {/* Structural Columns (GOST 2.306 Concrete/Brick, Rect & Round — independent from wall miters) */}
+              {wallsVisible &&
+                columns.map((col) => {
+                  const isSel = selectedKind === 'column' && selectedId === col.id;
+                  const hatchId =
+                    col.material === 'brick'
+                      ? 'url(#gost-hatch-brick)'
+                      : 'url(#gost-hatch-concrete)';
+                  const locked = isLayerLocked('layer-walls');
+                  const dimLabel =
+                    col.shape === 'round'
+                      ? `Ø${col.widthMm}`
+                      : `${col.widthMm}×${col.depthMm}`;
+                  return (
+                    <g
+                      key={col.id}
+                      transform={`translate(${col.x}, ${col.y}) rotate(${col.shape === 'round' ? 0 : col.rotationDeg})`}
+                      style={{
+                        cursor: activeTool === 'select' && !locked ? 'move' : 'inherit',
+                      }}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0 || activeTool !== 'select' || locked) return;
+                        e.stopPropagation();
+                        clearMultiSel();
+                        selectEntity('column', col.id);
+                        const raw = clientToWorld(e.clientX, e.clientY);
+                        if (e.altKey) {
+                          const newId = duplicateColumn(col.id, 0, 0);
+                          if (newId) {
+                            columnDragRef.current = {
+                              columnId: newId,
+                              offsetX: raw.x - col.x,
+                              offsetY: raw.y - col.y,
+                            };
+                          }
+                          return;
+                        }
+                        commitHistory();
+                        columnDragRef.current = {
+                          columnId: col.id,
+                          offsetX: raw.x - col.x,
+                          offsetY: raw.y - col.y,
+                        };
+                      }}
+                    >
+                      {col.shape === 'round' ? (
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={col.widthMm * 0.5}
+                          fill={hatchId}
+                          stroke={wallOutlineStroke}
+                          strokeWidth={44}
+                        />
+                      ) : (
+                        <rect
+                          x={-col.widthMm * 0.5}
+                          y={-col.depthMm * 0.5}
+                          width={col.widthMm}
+                          height={col.depthMm}
+                          fill={hatchId}
+                          stroke={wallOutlineStroke}
+                          strokeWidth={44}
+                          strokeLinejoin="miter"
+                        />
+                      )}
+                      {showDimensions && roomsVisible && (
+                        <text
+                          x={0}
+                          y={col.depthMm * 0.5 + 165}
+                          textAnchor="middle"
+                          fontSize={120}
+                          fontWeight={600}
+                          fill={isSel ? '#3b82f6' : dimStroke}
+                          pointerEvents="none"
+                        >
+                          {dimLabel}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+
+              {/* Doors (single/double, left/right hinge, material-coded) & Windows with live resize/move handles */}
               {wallsVisible &&
                 openings.map((op) => {
                   const w = walls.find((x) => x.id === op.wallId);
@@ -3381,51 +4704,168 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                   const sample = sampleWallAtOffset(w, op.offsetMm);
                   const isSel = selectedKind === 'opening' && selectedId === op.id;
                   const hw = op.widthMm / 2;
+                  const locked = isLayerLocked('layer-walls');
+                  const isDoor = op.kind === 'door' || op.kind === 'glass-door';
+                  const isArch = op.kind === 'arch';
+                  const doorMat = resolveOpeningDoorMaterial(op);
+                  const matMeta = DOOR_MATERIAL_META[doorMat];
+                  const strokeCol = isSel ? '#3b82f6' : isArch ? dimStroke : matMeta.color;
+                  const hingeSide = op.hingeSide ?? 'left';
+                  const isDouble = Boolean(op.doubleLeaf);
+                  const heightMm = op.heightMm ?? (isDoor ? 2100 : isArch ? 2200 : 1500);
+
+                  const renderLeaf = (
+                    hingeX: number,
+                    latchX: number,
+                    leafLen: number,
+                    sweepFlag: 0 | 1,
+                    keyPrefix: string
+                  ) => {
+                    const tipY = op.swingSide * leafLen;
+                    const leafThick =
+                      doorMat === 'metal' || doorMat === 'fire-steel'
+                        ? 58
+                        : doorMat === 'glass'
+                          ? 34
+                          : 44;
+                    const leafFill =
+                      doorMat === 'glass'
+                        ? '#38bdf8'
+                        : doorMat === 'metal'
+                          ? '#475569'
+                          : doorMat === 'fire-steel'
+                            ? '#7f1d1d'
+                            : doorMat === 'pvc'
+                              ? '#365314'
+                              : 'none';
+                    const leafFillOp = doorMat === 'glass' ? 0.28 : leafFill === 'none' ? 0 : 0.72;
+                    return (
+                      <g key={keyPrefix} stroke={strokeCol} fill="none">
+                        {leafFill !== 'none' ? (
+                          <rect
+                            x={hingeX - leafThick / 2}
+                            y={Math.min(0, tipY)}
+                            width={leafThick}
+                            height={leafLen}
+                            fill={leafFill}
+                            fillOpacity={leafFillOp}
+                            strokeWidth={doorMat === 'fire-steel' ? 28 : 22}
+                          />
+                        ) : (
+                          <line x1={hingeX} y1={0} x2={hingeX} y2={tipY} strokeWidth={44} />
+                        )}
+                        <path
+                          d={`M ${hingeX} ${tipY} A ${leafLen} ${leafLen} 0 0 ${sweepFlag} ${latchX} 0`}
+                          strokeWidth={18}
+                          strokeDasharray="60 42"
+                        />
+                      </g>
+                    );
+                  };
 
                   return (
                     <g
                       key={op.id}
                       transform={`translate(${sample.x}, ${sample.y}) rotate(${sample.deg})`}
-                      style={{ cursor: isLayerLocked('layer-walls') ? 'default' : 'pointer' }}
+                      style={{ cursor: locked ? 'default' : 'move' }}
                       onMouseDown={(e) => {
-                        if (isLayerLocked('layer-walls')) return;
+                        if (e.button !== 0 || locked) return;
                         e.stopPropagation();
                         selectEntity('opening', op.id);
+                        if (activeTool === 'select') {
+                          const raw = clientToWorld(e.clientX, e.clientY);
+                          const pr = projectPointOnWall(raw.x, raw.y, w);
+                          commitHistory();
+                          openingDragRef.current = {
+                            openingId: op.id,
+                            wallId: w.id,
+                            mode: 'move',
+                            origOffsetMm: op.offsetMm,
+                            origWidthMm: op.widthMm,
+                            startWallOffsetMm: pr.offsetMm,
+                          };
+                        }
                       }}
                     >
+                      {/* Transparent hit target over the real geometric wall gap (grid, underlay & Wi-Fi heatmap show through!) */}
                       <rect
                         x={-hw}
-                        y={-w.thicknessMm / 2 - 18}
+                        y={-w.thicknessMm / 2 - 24}
                         width={op.widthMm}
-                        height={w.thicknessMm + 36}
-                        fill={effectiveBgColor}
+                        height={w.thicknessMm + 48}
+                        fill="transparent"
                       />
-                      {op.kind === 'door' ? (
-                        <g stroke={isSel ? '#3b82f6' : '#f59e0b'} fill="none">
-                          <line x1={-hw} y1={0} x2={-hw} y2={op.swingSide * op.widthMm} strokeWidth={42} />
-                          <path
-                            d={`M ${-hw} ${op.swingSide * op.widthMm} A ${op.widthMm} ${op.widthMm} 0 0 ${op.swingSide > 0 ? 0 : 1} ${hw} 0`}
-                            strokeWidth={18}
-                            strokeDasharray="65 45"
-                          />
-                        </g>
-                      ) : op.kind === 'glass-door' ? (
-                        <g stroke={isSel ? '#3b82f6' : '#06b6d4'} fill="none">
-                          <rect
-                            x={-hw - 14}
-                            y={Math.min(0, op.swingSide * op.widthMm)}
-                            width={34}
-                            height={op.widthMm}
-                            fill="#38bdf8"
-                            fillOpacity={0.28}
+
+                      {/* Subtle jamb accent lines on left and right edges (doors & windows) */}
+                      {!isArch && (
+                        <>
+                          <line
+                            x1={-hw}
+                            y1={-w.thicknessMm / 2}
+                            x2={-hw}
+                            y2={w.thicknessMm / 2}
+                            stroke={strokeCol}
                             strokeWidth={22}
                           />
-                          <path
-                            d={`M ${-hw} ${op.swingSide * op.widthMm} A ${op.widthMm} ${op.widthMm} 0 0 ${op.swingSide > 0 ? 0 : 1} ${hw} 0`}
-                            strokeWidth={16}
-                            strokeDasharray="55 40"
+                          <line
+                            x1={hw}
+                            y1={-w.thicknessMm / 2}
+                            x2={hw}
+                            y2={w.thicknessMm / 2}
+                            stroke={strokeCol}
+                            strokeWidth={22}
                           />
-                          <line x1={-hw} y1={0} x2={hw} y2={0} strokeWidth={12} strokeOpacity={0.45} />
+                        </>
+                      )}
+
+                      {isDoor ? (
+                        isDouble ? (
+                          <g>
+                            {renderLeaf(-hw, 0, hw, op.swingSide > 0 ? 0 : 1, 'left-leaf')}
+                            {renderLeaf(hw, 0, hw, op.swingSide > 0 ? 1 : 0, 'right-leaf')}
+                            {doorMat === 'glass' && (
+                              <line x1={-hw} y1={0} x2={hw} y2={0} stroke={strokeCol} strokeWidth={12} strokeOpacity={0.45} />
+                            )}
+                          </g>
+                        ) : (
+                          <g>
+                            {renderLeaf(
+                              hingeSide === 'right' ? hw : -hw,
+                              hingeSide === 'right' ? -hw : hw,
+                              op.widthMm,
+                              hingeSide === 'right'
+                                ? op.swingSide > 0
+                                  ? 1
+                                  : 0
+                                : op.swingSide > 0
+                                  ? 0
+                                  : 1,
+                              'single-leaf'
+                            )}
+                            {doorMat === 'glass' && (
+                              <line x1={-hw} y1={0} x2={hw} y2={0} stroke={strokeCol} strokeWidth={12} strokeOpacity={0.45} />
+                            )}
+                          </g>
+                        )
+                      ) : isArch ? (
+                        /* Empty wall passage / archway: dashed overhead lintel guides across the real gap */
+                        <g stroke={isSel ? '#3b82f6' : dimStroke} fill="none" strokeOpacity={isSel ? 0.95 : 0.65}>
+                          <line
+                            x1={-hw}
+                            y1={-w.thicknessMm / 2}
+                            x2={hw}
+                            y2={-w.thicknessMm / 2}
+                            strokeWidth={14}
+                            strokeDasharray="65 55"
+                          />
+                          <line
+                            x1={-hw}
+                            y1={w.thicknessMm / 2}
+                            x2={hw}
+                            y2={w.thicknessMm / 2}
+                            strokeWidth={14}
+                            strokeDasharray="65 55"
+                          />
                         </g>
                       ) : (
                         <g stroke={isSel ? '#3b82f6' : '#38bdf8'} fill="none">
@@ -3441,43 +4881,102 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                           <line x1={-hw} y1={0} x2={hw} y2={0} strokeWidth={20} />
                         </g>
                       )}
+
+                      {/* Selected opening: live dimension label + left/right resize handles along wall */}
+                      {isSel && !locked && (
+                        <g>
+                          <text
+                            x={0}
+                            y={-w.thicknessMm / 2 - 90}
+                            textAnchor="middle"
+                            fontSize={125}
+                            fontWeight={700}
+                            fill="#3b82f6"
+                            pointerEvents="none"
+                          >
+                            {op.widthMm}×{heightMm}
+                            {isDoor ? ` · ${matMeta.shortLabel}` : isArch ? ' · Проём' : ''}
+                          </text>
+                          <rect
+                            x={-hw - pxMm * 4.5}
+                            y={-pxMm * 4.5}
+                            width={pxMm * 9}
+                            height={pxMm * 9}
+                            rx={pxMm * 1.4}
+                            fill="#ffffff"
+                            stroke="#2563eb"
+                            strokeWidth={2}
+                            vectorEffect="non-scaling-stroke"
+                            style={{ cursor: 'ew-resize' }}
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              const raw = clientToWorld(e.clientX, e.clientY);
+                              const pr = projectPointOnWall(raw.x, raw.y, w);
+                              commitHistory();
+                              openingDragRef.current = {
+                                openingId: op.id,
+                                wallId: w.id,
+                                mode: 'left',
+                                origOffsetMm: op.offsetMm,
+                                origWidthMm: op.widthMm,
+                                startWallOffsetMm: pr.offsetMm,
+                              };
+                            }}
+                          >
+                            <title>Потяните левый край, чтобы расширить/сузить проём (Shift — шаг 10 мм)</title>
+                          </rect>
+                          <rect
+                            x={hw - pxMm * 4.5}
+                            y={-pxMm * 4.5}
+                            width={pxMm * 9}
+                            height={pxMm * 9}
+                            rx={pxMm * 1.4}
+                            fill="#ffffff"
+                            stroke="#2563eb"
+                            strokeWidth={2}
+                            vectorEffect="non-scaling-stroke"
+                            style={{ cursor: 'ew-resize' }}
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              const raw = clientToWorld(e.clientX, e.clientY);
+                              const pr = projectPointOnWall(raw.x, raw.y, w);
+                              commitHistory();
+                              openingDragRef.current = {
+                                openingId: op.id,
+                                wallId: w.id,
+                                mode: 'right',
+                                origOffsetMm: op.offsetMm,
+                                origWidthMm: op.widthMm,
+                                startWallOffsetMm: pr.offsetMm,
+                              };
+                            }}
+                          >
+                            <title>Потяните правый край, чтобы расширить/сузить проём (Shift — шаг 10 мм)</title>
+                          </rect>
+                        </g>
+                      )}
                     </g>
                   );
                 })}
 
-              {/* Procedural IP Camera Visibility Polygons (clipped by solid walls + cabinets/panels overlapping camera Z height!) */}
-              {showCamFov && (
+              {/* Procedural IP Camera Visibility Polygons (cached in useMemo — zero per-frame raycasting!) */}
+              {showCamFov && cameraFovPaths.length > 0 && (
                 <g pointerEvents="none">
-                  {visibleItems
-                    .filter((it) => it.kind === 'cam-dome' || it.kind === 'cam-bullet')
-                    .map((camItem) => {
-                      const cabSegs = extractCabinetObstacleSegmentsForCamera(camItem, visibleItems);
-                      const allObs =
-                        cabSegs.length > 0
-                          ? [...opaqueCameraSegments, ...cabSegs]
-                          : opaqueCameraSegments;
-                      const polyPath = computeCameraVisibilityPath(
-                        camItem.x,
-                        camItem.y,
-                        camItem.rotationDeg,
-                        camItem.camFovDeg ?? 85,
-                        (camItem.camRangeM ?? 6) * 1000,
-                        allObs
-                      );
-                      const isSel = selectedKind === 'item' && selectedId === camItem.id;
-                      return (
-                        <path
-                          key={`fov-${camItem.id}`}
-                          d={polyPath}
-                          fill="#8b5cf6"
-                          fillOpacity={isSel ? 0.24 : 0.14}
-                          stroke="#8b5cf6"
-                          strokeOpacity={isSel ? 0.85 : 0.5}
-                          strokeWidth={16}
-                          strokeDasharray="65 45"
-                        />
-                      );
-                    })}
+                  {cameraFovPaths.map((entry) => {
+                    const isSel = selectedKind === 'item' && selectedId === entry.id;
+                    return (
+                      <path
+                        key={`fov-${entry.id}`}
+                        d={entry.d}
+                        fill="#8b5cf6"
+                        fillOpacity={isSel ? 0.24 : 0.14}
+                        stroke="#8b5cf6"
+                        strokeOpacity={isSel ? 0.85 : 0.5}
+                        strokeWidth={16}
+                        strokeDasharray="65 45"
+                      />
+                    );
+                  })}
                 </g>
               )}
 
@@ -3502,170 +5001,29 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                 </g>
               )}
 
-              {/* Cable Routes (respect layer visibility + configurable line weight + strict 90° orthogonality) */}
-              {routes.map((rt) => {
-                const dst = items.find((i) => i.id === rt.toItemId);
-                const effLayerId = rt.layerId || dst?.layerId;
-                if (!isLayerVisible(effLayerId)) return null;
-                const pts = getRouteFullPoints(rt, items);
-                if (pts.length < 2) return null;
-                const isSel = selectedKind === 'route' && selectedId === rt.id;
-                const meta = CABLE_TYPE_META[rt.cableType];
-                const polyStr = pts.map((p) => `${p.x},${p.y}`).join(' ');
+              {/* Cable Routes (memoized layer + separate waypoint handles for the single selected route) */}
+              {staticRoutesLayer}
+              {selectedRoute &&
+                selectedRoute.waypoints.map((wp, idx) => (
+                  <circle
+                    key={`wp-${selectedRoute.id}-${idx}`}
+                    cx={wp.x}
+                    cy={wp.y}
+                    r={pxMm * 4.2}
+                    fill="#ffffff"
+                    stroke="#3b82f6"
+                    strokeWidth={1.6}
+                    vectorEffect="non-scaling-stroke"
+                    style={{ cursor: 'move' }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      wpDragRef.current = { routeId: selectedRoute.id, wpIdx: idx };
+                    }}
+                  />
+                ))}
 
-                return (
-                  <g key={rt.id}>
-                    <polyline
-                      points={polyStr}
-                      fill="none"
-                      stroke="transparent"
-                      strokeWidth={Math.max(46, routeStrokeMm * 3)}
-                      style={{ cursor: 'pointer' }}
-                      onMouseDown={(e) => {
-                        e.stopPropagation();
-                        selectEntity('route', rt.id);
-                      }}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        const raw = clientToWorld(e.clientX, e.clientY);
-                        const snapped = snapWorldPoint(raw, e.shiftKey);
-                        addRouteWaypoint(rt.id, rt.waypoints.length, snapped);
-                      }}
-                    />
-                    <polyline
-                      points={polyStr}
-                      fill="none"
-                      stroke={isSel ? '#3b82f6' : meta.color}
-                      strokeWidth={isSel ? Math.max(16, Math.round(routeStrokeMm * 1.35)) : routeStrokeMm}
-                      strokeDasharray={meta.dash}
-                      strokeLinejoin="miter"
-                      strokeLinecap="round"
-                      pointerEvents="none"
-                    />
-                    {isSel &&
-                      rt.waypoints.map((wp, idx) => (
-                        <circle
-                          key={`wp-${idx}`}
-                          cx={wp.x}
-                          cy={wp.y}
-                          r={pxMm * 4.2}
-                          fill="#ffffff"
-                          stroke="#3b82f6"
-                          strokeWidth={1.6}
-                          vectorEffect="non-scaling-stroke"
-                          style={{ cursor: 'move' }}
-                          onMouseDown={(e) => {
-                            e.stopPropagation();
-                            wpDragRef.current = { routeId: rt.id, wpIdx: idx };
-                          }}
-                        />
-                      ))}
-                  </g>
-                );
-              })}
-
-              {/* Floorplan Items (GOST UGO or 2D Silhouette) + Interactive Rotation Handle */}
-              {items.map((item) => {
-                if (!isLayerVisible(item.layerId)) return null;
-                const tpl = resolveFloorplanTemplate(item.templateId);
-                const layerObj = item.layerId ? layerMap.get(item.layerId) : null;
-                const accent = layerObj?.color || tpl?.accentColor || '#3b82f6';
-                const isSel = selectedKind === 'item' && selectedId === item.id;
-                const isPendingSrc = pendingRouteFromId === item.id;
-                const isContainer = Boolean(tpl?.isContainer);
-                const locked = isLayerLocked(item.layerId);
-
-                // Rotation handle coordinates (top-facing stem at local -Y rotated by item.rotationDeg)
-                const rotRad = ((item.rotationDeg - 90) * Math.PI) / 180;
-                const handleDist = Math.max(360, Math.max(item.widthMm, item.depthMm) * 0.55 + 160);
-                const hx = item.x + Math.cos(rotRad) * handleDist;
-                const hy = item.y + Math.sin(rotRad) * handleDist;
-
-                return (
-                  <g key={item.id}>
-                    <g
-                      role="button"
-                      aria-label={item.label}
-                      style={{
-                        cursor: locked
-                          ? 'not-allowed'
-                          : activeTool === 'route'
-                            ? 'crosshair'
-                            : 'pointer',
-                      }}
-                      onMouseDown={(e) => handleItemMouseDown(e, item)}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        if (isContainer) {
-                          onOpenNestedContainer(item);
-                        }
-                      }}
-                    >
-                      <FloorplanItemVisual
-                        item={item}
-                        accentColor={accent}
-                        displayMode={displayMode}
-                        showWifiCoverage={showWifiCoverage}
-                        isLight={isLight}
-                        selected={isSel || isPendingSrc}
-                      />
-                      <text
-                        x={item.x}
-                        y={item.y + (isContainer ? 340 : 235)}
-                        textAnchor="middle"
-                        fontSize={isContainer ? 175 : 140}
-                        fontWeight={700}
-                        fill={isSel ? '#3b82f6' : isLight ? '#0f172a' : '#f1f5f9'}
-                        pointerEvents="none"
-                      >
-                        {item.label}
-                      </text>
-                    </g>
-
-                    {/* Interactive On-Canvas Rotation Handle when selected */}
-                    {isSel && !locked && activeTool === 'select' && (
-                      <g>
-                        <line
-                          x1={item.x}
-                          y1={item.y}
-                          x2={hx}
-                          y2={hy}
-                          stroke="#3b82f6"
-                          strokeWidth={18}
-                          strokeDasharray="45 35"
-                          pointerEvents="none"
-                        />
-                        <circle
-                          cx={hx}
-                          cy={hy}
-                          r={92}
-                          fill="#2563eb"
-                          stroke="#ffffff"
-                          strokeWidth={24}
-                          style={{ cursor: 'grab' }}
-                          onMouseDown={(e) => {
-                            e.stopPropagation();
-                            rotateDragRef.current = { itemId: item.id, cx: item.x, cy: item.y };
-                          }}
-                        >
-                          <title>Потяните, чтобы повернуть (шаг 15°, Shift — плавно 1°)</title>
-                        </circle>
-                        <text
-                          x={hx}
-                          y={hy - 135}
-                          textAnchor="middle"
-                          fontSize={125}
-                          fontWeight={700}
-                          fill="#3b82f6"
-                          pointerEvents="none"
-                        >
-                          {item.rotationDeg}°
-                        </text>
-                      </g>
-                    )}
-                  </g>
-                );
-              })}
+              {/* Floorplan Items (memoized UGO / 2D silhouettes layer) */}
+              {itemsVisualLayer}
 
               {/* 200ms Wall Magnetic Snap Circle Indicator */}
               {wallSnapRing && (
@@ -3715,26 +5073,66 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                         Угол
                       </text>
                     </>
+                  ) : wallEndSnapHint.kind === 'col-center' ? (
+                    <>
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={125}
+                        fill="rgba(245,158,11,0.18)"
+                        stroke="#f59e0b"
+                        strokeWidth={30}
+                      />
+                      <line x1={-175} y1={0} x2={175} y2={0} stroke="#f59e0b" strokeWidth={22} />
+                      <line x1={0} y1={-175} x2={0} y2={175} stroke="#f59e0b" strokeWidth={22} />
+                      <text
+                        y={-175}
+                        textAnchor="middle"
+                        fontSize={135}
+                        fontWeight={700}
+                        fill="#f59e0b"
+                      >
+                        Ось колонны
+                      </text>
+                    </>
                   ) : (
                     <>
                       <circle
                         cx={0}
                         cy={0}
                         r={110}
-                        fill="rgba(16,185,129,0.18)"
-                        stroke="#10b981"
+                        fill={
+                          wallEndSnapHint.kind === 'col-face'
+                            ? 'rgba(56,189,248,0.18)'
+                            : 'rgba(16,185,129,0.18)'
+                        }
+                        stroke={wallEndSnapHint.kind === 'col-face' ? '#38bdf8' : '#10b981'}
                         strokeWidth={28}
                       />
-                      <line x1={-150} y1={0} x2={150} y2={0} stroke="#10b981" strokeWidth={20} />
-                      <line x1={0} y1={-150} x2={0} y2={150} stroke="#10b981" strokeWidth={20} />
+                      <line
+                        x1={-150}
+                        y1={0}
+                        x2={150}
+                        y2={0}
+                        stroke={wallEndSnapHint.kind === 'col-face' ? '#38bdf8' : '#10b981'}
+                        strokeWidth={20}
+                      />
+                      <line
+                        x1={0}
+                        y1={-150}
+                        x2={0}
+                        y2={150}
+                        stroke={wallEndSnapHint.kind === 'col-face' ? '#38bdf8' : '#10b981'}
+                        strokeWidth={20}
+                      />
                       <text
                         y={-160}
                         textAnchor="middle"
                         fontSize={135}
                         fontWeight={700}
-                        fill="#10b981"
+                        fill={wallEndSnapHint.kind === 'col-face' ? '#38bdf8' : '#10b981'}
                       >
-                        Стык ⊥
+                        {wallEndSnapHint.kind === 'col-face' ? 'Грань колонны' : 'Стык ⊥'}
                       </text>
                     </>
                   )}
@@ -3748,13 +5146,53 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                 </g>
               )}
 
+              {/* Live Column Placement Ghost Preview */}
+              {activeTool === 'column' && (
+                <g
+                  transform={`translate(${snapToGrid(cursorWorld.x, gridMm)}, ${snapToGrid(cursorWorld.y, gridMm)}) rotate(${columnShape === 'round' ? 0 : placeRotation})`}
+                  pointerEvents="none"
+                  opacity={0.68}
+                >
+                  {columnShape === 'round' ? (
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={columnWidthMm * 0.5}
+                      fill={
+                        columnMaterial === 'brick'
+                          ? 'url(#gost-hatch-brick)'
+                          : 'url(#gost-hatch-concrete)'
+                      }
+                      stroke="#3b82f6"
+                      strokeWidth={36}
+                      strokeDasharray="80 50"
+                    />
+                  ) : (
+                    <rect
+                      x={-columnWidthMm * 0.5}
+                      y={-columnDepthMm * 0.5}
+                      width={columnWidthMm}
+                      height={columnDepthMm}
+                      fill={
+                        columnMaterial === 'brick'
+                          ? 'url(#gost-hatch-brick)'
+                          : 'url(#gost-hatch-concrete)'
+                      }
+                      stroke="#3b82f6"
+                      strokeWidth={36}
+                      strokeDasharray="80 50"
+                    />
+                  )}
+                </g>
+              )}
+
               {/* Live Wall / Radial Arc Wall Drawing Preview */}
               {(activeTool === 'wall' || activeTool === 'arc-wall') && wallStart && (
                 <g pointerEvents="none">
                   {activeTool === 'arc-wall' ? (
                     (() => {
                       const len = Math.hypot(cursorWorld.x - wallStart.x, cursorWorld.y - wallStart.y);
-                      const bulge = Math.round(Math.min(1200, Math.max(350, len * 0.22)));
+                      const bulge = Math.round(Math.max(350, len * 0.22));
                       const previewWall: FloorplanWall = {
                         id: '__preview__',
                         x1: wallStart.x,
@@ -3838,7 +5276,7 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
               {wallsVisible && selectedWall && (
                 <g>
                   <path
-                    d={buildWallPolygonPath(selectedWall, walls)}
+                    d={wallsRenderCache.byId.get(selectedWall.id)?.polygonPath ?? buildWallPolygonPath(selectedWall, walls)}
                     fill="none"
                     stroke="#3b82f6"
                     strokeWidth={2.2}
@@ -3942,6 +5380,81 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                 </g>
               )}
 
+              {/* TOP-MOST SELECTED COLUMN SELECTION OUTLINE & ROTATION HANDLE */}
+              {wallsVisible && selectedColumn && !isLayerLocked('layer-walls') && activeTool === 'select' && (() => {
+                const col = selectedColumn;
+                const handleDist = col.depthMm * 0.5 + Math.max(240, pxMm * 22);
+                const rad = ((col.rotationDeg || 0) * Math.PI) / 180;
+                const hx = col.x + Math.sin(rad) * handleDist;
+                const hy = col.y - Math.cos(rad) * handleDist;
+                return (
+                  <g>
+                    <g transform={`translate(${col.x}, ${col.y}) rotate(${col.shape === 'round' ? 0 : col.rotationDeg})`}>
+                      {col.shape === 'round' ? (
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={col.widthMm * 0.5 + 16}
+                          fill="rgba(59,130,246,0.14)"
+                          stroke="#3b82f6"
+                          strokeWidth={2.2}
+                          vectorEffect="non-scaling-stroke"
+                          pointerEvents="none"
+                        />
+                      ) : (
+                        <rect
+                          x={-col.widthMm * 0.5 - 16}
+                          y={-col.depthMm * 0.5 - 16}
+                          width={col.widthMm + 32}
+                          height={col.depthMm + 32}
+                          fill="rgba(59,130,246,0.14)"
+                          stroke="#3b82f6"
+                          strokeWidth={2.2}
+                          vectorEffect="non-scaling-stroke"
+                          pointerEvents="none"
+                        />
+                      )}
+                    </g>
+                    {col.shape === 'rect' && (
+                      <g>
+                        <line
+                          x1={col.x}
+                          y1={col.y}
+                          x2={hx}
+                          y2={hy}
+                          stroke="#3b82f6"
+                          strokeWidth={1.6}
+                          strokeDasharray="4 3"
+                          vectorEffect="non-scaling-stroke"
+                          pointerEvents="none"
+                        />
+                        <circle
+                          cx={hx}
+                          cy={hy}
+                          r={pxMm * 5.2}
+                          fill="#3b82f6"
+                          stroke="#ffffff"
+                          strokeWidth={1.5}
+                          vectorEffect="non-scaling-stroke"
+                          style={{ cursor: 'grab' }}
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                            commitHistory();
+                            columnRotateDragRef.current = {
+                              columnId: col.id,
+                              cx: col.x,
+                              cy: col.y,
+                            };
+                          }}
+                        >
+                          <title>Потяните для поворота колонны (шаг 15°, с Shift — плавно)</title>
+                        </circle>
+                      </g>
+                    )}
+                  </g>
+                );
+              })()}
+
               {/* TOP-MOST SELECTED ROOM BOUNDARY EDITOR: amber outline, draggable corner vertices & '+' edge midpoints */}
               {roomsVisible && selectedRoom && !isLayerLocked('layer-rooms') && activeTool === 'select' && (() => {
                 const poly =
@@ -4028,6 +5541,58 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                 );
               })()}
 
+              {/* Multi-selection highlight outlines (walls & items inside marquee box) */}
+              {multiSel.wallIds.map((wid) => {
+                const cached = wallsRenderCache.byId.get(wid);
+                if (!cached) return null;
+                return (
+                  <path
+                    key={`ms-w-${wid}`}
+                    d={cached.polygonPath}
+                    fill="rgba(59,130,246,0.12)"
+                    stroke="#3b82f6"
+                    strokeWidth={2}
+                    vectorEffect="non-scaling-stroke"
+                    pointerEvents="none"
+                  />
+                );
+              })}
+              {multiSel.itemIds.map((iid) => {
+                const it = items.find((x) => x.id === iid);
+                if (!it) return null;
+                const r = Math.max(170, Math.max(it.widthMm, it.depthMm) * 0.56);
+                return (
+                  <circle
+                    key={`ms-i-${iid}`}
+                    cx={it.x}
+                    cy={it.y}
+                    r={r}
+                    fill="rgba(59,130,246,0.12)"
+                    stroke="#3b82f6"
+                    strokeWidth={1.8}
+                    strokeDasharray="5 3"
+                    vectorEffect="non-scaling-stroke"
+                    pointerEvents="none"
+                  />
+                );
+              })}
+
+              {/* Live 2D Marquee Box Selection Rectangle */}
+              {marqueeRect && (
+                <rect
+                  x={Math.min(marqueeRect.x1, marqueeRect.x2)}
+                  y={Math.min(marqueeRect.y1, marqueeRect.y2)}
+                  width={Math.abs(marqueeRect.x2 - marqueeRect.x1)}
+                  height={Math.abs(marqueeRect.y2 - marqueeRect.y1)}
+                  fill="rgba(59, 130, 246, 0.14)"
+                  stroke="#3b82f6"
+                  strokeWidth={1.6}
+                  strokeDasharray="6 4"
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="none"
+                />
+              )}
+
               {/* AutoCAD full-span Crosshair guides during drawing/placement */}
               {(activeTool === 'wall' || activeTool === 'arc-wall' || activeTool === 'place') && (
                 <g pointerEvents="none" stroke="#3b82f6" strokeOpacity={0.28} strokeWidth={Math.max(8, cam.w * 0.0009)} strokeDasharray="80 60">
@@ -4037,11 +5602,41 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
               )}
             </svg>
 
+            {multiSelTotal > 1 && (
+              <div className="marquee-count-pill">
+                <span>Выделено: {multiSelTotal}</span>
+                <button
+                  type="button"
+                  className="ws-ctx-promote-btn active"
+                  onClick={copyCurrentSelection}
+                >
+                  Копировать
+                </button>
+                <button
+                  type="button"
+                  className="ws-ctx-promote-btn"
+                  style={{ color: '#f87171', borderColor: 'rgba(239,68,68,0.5)' }}
+                  onClick={deleteMultiSelection}
+                >
+                  Удалить
+                </button>
+                <button
+                  type="button"
+                  className="ws-ctx-promote-btn"
+                  onClick={clearMultiSel}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             {/* Bottom HUD: CAD coordinates + live Wi-Fi dBm RSSI + RF Legend + Zoom */}
             <div className="fp-hud-bottom">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <div className="fp-hud-pill" style={{ fontFamily: 'var(--font-mono)' }}>
-                  X: {Math.round(cursorWorld.x)} мм · Y: {Math.round(cursorWorld.y)} мм · Шаг:{' '}
+                  <span ref={hudCoordSpanRef}>
+                    X: {Math.round(cursorWorld.x)} мм · Y: {Math.round(cursorWorld.y)} мм · Шаг:{' '}
+                  </span>
                   <select
                     value={GRID_PRESETS_MM.includes(gridMm) ? gridMm : 'custom'}
                     onChange={(e) => {
@@ -4072,34 +5667,17 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                   </select>
                 </div>
 
-                {cursorWifi && (
+                {wifiRadios.length > 0 && (
                   <div className="fp-hud-pill" style={{ fontFamily: 'var(--font-mono)' }}>
-                    <Wifi
-                      size={12}
-                      style={{
-                        color:
-                          cursorWifi.rssiDbm >= -60
-                            ? '#10b981'
-                            : cursorWifi.rssiDbm >= -72
-                              ? '#f59e0b'
-                              : '#ef4444',
-                      }}
-                    />
+                    <span ref={hudWifiIconWrapRef} style={{ display: 'inline-flex', color: '#10b981' }}>
+                      <Wifi size={12} />
+                    </span>
                     <span>
                       {wifiBand === '5ghz' ? '5 ГГц' : '2.4 ГГц'}:{' '}
-                      <strong
-                        style={{
-                          color:
-                            cursorWifi.rssiDbm >= -60
-                              ? '#10b981'
-                              : cursorWifi.rssiDbm >= -72
-                                ? '#f59e0b'
-                                : '#ef4444',
-                        }}
-                      >
-                        {cursorWifi.rssiDbm} дБм
-                      </strong>{' '}
-                      ({cursorWifi.bestApLabel})
+                      <strong ref={hudWifiStrongRef} style={{ color: '#10b981' }}>
+                        — дБм
+                      </strong>
+                      <span ref={hudWifiApRef} />
                     </span>
                   </div>
                 )}
@@ -4169,6 +5747,125 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                         : 'Открыть 3D шкаф 19"'}
                     </button>
                   )}
+
+                  {selectedItemTpl?.category === 'network' && (() => {
+                    const linkedRoute = routes.find(
+                      (r) =>
+                        r.cableType !== 'power-vvg' &&
+                        (r.fromItemId === selectedItem.id || r.toItemId === selectedItem.id)
+                    );
+                    if (!linkedRoute) return null;
+                    const rackPeerId =
+                      linkedRoute.fromItemId === selectedItem.id
+                        ? linkedRoute.toItemId
+                        : linkedRoute.fromItemId;
+                    const rackPeer = items.find(
+                      (i) =>
+                        i.id === rackPeerId &&
+                        (i.kind === 'rack-floor' || i.kind === 'rack-wall')
+                    );
+                    if (!rackPeer) return null;
+                    const st = resolveFloorplanLineRackStatus(
+                      linkedRoute.id,
+                      selectedItem.id,
+                      rackPeer.nestedRack?.devices ?? [],
+                      rackPeer.nestedRack?.cables ?? [],
+                      rackPeer.nestedRack?.incomingLines ?? []
+                    );
+                    return (
+                      <div
+                        className="form-section"
+                        style={{
+                          borderColor: st.patchedToSwitch
+                            ? 'rgba(34,197,94,0.45)'
+                            : st.terminated
+                              ? 'rgba(245,158,11,0.45)'
+                              : 'rgba(56,189,248,0.4)',
+                        }}
+                      >
+                        <div className="section-label">Статус в шкафу {rackPeer.label}</div>
+                        <div
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: st.patchedToSwitch
+                              ? '#22c55e'
+                              : st.terminated
+                                ? '#f59e0b'
+                                : '#38bdf8',
+                          }}
+                        >
+                          {st.summary}
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary-btn full"
+                          onClick={() => onOpenNestedContainer(rackPeer)}
+                        >
+                          <Layers size={13} />
+                          Открыть {rackPeer.label} для расшивки
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  {selectedItemTpl?.category === 'electrical' && (() => {
+                    const linkedRoute = routes.find(
+                      (r) =>
+                        r.cableType === 'power-vvg' &&
+                        (r.fromItemId === selectedItem.id || r.toItemId === selectedItem.id)
+                    );
+                    if (!linkedRoute) return null;
+                    const panelPeerId =
+                      linkedRoute.fromItemId === selectedItem.id
+                        ? linkedRoute.toItemId
+                        : linkedRoute.fromItemId;
+                    const panelPeer = items.find(
+                      (i) => i.id === panelPeerId && i.kind === 'elec-panel'
+                    );
+                    if (!panelPeer) return null;
+                    const cab = panelPeer.nestedElectrical?.outgoingCables?.find(
+                      (c) => c.id === `fp-ecab-${linkedRoute.id}`
+                    );
+                    const mod = cab?.linkedModuleId
+                      ? panelPeer.nestedElectrical?.modules?.find(
+                          (m) => m.id === cab.linkedModuleId
+                        )
+                      : null;
+                    return (
+                      <div
+                        className="form-section"
+                        style={{
+                          borderColor: mod
+                            ? 'rgba(34,197,94,0.45)'
+                            : 'rgba(245,158,11,0.45)',
+                        }}
+                      >
+                        <div className="section-label">Статус в щите {panelPeer.label}</div>
+                        <div
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: mod ? '#22c55e' : '#f59e0b',
+                          }}
+                        >
+                          {mod
+                            ? `Подключён к ${mod.sysCode ? `${mod.sysCode} · ` : ''}${mod.label}`
+                            : cab
+                              ? 'В сальнике щита (не привязан к автомату)'
+                              : 'Линия передастся в сальник при открытии 3D-щита'}
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary-btn full"
+                          onClick={() => onOpenNestedContainer(panelPeer)}
+                        >
+                          <Layers size={13} />
+                          Открыть {panelPeer.label} (3D-щит)
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   <div className="form-section">
                     <div className="section-label">
@@ -4411,6 +6108,75 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                       </div>
                     )}
 
+                    {selectedItem.kind === 'rj45-2' && (
+                      <div
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                        }}
+                      >
+                        <label className="check-row" style={{ fontSize: 11 }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedItem.splitPairs100M)}
+                            onChange={() => toggleItemSplit100M(selectedItem.id)}
+                          />
+                          <span>1 кабель UTP на 2 порта (2×100М)</span>
+                        </label>
+                        {selectedItem.splitPairs100M && (
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                            T568B 4+4ж: Порт A (1-2 Б-Ор/Ор, 3-6 Б-Зел/Зел) · Порт B (1-2 Б-Син/Син, 3-6 Б-Кор/Кор)
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {selectedItem.kind !== 'elec-panel' && (() => {
+                      const allElecPanels = items.filter((i) => i.kind === 'elec-panel');
+                      if (allElecPanels.length <= 1) return null;
+                      const powerRoutes = routes.filter((rt) => {
+                        if (rt.cableType !== 'power-vvg') return false;
+                        if (rt.fromItemId !== selectedItem.id && rt.toItemId !== selectedItem.id) {
+                          return false;
+                        }
+                        const peerId =
+                          rt.fromItemId === selectedItem.id ? rt.toItemId : rt.fromItemId;
+                        return allElecPanels.some((p) => p.id === peerId);
+                      });
+                      if (powerRoutes.length === 0) return null;
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {powerRoutes.map((rt) => {
+                            const curPanelId =
+                              rt.fromItemId === selectedItem.id ? rt.toItemId : rt.fromItemId;
+                            return (
+                              <label key={rt.id} className="field-label">
+                                Щит питания (перенести кабель)
+                                <select
+                                  className="select-input"
+                                  value={curPanelId}
+                                  onChange={(e) =>
+                                    reassignPowerRoutePanel(rt.id, e.target.value)
+                                  }
+                                >
+                                  {allElecPanels.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+
                     <button
                       type="button"
                       className="danger-btn full"
@@ -4515,19 +6281,48 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                         2.4G: <strong>-{wallRf.g24} дБ</strong> · 5G: <strong>-{wallRf.g5} дБ</strong>
                       </div>
                     </div>
-                    <label className="field-label">
-                      Радиальный выгиб ({selectedWall.curveOffsetMm ?? 0} мм)
-                      <input
-                        type="range"
-                        min={-2500}
-                        max={2500}
-                        step={50}
-                        value={selectedWall.curveOffsetMm ?? 0}
-                        onChange={(e) =>
-                          updateWall(selectedWall.id, { curveOffsetMm: Number(e.target.value) || 0 })
-                        }
-                      />
-                    </label>
+                    {(() => {
+                      const chordMm = Math.hypot(
+                        selectedWall.x2 - selectedWall.x1,
+                        selectedWall.y2 - selectedWall.y1
+                      );
+                      const curBulge = selectedWall.curveOffsetMm ?? 0;
+                      const sliderLimit = Math.max(
+                        5000,
+                        Math.ceil((chordMm * 0.85) / 500) * 500,
+                        Math.ceil((Math.abs(curBulge) + 1000) / 500) * 500
+                      );
+                      return (
+                        <div className="field-label" style={{ gap: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <span>Радиальный выгиб (мм)</span>
+                            <input
+                              type="number"
+                              step={50}
+                              value={curBulge}
+                              onChange={(e) =>
+                                updateWall(selectedWall.id, {
+                                  curveOffsetMm: Number(e.target.value) || 0,
+                                })
+                              }
+                              style={{ width: 88, textAlign: 'right' }}
+                            />
+                          </div>
+                          <input
+                            type="range"
+                            min={-sliderLimit}
+                            max={sliderLimit}
+                            step={50}
+                            value={curBulge}
+                            onChange={(e) =>
+                              updateWall(selectedWall.id, {
+                                curveOffsetMm: Number(e.target.value) || 0,
+                              })
+                            }
+                          />
+                        </div>
+                      );
+                    })()}
                     {Math.abs(selectedWall.curveOffsetMm ?? 0) >= 5 && (
                       <button
                         type="button"
@@ -4549,55 +6344,458 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                 );
               })()}
 
-              {selectedOpening && (
-                <div className="form-section">
-                  <div className="section-label">
-                    {selectedOpening.kind === 'door'
-                      ? 'Дверь'
-                      : selectedOpening.kind === 'glass-door'
-                        ? 'Стеклянная дверь'
-                        : 'Окно'}
-                  </div>
-                  <label className="field-label">
-                    Ширина (мм)
-                    <input
-                      type="number"
-                      className="text-input"
-                      min={500}
-                      max={3500}
-                      step={100}
-                      value={selectedOpening.widthMm}
-                      onChange={(e) =>
-                        updateOpening(selectedOpening.id, {
-                          widthMm: Number(e.target.value) || 900,
-                        })
-                      }
-                    />
-                  </label>
-                  {(selectedOpening.kind === 'door' || selectedOpening.kind === 'glass-door') && (
+              {selectedColumn && (() => {
+                const col = selectedColumn;
+                const reinforced = isColumnReinforced(col);
+                const refThick = col.shape === 'round' ? col.widthMm : Math.min(col.widthMm, col.depthMm);
+                const colRf = computeWallRfLossDb(col.material, refThick, reinforced);
+                return (
+                  <div className="form-section">
+                    <div className="section-label">Колонна (ГОСТ 2.306)</div>
+                    <div className="fp-meta-line">
+                      {col.shape === 'round'
+                        ? `Диаметр: Ø${col.widthMm} мм`
+                        : `Сечение: ${col.widthMm} × ${col.depthMm} мм · ${col.rotationDeg}°`}
+                    </div>
+
+                    <div className="segmented">
+                      <button
+                        type="button"
+                        className={`seg-btn ${col.shape === 'rect' ? 'active' : ''}`}
+                        onClick={() => updateColumn(col.id, { shape: 'rect' })}
+                      >
+                        Прямоугольная
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-btn ${col.shape === 'round' ? 'active' : ''}`}
+                        onClick={() =>
+                          updateColumn(col.id, { shape: 'round', depthMm: col.widthMm })
+                        }
+                      >
+                        Круглая
+                      </button>
+                    </div>
+
+                    {col.shape === 'round' ? (
+                      <label className="field-label">
+                        Диаметр (150–3000 мм)
+                        <input
+                          type="number"
+                          className="text-input"
+                          min={150}
+                          max={3000}
+                          step={50}
+                          value={col.widthMm}
+                          onChange={(e) => {
+                            const d = Number(e.target.value) || 500;
+                            updateColumn(col.id, { widthMm: d, depthMm: d });
+                          }}
+                        />
+                      </label>
+                    ) : (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                        <label className="field-label">
+                          Ширина (мм)
+                          <input
+                            type="number"
+                            className="text-input"
+                            min={150}
+                            max={3000}
+                            step={50}
+                            value={col.widthMm}
+                            onChange={(e) =>
+                              updateColumn(col.id, { widthMm: Number(e.target.value) || 500 })
+                            }
+                          />
+                        </label>
+                        <label className="field-label">
+                          Глубина (мм)
+                          <input
+                            type="number"
+                            className="text-input"
+                            min={150}
+                            max={3000}
+                            step={50}
+                            value={col.depthMm}
+                            onChange={(e) =>
+                              updateColumn(col.id, { depthMm: Number(e.target.value) || 500 })
+                            }
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      {[400, 500, 600, 800].map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          className="secondary-btn"
+                          style={{ padding: '3px 7px', fontSize: 10.5 }}
+                          onClick={() => updateColumn(col.id, { widthMm: sz, depthMm: sz })}
+                        >
+                          {col.shape === 'round' ? `Ø${sz}` : `${sz}×${sz}`}
+                        </button>
+                      ))}
+                    </div>
+
+                    {col.shape === 'rect' && (
+                      <div className="field-label" style={{ gap: 5 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span>Поворот (°)</span>
+                          <input
+                            type="number"
+                            step={5}
+                            value={col.rotationDeg}
+                            onChange={(e) =>
+                              updateColumn(col.id, { rotationDeg: Number(e.target.value) || 0 })
+                            }
+                            style={{ width: 72, textAlign: 'right' }}
+                          />
+                        </div>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          {[0, 30, 45, 90].map((deg) => (
+                            <button
+                              key={deg}
+                              type="button"
+                              className="secondary-btn"
+                              style={{ flex: 1, padding: '3px 0', fontSize: 10.5 }}
+                              onClick={() => updateColumn(col.id, { rotationDeg: deg })}
+                            >
+                              {deg}°
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <label className="field-label">
+                      Материал (RF и оптика)
+                      <select
+                        className="select-input"
+                        value={col.material}
+                        onChange={(e) => {
+                          const mat = e.target.value as ColumnMaterial;
+                          updateColumn(col.id, {
+                            material: mat,
+                            reinforced: mat === 'concrete',
+                          });
+                        }}
+                      >
+                        <option value="concrete">Бетон / ЖБ (несущая)</option>
+                        <option value="brick">Кирпич (кладка)</option>
+                      </select>
+                    </label>
+
+                    <label
+                      className="check-row"
+                      style={{ fontSize: 11.5 }}
+                      title="Арматурный каркас создаёт эффект клетки Фарадея (+6 дБ на 2.4 ГГц / +10 дБ на 5 ГГц)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={reinforced}
+                        onChange={(e) => updateColumn(col.id, { reinforced: e.target.checked })}
+                      />
+                      <span>Армирование (+6 / +10 дБ)</span>
+                    </label>
+
+                    <div
+                      style={{
+                        padding: '5px 7px',
+                        borderRadius: 5,
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border-subtle)',
+                        fontSize: 10.5,
+                        fontFamily: 'var(--font-mono)',
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      <div>
+                        Затухание RF ({refThick} мм{col.material === 'brick' ? ', кладка' : ''}
+                        {reinforced ? ', арм.' : ''}):
+                      </div>
+                      <div>
+                        2.4G: <strong>-{colRf.g24} дБ</strong> · 5G: <strong>-{colRf.g5} дБ</strong>
+                      </div>
+                    </div>
+
                     <button
                       type="button"
                       className="secondary-btn full"
-                      onClick={() =>
-                        updateOpening(selectedOpening.id, {
-                          swingSide: selectedOpening.swingSide === 1 ? -1 : 1,
-                        })
-                      }
+                      onClick={() => duplicateColumn(col.id, col.widthMm + 300, 0)}
                     >
-                      <RotateCw size={12} />
-                      Отзеркалить створку
+                      <Copy size={13} />
+                      Дублировать колонну
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="danger-btn full"
-                    onClick={() => removeOpening(selectedOpening.id)}
-                  >
-                    <Trash2 size={13} />
-                    Удалить проём
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      className="danger-btn full"
+                      onClick={() => removeColumn(col.id)}
+                    >
+                      <Trash2 size={13} />
+                      Удалить колонну
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {selectedOpening && (() => {
+                const op = selectedOpening;
+                const isDoor = op.kind === 'door' || op.kind === 'glass-door';
+                const isArch = op.kind === 'arch';
+                const doorMat = resolveOpeningDoorMaterial(op);
+                const matMeta = DOOR_MATERIAL_META[doorMat];
+                const hingeSide = op.hingeSide ?? 'left';
+                const isDouble = Boolean(op.doubleLeaf);
+                const curH = op.heightMm ?? (isDoor ? 2100 : isArch ? 2200 : 1500);
+                return (
+                  <div className="form-section">
+                    <div className="section-label">
+                      {isArch
+                        ? 'Пустой проём / арка'
+                        : !isDoor
+                          ? 'Окно'
+                          : isDouble
+                            ? 'Двойная дверь (2 створки)'
+                            : 'Дверь (1 створка)'}
+                    </div>
+                    <div className="fp-meta-line">
+                      Проём: <strong>{op.widthMm} × {curH} мм</strong>
+                    </div>
+
+                    {isArch && (
+                      <>
+                        <div
+                          style={{
+                            padding: '5px 7px',
+                            borderRadius: 5,
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border-subtle)',
+                            fontSize: 10.5,
+                            fontFamily: 'var(--font-mono)',
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          <div>RF: <strong>0 дБ</strong> (свободный проход)</div>
+                          <div style={{ color: 'var(--text-muted)' }}>
+                            Оптика: прозрачен для камер (FOV)
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary-btn full"
+                          onClick={() =>
+                            updateOpening(op.id, {
+                              kind: 'door',
+                              doorMaterial: 'wood',
+                              hingeSide: 'left',
+                              heightMm: 2100,
+                            })
+                          }
+                        >
+                          <DoorOpen size={12} />
+                          Установить дверное полотно
+                        </button>
+                      </>
+                    )}
+
+                    {isDoor && (
+                      <div className="segmented">
+                        <button
+                          type="button"
+                          className={`seg-btn ${!isDouble ? 'active' : ''}`}
+                          onClick={() =>
+                            updateOpening(op.id, {
+                              doubleLeaf: false,
+                              widthMm: op.widthMm > 1200 ? 900 : op.widthMm,
+                            })
+                          }
+                        >
+                          Одинарная
+                        </button>
+                        <button
+                          type="button"
+                          className={`seg-btn ${isDouble ? 'active' : ''}`}
+                          onClick={() =>
+                            updateOpening(op.id, {
+                              doubleLeaf: true,
+                              widthMm: op.widthMm < 1200 ? 1400 : op.widthMm,
+                            })
+                          }
+                        >
+                          Двойная (2×)
+                        </button>
+                      </div>
+                    )}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <label className="field-label">
+                        Ширина (мм)
+                        <input
+                          type="number"
+                          className="text-input"
+                          min={500}
+                          max={4000}
+                          step={50}
+                          value={op.widthMm}
+                          onChange={(e) =>
+                            updateOpening(op.id, {
+                              widthMm: Number(e.target.value) || 900,
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="field-label">
+                        Высота (мм)
+                        <input
+                          type="number"
+                          className="text-input"
+                          min={600}
+                          max={3800}
+                          step={50}
+                          value={curH}
+                          onChange={(e) =>
+                            updateOpening(op.id, {
+                              heightMm: Number(e.target.value) || (isDoor ? 2100 : 1500),
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      {(isArch
+                        ? [900, 1200, 1500, 2000, 2500]
+                        : isDoor
+                          ? [700, 800, 900, 1000, 1200, 1400, 1600]
+                          : [900, 1200, 1500, 1800, 2400]
+                      ).map(
+                        (wPreset) => (
+                          <button
+                            key={wPreset}
+                            type="button"
+                            className="secondary-btn"
+                            style={{ padding: '2px 6px', fontSize: 10.5 }}
+                            onClick={() => updateOpening(op.id, { widthMm: wPreset })}
+                          >
+                            {wPreset}
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Высота:</span>
+                      {(isArch ? [2100, 2200, 2500] : isDoor ? [2000, 2100, 2300] : [1200, 1500, 1800]).map((hPreset) => (
+                        <button
+                          key={hPreset}
+                          type="button"
+                          className="secondary-btn"
+                          style={{ padding: '2px 6px', fontSize: 10.5 }}
+                          onClick={() => updateOpening(op.id, { heightMm: hPreset })}
+                        >
+                          {hPreset}
+                        </button>
+                      ))}
+                    </div>
+
+                    {isDoor && (
+                      <>
+                        {!isDouble && (
+                          <div className="field-label" style={{ gap: 4 }}>
+                            <span>Петли (сторона открывания)</span>
+                            <div className="segmented">
+                              <button
+                                type="button"
+                                className={`seg-btn ${hingeSide === 'left' ? 'active' : ''}`}
+                                onClick={() => updateOpening(op.id, { hingeSide: 'left' })}
+                              >
+                                Слева
+                              </button>
+                              <button
+                                type="button"
+                                className={`seg-btn ${hingeSide === 'right' ? 'active' : ''}`}
+                                onClick={() => updateOpening(op.id, { hingeSide: 'right' })}
+                              >
+                                Справа
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          className="secondary-btn full"
+                          onClick={() =>
+                            updateOpening(op.id, {
+                              swingSide: op.swingSide === 1 ? -1 : 1,
+                            })
+                          }
+                        >
+                          <RotateCw size={12} />
+                          Открывание: внутрь / наружу
+                        </button>
+
+                        <label className="field-label">
+                          Материал двери (RF и оптика)
+                          <select
+                            className="select-input"
+                            value={doorMat}
+                            onChange={(e) =>
+                              updateOpening(op.id, {
+                                doorMaterial: e.target.value as DoorMaterial,
+                              })
+                            }
+                          >
+                            {(Object.keys(DOOR_MATERIAL_META) as DoorMaterial[]).map((mk) => (
+                              <option key={mk} value={mk}>
+                                {DOOR_MATERIAL_META[mk].label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <div
+                          style={{
+                            padding: '5px 7px',
+                            borderRadius: 5,
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border-subtle)',
+                            fontSize: 10.5,
+                            fontFamily: 'var(--font-mono)',
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          <div>
+                            RF ({matMeta.shortLabel}): 2.4G <strong>-{matMeta.g24} дБ</strong> · 5G{' '}
+                            <strong>-{matMeta.g5} дБ</strong>
+                          </div>
+                          <div style={{ color: 'var(--text-muted)' }}>
+                            {matMeta.transparent
+                              ? 'Оптика: прозрачна для камер (FOV)'
+                              : 'Оптика: перекрывает обзор камер'}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      Тяните синие ручки на краях проёма, чтобы изменить ширину, или центр — для сдвига вдоль стены.
+                    </div>
+
+                    <button
+                      type="button"
+                      className="danger-btn full"
+                      onClick={() => removeOpening(op.id)}
+                    >
+                      <Trash2 size={13} />
+                      Удалить проём
+                    </button>
+                  </div>
+                );
+              })()}
 
               {selectedRoom && (
                 <div className="form-section">
@@ -4686,6 +6884,176 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
                       {computeRouteLengthMeters(selectedRoute, items, ceilingHeightMm)} м
                     </strong>
                   </div>
+                  {selectedRoute.cableType === 'power-vvg' && (() => {
+                    const allElecPanels = items.filter((i) => i.kind === 'elec-panel');
+                    if (allElecPanels.length <= 1) return null;
+                    const a = items.find((i) => i.id === selectedRoute.fromItemId);
+                    const b = items.find((i) => i.id === selectedRoute.toItemId);
+                    const curPanel =
+                      a?.kind === 'elec-panel' ? a : b?.kind === 'elec-panel' ? b : null;
+                    if (!curPanel) return null;
+                    return (
+                      <label className="field-label">
+                        Щит подключения (перенести кабель)
+                        <select
+                          className="select-input"
+                          value={curPanel.id}
+                          onChange={(e) =>
+                            reassignPowerRoutePanel(selectedRoute.id, e.target.value)
+                          }
+                        >
+                          {allElecPanels.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  })()}
+                  {selectedRoute.cableType === 'utp-cat6' && (() => {
+                    const a = items.find((i) => i.id === selectedRoute.fromItemId);
+                    const b = items.find((i) => i.id === selectedRoute.toItemId);
+                    const rackPeer =
+                      a && (a.kind === 'rack-floor' || a.kind === 'rack-wall')
+                        ? a
+                        : b && (b.kind === 'rack-floor' || b.kind === 'rack-wall')
+                          ? b
+                          : null;
+                    const pairMate = selectedRoute.sharedCableGroupId
+                      ? routes.find(
+                          (r) =>
+                            r.id !== selectedRoute.id &&
+                            r.sharedCableGroupId === selectedRoute.sharedCableGroupId
+                        )
+                      : null;
+                    const pairCandidates = rackPeer
+                      ? routes.filter(
+                          (r) =>
+                            r.id !== selectedRoute.id &&
+                            r.cableType === 'utp-cat6' &&
+                            !r.splitPairs100M &&
+                            !r.sharedCableGroupId &&
+                            (r.fromItemId === rackPeer.id || r.toItemId === rackPeer.id)
+                        )
+                      : [];
+                    return (
+                      <div
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ fontSize: 10.5, fontWeight: 600 }}>
+                          Расщепление UTP (2×100 Мбит/с · 4+4 жилы)
+                        </div>
+                        {!selectedRoute.sharedCableGroupId && (
+                          <label className="check-row" style={{ fontSize: 11 }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedRoute.splitPairs100M)}
+                              onChange={() => toggleRouteSplit100M(selectedRoute.id)}
+                            />
+                            <span>1 кабель на 2 порта (2×100М)</span>
+                          </label>
+                        )}
+                        {selectedRoute.sharedCableGroupId ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <div style={{ fontSize: 10.5, color: '#f59e0b', lineHeight: 1.35 }}>
+                              Общий 8-жильный кабель · Канал{' '}
+                              <strong>
+                                {selectedRoute.sharedCableChannel === 'B'
+                                  ? 'B (Б-Син/Син + Б-Кор/Кор)'
+                                  : 'A (Б-Ор/Ор + Б-Зел/Зел)'}
+                              </strong>
+                              {pairMate ? ` · пара: ${pairMate.label}` : ''}
+                            </div>
+                            <button
+                              type="button"
+                              className="secondary-btn full"
+                              onClick={() => unpairSplitCableRoute(selectedRoute.id)}
+                            >
+                              Разъединить на 2 кабеля (1 Гбит/с)
+                            </button>
+                          </div>
+                        ) : (
+                          !selectedRoute.splitPairs100M &&
+                          pairCandidates.length > 0 && (
+                            <label className="field-label">
+                              Объединить в 1 кабель UTP с линией:
+                              <select
+                                className="select-input"
+                                value=""
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    pairRoutesIntoSplitCable(selectedRoute.id, e.target.value);
+                                  }
+                                }}
+                              >
+                                <option value="">— выбрать 2-е устройство (канал B) —</option>
+                                {pairCandidates.slice(0, 60).map((cand) => (
+                                  <option key={cand.id} value={cand.id}>
+                                    {cand.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {selectedRoute.cableType !== 'power-vvg' && (() => {
+                    const a = items.find((i) => i.id === selectedRoute.fromItemId);
+                    const b = items.find((i) => i.id === selectedRoute.toItemId);
+                    const rackPeer =
+                      a && (a.kind === 'rack-floor' || a.kind === 'rack-wall')
+                        ? a
+                        : b && (b.kind === 'rack-floor' || b.kind === 'rack-wall')
+                          ? b
+                          : null;
+                    const endItem = rackPeer?.id === a?.id ? b : a;
+                    if (!rackPeer || !endItem) return null;
+                    const st = resolveFloorplanLineRackStatus(
+                      selectedRoute.id,
+                      endItem.id,
+                      rackPeer.nestedRack?.devices ?? [],
+                      rackPeer.nestedRack?.cables ?? [],
+                      rackPeer.nestedRack?.incomingLines ?? []
+                    );
+                    return (
+                      <div
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: 'rgba(15,23,42,0.22)',
+                          border: '1px solid var(--border-subtle)',
+                          fontSize: 11,
+                        }}
+                      >
+                        <div style={{ color: 'var(--text-muted)', marginBottom: 2 }}>
+                          Шкаф {rackPeer.label}:
+                        </div>
+                        <strong
+                          style={{
+                            color: st.patchedToSwitch
+                              ? '#22c55e'
+                              : st.terminated
+                                ? '#f59e0b'
+                                : '#38bdf8',
+                          }}
+                        >
+                          {st.summary}
+                        </strong>
+                      </div>
+                    );
+                  })()}
                   <p className="hint-line">
                     {allowDirectRoutes
                       ? 'Включены прямые линии.'
@@ -4729,12 +7097,114 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
           </aside>
         );
 
+        const canCopyFp =
+          multiSelTotal > 0 || (selectedId !== null && (selectedKind === 'item' || selectedKind === 'wall'));
+        const fpBgContextItems: ContextMenuNode[] = [
+          {
+            kind: 'action',
+            prefId: 'common.copy',
+            label: 'Копировать',
+            shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+            icon: <Copy size={13} />,
+            disabled: !canCopyFp,
+            onClick: () => copyCurrentSelection(),
+          },
+          {
+            kind: 'action',
+            prefId: 'common.paste',
+            label: 'Вставить сюда',
+            shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+            icon: <ClipboardPaste size={13} />,
+            disabled: !hasClipboard,
+            onClick: () => pasteClipboardAt(),
+          },
+          { kind: 'separator' },
+          {
+            kind: 'action',
+            prefId: 'common.undo',
+            label: 'Отменить',
+            shortcut: getHotkeyLabel('undo', hotkeyOverrides),
+            icon: <Undo2 size={13} />,
+            disabled: !canUndo,
+            onClick: () => undo(),
+          },
+          {
+            kind: 'action',
+            prefId: 'common.redo',
+            label: 'Повторить',
+            shortcut: getHotkeyLabel('redo', hotkeyOverrides),
+            icon: <Redo2 size={13} />,
+            disabled: !canRedo,
+            onClick: () => redo(),
+          },
+          {
+            kind: 'action',
+            prefId: 'common.save',
+            label: 'Сохранить проект',
+            shortcut: getHotkeyLabel('save', hotkeyOverrides),
+            icon: <Save size={13} />,
+            onClick: () => onManualSave(),
+          },
+          { kind: 'separator' },
+          {
+            kind: 'submenu',
+            id: 'fp-view',
+            prefId: 'group.view',
+            label: 'Вид и отображение',
+            icon: <Eye size={13} />,
+            children: [
+              {
+                kind: 'action',
+                label: 'Вписать план в экран',
+                icon: <Maximize2 size={13} />,
+                onClick: () => fitView(),
+              },
+              { kind: 'separator' },
+              {
+                kind: 'action',
+                label: 'Режим: УГО (ГОСТ)',
+                checked: displayMode === 'ugo',
+                onClick: () => setDisplayMode('ugo'),
+              },
+              {
+                kind: 'action',
+                label: 'Режим: 2D-силуэты',
+                checked: displayMode === '2d',
+                onClick: () => setDisplayMode('2d'),
+              },
+              { kind: 'separator' },
+              {
+                kind: 'action',
+                label: 'Теплокарта Wi-Fi (RF)',
+                checked: showWifiHeatmap,
+                keepOpen: true,
+                onClick: () => setShowWifiHeatmap(!useFloorplanStore.getState().showWifiHeatmap),
+              },
+              {
+                kind: 'action',
+                label: 'Обзоры IP-камер',
+                checked: showCamFov,
+                keepOpen: true,
+                onClick: () => setShowCamFov(!useFloorplanStore.getState().showCamFov),
+              },
+              {
+                kind: 'action',
+                label: 'Размеры СПДС (мм)',
+                checked: showDimensions,
+                keepOpen: true,
+                onClick: () => setShowDimensions(!useFloorplanStore.getState().showDimensions),
+              },
+            ],
+          },
+        ];
+
         return (
           <DockWorkspaceLayout
             layoutKey="floorplan"
             className="fp-main"
             defaultColumnWidthPx={232}
             contextMenu={panelCtxMenu}
+            contextMenuItems={fpBgContextItems}
             onCloseContextMenu={() => setPanelCtxMenu(null)}
             panels={[
               {
@@ -4795,6 +7265,647 @@ export const FloorplanWorkspace: React.FC<FloorplanWorkspaceProps> = ({
       })()}
 
       <FloorplanNormsModal open={normsModalOpen} onClose={() => setNormsModalOpen(false)} />
+
+      <FloorplanImportModal
+        open={importModalOpen}
+        hasExistingContent={walls.length > 0 || items.length > 0}
+        onClose={() => setImportModalOpen(false)}
+        onApply={(payload) => {
+          applyImportedPlan(payload);
+          window.setTimeout(() => fitView(), 60);
+        }}
+      />
+
+      {/* Object-Aware Cascade Context Menu for 2D Floorplan entities (Items, Walls, Routes, Rooms) */}
+      {entityCtxMenu && (() => {
+        const closeEntityCtx = () => setEntityCtxMenu(null);
+        let header: { title: string; subtitle?: string } | undefined;
+        let menuItems: ContextMenuNode[] = [];
+        const editableLayers = layers.filter(
+          (l) => !l.locked && l.id !== 'layer-rooms' && l.id !== 'layer-underlay'
+        );
+
+        if (entityCtxMenu.kind === 'item') {
+          const it = items.find((x) => x.id === entityCtxMenu.id);
+          if (!it) return null;
+          const tpl = resolveFloorplanTemplate(it.templateId);
+          header = { title: it.label, subtitle: tpl?.shortName };
+          if (tpl?.isContainer) {
+            menuItems.push({
+              kind: 'action',
+              prefId: 'fp.open3d',
+              label: 'Открыть 3D-редактор',
+              icon: <Box size={13} />,
+              variant: 'primary',
+              onClick: () => onOpenNestedContainer(it),
+            });
+          }
+          menuItems.push(
+            {
+              kind: 'action',
+              prefId: 'common.copy',
+              label: 'Копировать',
+              shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+              icon: <Copy size={13} />,
+              onClick: () => {
+                clipboardRef.current = { items: [it.id], walls: [] };
+                setHasClipboard(true);
+                setToast(`Скопировано: ${it.label} (${getHotkeyLabel('paste', hotkeyOverrides)} — вставить)`);
+              },
+            },
+            {
+              kind: 'action',
+              prefId: 'common.paste',
+              label: 'Вставить',
+              shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+              icon: <ClipboardPaste size={13} />,
+              disabled: !hasClipboard,
+              onClick: () => pasteClipboardAt(entityCtxMenu.worldPt),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.duplicate',
+              label: 'Дублировать рядом',
+              shortcut: getHotkeyLabel('duplicate', hotkeyOverrides),
+              icon: <Copy size={13} />,
+              onClick: () => duplicateItem(it.id, it.x + 250, it.y + 250, it.rotationDeg),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.rotate90',
+              label: 'Повернуть +90°',
+              shortcut: getHotkeyLabel('rotate90', hotkeyOverrides),
+              icon: <RotateCw size={13} />,
+              onClick: () =>
+                updateItem(it.id, { rotationDeg: ((Math.round(it.rotationDeg) + 90) % 360 + 360) % 360 }),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.routeFrom',
+              label: 'Проложить трассу отсюда',
+              icon: <Cable size={13} />,
+              onClick: () => {
+                setTool('route');
+                startOrFinishRoute(it.id);
+              },
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.delete',
+              label: 'Удалить точку',
+              shortcut: getHotkeyLabel('delete', hotkeyOverrides),
+              icon: <Trash2 size={13} />,
+              variant: 'danger',
+              onClick: () => removeItem(it.id),
+            },
+            { kind: 'separator' }
+          );
+
+          if (tpl?.isSocketBlockable) {
+            const blockChildren: ContextMenuNode[] = [
+              {
+                kind: 'action',
+                label: '+ Розетка 220В в блок',
+                icon: <Plus size={13} />,
+                onClick: () => addSocketBlockNeighbor(it.id, 'fp-outlet-220'),
+              },
+              {
+                kind: 'action',
+                label: '+ Розетка RJ-45 в блок',
+                icon: <Plus size={13} />,
+                onClick: () => addSocketBlockNeighbor(it.id, 'fp-rj45-single'),
+              },
+              {
+                kind: 'action',
+                label: '+ Выключатель в блок',
+                icon: <Plus size={13} />,
+                onClick: () => addSocketBlockNeighbor(it.id, 'fp-switch-1g'),
+              },
+            ];
+            if (it.blockGroupId) {
+              blockChildren.push(
+                { kind: 'separator' },
+                {
+                  kind: 'action',
+                  label: 'Отцепить от блока',
+                  onClick: () => updateItem(it.id, { blockGroupId: undefined }),
+                }
+              );
+            }
+            menuItems.push({
+              kind: 'submenu',
+              id: 'fp-socket-block',
+              prefId: 'group.fp.socketBlock',
+              label: 'Блок розеток',
+              icon: <Grid2X2 size={13} />,
+              children: blockChildren,
+            });
+          }
+
+          if (editableLayers.length > 0) {
+            menuItems.push({
+              kind: 'submenu',
+              id: 'fp-item-layer',
+              prefId: 'group.fp.layer',
+              label: 'Перенести в слой',
+              icon: <Layers size={13} />,
+              children: editableLayers.map((l) => ({
+                kind: 'action',
+                label: l.name,
+                checked: it.layerId === l.id,
+                onClick: () => {
+                  updateItem(it.id, { layerId: l.id });
+                  setToast(`«${it.label}» перенесён в слой «${l.name}»`);
+                },
+              })),
+            });
+          }
+        } else if (entityCtxMenu.kind === 'column') {
+          const col = columns.find((x) => x.id === entityCtxMenu.id);
+          if (!col) return null;
+          const reinforced = isColumnReinforced(col);
+          header = {
+            title: 'Колонна',
+            subtitle:
+              col.shape === 'round'
+                ? `Круглая · Ø${col.widthMm} мм`
+                : `${col.widthMm} × ${col.depthMm} мм · ${col.rotationDeg}°`,
+          };
+          menuItems.push(
+            {
+              kind: 'action',
+              prefId: 'common.copy',
+              label: 'Копировать',
+              shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+              icon: <Copy size={13} />,
+              onClick: () => {
+                clipboardRef.current = { items: [], walls: [], columns: [col.id] };
+                setHasClipboard(true);
+                setToast(`Колонна скопирована (${getHotkeyLabel('paste', hotkeyOverrides)} — вставить)`);
+              },
+            },
+            {
+              kind: 'action',
+              prefId: 'common.paste',
+              label: 'Вставить',
+              shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+              icon: <ClipboardPaste size={13} />,
+              disabled: !hasClipboard,
+              onClick: () => pasteClipboardAt(entityCtxMenu.worldPt),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.duplicate',
+              label: 'Дублировать колонну',
+              shortcut: getHotkeyLabel('duplicate', hotkeyOverrides),
+              icon: <Copy size={13} />,
+              onClick: () => duplicateColumn(col.id, col.widthMm + 300, 0),
+            },
+            ...(col.shape === 'rect'
+              ? [
+                  {
+                    kind: 'action' as const,
+                    label: 'Повернуть на 45°',
+                    shortcut: getHotkeyLabel('rotate90', hotkeyOverrides),
+                    icon: <RotateCw size={13} />,
+                    onClick: () =>
+                      updateColumn(col.id, { rotationDeg: (col.rotationDeg + 45) % 360 }),
+                  },
+                ]
+              : []),
+            {
+              kind: 'action',
+              prefId: 'fp.delete',
+              label: 'Удалить колонну',
+              shortcut: getHotkeyLabel('delete', hotkeyOverrides),
+              icon: <Trash2 size={13} />,
+              variant: 'danger',
+              onClick: () => removeColumn(col.id),
+            },
+            { kind: 'separator' },
+            {
+              kind: 'submenu',
+              id: 'fp-col-shape',
+              label: 'Форма колонны',
+              icon: <Square size={13} />,
+              children: [
+                {
+                  kind: 'action',
+                  label: 'Прямоугольная / квадратная',
+                  checked: col.shape === 'rect',
+                  onClick: () => updateColumn(col.id, { shape: 'rect' }),
+                },
+                {
+                  kind: 'action',
+                  label: 'Круглая',
+                  checked: col.shape === 'round',
+                  onClick: () => updateColumn(col.id, { shape: 'round', depthMm: col.widthMm }),
+                },
+              ],
+            },
+            {
+              kind: 'submenu',
+              id: 'fp-col-mat',
+              label: 'Материал колонны',
+              icon: <Layers size={13} />,
+              children: [
+                {
+                  kind: 'action',
+                  label: 'Бетон / ЖБ (несущая)',
+                  checked: col.material === 'concrete',
+                  onClick: () => updateColumn(col.id, { material: 'concrete', reinforced: true }),
+                },
+                {
+                  kind: 'action',
+                  label: 'Кирпич (кладка)',
+                  checked: col.material === 'brick',
+                  onClick: () => updateColumn(col.id, { material: 'brick', reinforced: false }),
+                },
+                { kind: 'separator' },
+                {
+                  kind: 'action',
+                  label: 'Армирование (+6 / +10 дБ)',
+                  checked: reinforced,
+                  onClick: () => updateColumn(col.id, { reinforced: !reinforced }),
+                },
+              ],
+            },
+            { kind: 'separator' }
+          );
+        } else if (entityCtxMenu.kind === 'wall') {
+          const w = walls.find((x) => x.id === entityCtxMenu.id);
+          if (!w) return null;
+          const pr = projectPointOnWall(entityCtxMenu.worldPt.x, entityCtxMenu.worldPt.y, w);
+          const isCurved = Math.abs(w.curveOffsetMm ?? 0) >= 2;
+          const reinforced = isWallReinforced(w);
+          header = { title: 'Стена', subtitle: `${Math.round(getWallLengthMm(w))} × ${w.thicknessMm} мм` };
+          menuItems.push(
+            {
+              kind: 'action',
+              prefId: 'common.copy',
+              label: 'Копировать',
+              shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+              icon: <Copy size={13} />,
+              onClick: () => {
+                clipboardRef.current = { items: [], walls: [w.id] };
+                setHasClipboard(true);
+                setToast(`Стена скопирована (${getHotkeyLabel('paste', hotkeyOverrides)} — вставить)`);
+              },
+            },
+            {
+              kind: 'action',
+              prefId: 'common.paste',
+              label: 'Вставить',
+              shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+              icon: <ClipboardPaste size={13} />,
+              disabled: !hasClipboard,
+              onClick: () => pasteClipboardAt(entityCtxMenu.worldPt),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.duplicate',
+              label: 'Дублировать стену',
+              shortcut: getHotkeyLabel('duplicate', hotkeyOverrides),
+              icon: <Copy size={13} />,
+              onClick: () => duplicateWall(w.id, 350, 350),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.wallCurve',
+              label: isCurved ? 'Выпрямить стену' : 'Сделать дугой',
+              icon: <RotateCw size={13} />,
+              onClick: () =>
+                updateWall(w.id, {
+                  curveOffsetMm: isCurved ? 0 : Math.round(Math.max(300, getWallLengthMm(w) * 0.2)),
+                }),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.delete',
+              label: 'Удалить стену',
+              shortcut: getHotkeyLabel('delete', hotkeyOverrides),
+              icon: <Trash2 size={13} />,
+              variant: 'danger',
+              onClick: () => removeWall(w.id),
+            },
+            { kind: 'separator' },
+            {
+              kind: 'submenu',
+              id: 'fp-wall-mat',
+              prefId: 'group.fp.wallMaterial',
+              label: 'Материал стены',
+              icon: <Layers size={13} />,
+              children: [
+                {
+                  kind: 'action',
+                  label: 'Бетон / ЖБ (несущая)',
+                  checked: w.material === 'concrete',
+                  onClick: () => updateWall(w.id, { material: 'concrete' }),
+                },
+                {
+                  kind: 'action',
+                  label: 'Кирпич (кладка с пустотами)',
+                  checked: w.material === 'brick',
+                  onClick: () => updateWall(w.id, { material: 'brick' }),
+                },
+                {
+                  kind: 'action',
+                  label: 'Гипсокартон (ГКЛ)',
+                  checked: w.material === 'drywall',
+                  onClick: () => updateWall(w.id, { material: 'drywall' }),
+                },
+                {
+                  kind: 'action',
+                  label: 'Стеклянная перегородка',
+                  checked: w.material === 'glass',
+                  onClick: () => updateWall(w.id, { material: 'glass', thicknessMm: Math.min(w.thicknessMm, 40) }),
+                },
+                ...(w.material === 'concrete' || w.material === 'brick'
+                  ? [
+                      { kind: 'separator' as const },
+                      {
+                        kind: 'action' as const,
+                        label: 'Армирование (+6 / +10 дБ)',
+                        checked: reinforced,
+                        keepOpen: true,
+                        onClick: () => updateWall(w.id, { reinforced: !reinforced }),
+                      },
+                    ]
+                  : []),
+              ],
+            },
+            {
+              kind: 'submenu',
+              id: 'fp-wall-opening',
+              prefId: 'group.fp.wallOpening',
+              label: 'Вставить проём сюда',
+              icon: <DoorOpen size={13} />,
+              children: [
+                {
+                  kind: 'action',
+                  label: 'Дверь (900×2100)',
+                  icon: <DoorOpen size={13} />,
+                  onClick: () => addOpening(w.id, 'door', pr.offsetMm),
+                },
+                {
+                  kind: 'action',
+                  label: 'Двойная дверь (1400×2100)',
+                  icon: <DoorOpen size={13} />,
+                  onClick: () =>
+                    addOpening(w.id, 'door', pr.offsetMm, { widthMm: 1400, doubleLeaf: true }),
+                },
+                {
+                  kind: 'action',
+                  label: 'Металлическая дверь (900×2100)',
+                  icon: <DoorOpen size={13} />,
+                  onClick: () =>
+                    addOpening(w.id, 'door', pr.offsetMm, { doorMaterial: 'metal' }),
+                },
+                {
+                  kind: 'action',
+                  label: 'Стеклянная дверь',
+                  icon: <DoorOpen size={13} />,
+                  onClick: () => addOpening(w.id, 'glass-door', pr.offsetMm),
+                },
+                {
+                  kind: 'action',
+                  label: 'Окно (1500×1500)',
+                  icon: <Square size={13} />,
+                  onClick: () => addOpening(w.id, 'window', pr.offsetMm),
+                },
+                {
+                  kind: 'action',
+                  label: 'Пустой проём / арка (1200×2200)',
+                  icon: <Maximize2 size={13} />,
+                  onClick: () => addOpening(w.id, 'arch', pr.offsetMm),
+                },
+              ],
+            }
+          );
+        } else if (entityCtxMenu.kind === 'opening') {
+          const op = openings.find((x) => x.id === entityCtxMenu.id);
+          if (!op) return null;
+          const isDoor = op.kind === 'door' || op.kind === 'glass-door';
+          const isArch = op.kind === 'arch';
+          const doorMat = resolveOpeningDoorMaterial(op);
+          const isDouble = Boolean(op.doubleLeaf);
+          const hingeSide = op.hingeSide ?? 'left';
+          const curH = op.heightMm ?? (isDoor ? 2100 : isArch ? 2200 : 1500);
+          header = {
+            title: isArch
+              ? 'Пустой проём / арка'
+              : !isDoor
+                ? 'Окно'
+                : isDouble
+                  ? 'Двойная дверь'
+                  : 'Дверь',
+            subtitle: `${op.widthMm} × ${curH} мм${isDoor ? ` · ${DOOR_MATERIAL_META[doorMat].shortLabel}` : ''}`,
+          };
+          if (isArch) {
+            menuItems.push(
+              {
+                kind: 'action',
+                label: 'Установить дверное полотно',
+                icon: <DoorOpen size={13} />,
+                onClick: () =>
+                  updateOpening(op.id, {
+                    kind: 'door',
+                    doorMaterial: 'wood',
+                    hingeSide: 'left',
+                    heightMm: 2100,
+                  }),
+              },
+              { kind: 'separator' }
+            );
+          }
+          if (isDoor) {
+            menuItems.push(
+              {
+                kind: 'action',
+                label: 'Убрать полотно (сделать пустым проёмом)',
+                icon: <Maximize2 size={13} />,
+                onClick: () => updateOpening(op.id, { kind: 'arch', doubleLeaf: false }),
+              },
+              {
+                kind: 'action',
+                label: isDouble ? 'Сделать одинарной' : 'Сделать двойной (2 створки)',
+                icon: <DoorOpen size={13} />,
+                onClick: () =>
+                  updateOpening(op.id, {
+                    doubleLeaf: !isDouble,
+                    widthMm: !isDouble
+                      ? Math.max(1400, op.widthMm)
+                      : Math.min(900, op.widthMm),
+                  }),
+              },
+              ...(!isDouble
+                ? [
+                    {
+                      kind: 'action' as const,
+                      label: hingeSide === 'left' ? 'Петли: перенести направо' : 'Петли: перенести налево',
+                      icon: <RotateCw size={13} />,
+                      onClick: () =>
+                        updateOpening(op.id, {
+                          hingeSide: hingeSide === 'left' ? 'right' : 'left',
+                        }),
+                    },
+                  ]
+                : []),
+              {
+                kind: 'action',
+                label: 'Открывание: внутрь / наружу',
+                icon: <RotateCw size={13} />,
+                onClick: () =>
+                  updateOpening(op.id, { swingSide: op.swingSide === 1 ? -1 : 1 }),
+              },
+              {
+                kind: 'submenu',
+                id: 'fp-door-mat',
+                label: 'Материал двери',
+                icon: <Layers size={13} />,
+                children: (Object.keys(DOOR_MATERIAL_META) as DoorMaterial[]).map((mk) => ({
+                  kind: 'action' as const,
+                  label: DOOR_MATERIAL_META[mk].label,
+                  checked: doorMat === mk,
+                  onClick: () => updateOpening(op.id, { doorMaterial: mk }),
+                })),
+              },
+              { kind: 'separator' }
+            );
+          }
+          menuItems.push({
+            kind: 'action',
+            prefId: 'fp.delete',
+            label: 'Удалить проём',
+            shortcut: getHotkeyLabel('delete', hotkeyOverrides),
+            icon: <Trash2 size={13} />,
+            variant: 'danger',
+            onClick: () => removeOpening(op.id),
+          });
+        } else if (entityCtxMenu.kind === 'route') {
+          const rt = routes.find((x) => x.id === entityCtxMenu.id);
+          if (!rt) return null;
+          header = { title: rt.label, subtitle: rt.cableSpec };
+          menuItems.push(
+            {
+              kind: 'action',
+              prefId: 'common.copy',
+              label: 'Копировать',
+              shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+              icon: <Copy size={13} />,
+              disabled: true,
+              onClick: () => {},
+            },
+            {
+              kind: 'action',
+              prefId: 'common.paste',
+              label: 'Вставить',
+              shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+              icon: <ClipboardPaste size={13} />,
+              disabled: !hasClipboard,
+              onClick: () => pasteClipboardAt(entityCtxMenu.worldPt),
+            },
+            { kind: 'separator' },
+            {
+              kind: 'action',
+              prefId: 'fp.routeWaypoint',
+              label: 'Добавить излом в этой точке',
+              icon: <GitBranch size={13} />,
+              onClick: () =>
+                addRouteWaypoint(rt.id, rt.waypoints.length, snapWorldPoint(entityCtxMenu.worldPt, false)),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.delete',
+              label: 'Удалить трассу',
+              shortcut: getHotkeyLabel('delete', hotkeyOverrides),
+              icon: <Trash2 size={13} />,
+              variant: 'danger',
+              onClick: () => removeRoute(rt.id),
+            },
+            { kind: 'separator' }
+          );
+          if (editableLayers.length > 0) {
+            menuItems.push({
+              kind: 'submenu',
+              id: 'fp-route-layer',
+              prefId: 'group.fp.layer',
+              label: 'Перенести в слой',
+              icon: <Layers size={13} />,
+              children: editableLayers.map((l) => ({
+                kind: 'action',
+                label: l.name,
+                checked: rt.layerId === l.id,
+                onClick: () => {
+                  updateRoute(rt.id, { layerId: l.id });
+                  setToast(`Трасса перенесена в слой «${l.name}»`);
+                },
+              })),
+            });
+          }
+        } else if (entityCtxMenu.kind === 'room') {
+          const rm = rooms.find((x) => x.id === entityCtxMenu.id);
+          if (!rm) return null;
+          header = {
+            title: rm.name,
+            subtitle: rm.areaM2 ? `${rm.areaM2.toFixed(1)} м²` : 'Помещение',
+          };
+          menuItems.push(
+            {
+              kind: 'action',
+              prefId: 'common.copy',
+              label: 'Копировать',
+              shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+              icon: <Copy size={13} />,
+              disabled: true,
+              onClick: () => {},
+            },
+            {
+              kind: 'action',
+              prefId: 'common.paste',
+              label: 'Вставить',
+              shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+              icon: <ClipboardPaste size={13} />,
+              disabled: !hasClipboard,
+              onClick: () => pasteClipboardAt(entityCtxMenu.worldPt),
+            },
+            { kind: 'separator' },
+            {
+              kind: 'action',
+              prefId: 'fp.roomRedetect',
+              label: 'Автоопределить границы по стенам',
+              icon: <Sparkles size={13} />,
+              onClick: () => redetectRoomPolygon(rm.id),
+            },
+            {
+              kind: 'action',
+              prefId: 'fp.delete',
+              label: 'Удалить помещение',
+              shortcut: getHotkeyLabel('delete', hotkeyOverrides),
+              icon: <Trash2 size={13} />,
+              variant: 'danger',
+              onClick: () => removeRoomLabel(rm.id),
+            },
+            { kind: 'separator' }
+          );
+        }
+
+        menuItems.push(
+          buildWorkspacePanelsSubmenu('floorplan'),
+          { kind: 'separator' },
+          buildOpenSettingsAction('floorplan')
+        );
+
+        return (
+          <CascadeContextMenu
+            x={entityCtxMenu.x}
+            y={entityCtxMenu.y}
+            header={header}
+            items={menuItems}
+            onClose={closeEntityCtx}
+          />
+        );
+      })()}
     </div>
   );
 };

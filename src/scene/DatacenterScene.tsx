@@ -14,7 +14,9 @@ import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { resolveDeviceTemplate } from '../data/catalog';
 import { isLightHexColor, resolveCanvasBgColor, useRackStore } from '../store/useRackStore';
+import { useWorkspacePrefsStore } from '../store/useWorkspacePrefsStore';
 import { DatacenterRackEntry, InterRackCable } from '../types/rack';
+import { useOrbitMouseButtons } from '../utils/mouseControls';
 import {
   buildInterRackCableCurve,
   computeDatacenterLayout,
@@ -116,6 +118,15 @@ const DatacenterCabinetUnit: React.FC<{
       if (!thermalMode || isCooler || isRollingUps) return null;
       return computeRackThermalAnalysis(rack, devices, effectiveAmbientC, roofFansEnabled);
     }, [thermalMode, isCooler, isRollingUps, rack, devices, effectiveAmbientC, roofFansEnabled]);
+
+    const { frameColor, panelColor, trimColor } = useMemo(() => {
+      const base = new THREE.Color(rack.color || '#262b33');
+      return {
+        frameColor: `#${base.getHexString()}`,
+        panelColor: `#${base.clone().multiplyScalar(0.92).getHexString()}`,
+        trimColor: `#${base.clone().multiplyScalar(0.68).getHexString()}`,
+      };
+    }, [rack.color]);
 
     // === Special Unit 1: InRow / CRAC Precision Cooler Cabinet ===
     if (isCooler) {
@@ -310,15 +321,6 @@ const DatacenterCabinetUnit: React.FC<{
         </group>
       );
     }
-
-    const { frameColor, panelColor, trimColor } = useMemo(() => {
-      const base = new THREE.Color(rack.color || '#262b33');
-      return {
-        frameColor: `#${base.getHexString()}`,
-        panelColor: `#${base.clone().multiplyScalar(0.92).getHexString()}`,
-        trimColor: `#${base.clone().multiplyScalar(0.68).getHexString()}`,
-      };
-    }, [rack.color]);
 
     const postX = w / 2 - 0.022;
     const postZ = d / 2 - 0.022;
@@ -782,8 +784,16 @@ const DcCameraRig: React.FC<{
 }> = ({ layout, preset, trigger, onRegisterScreenshot }) => {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const { camera, gl, scene, invalidate } = useThree();
+  const mouseConfig = useWorkspacePrefsStore((s) => s.mouseConfig);
+  const orbitButtons = useOrbitMouseButtons(mouseConfig);
   const targetPosRef = useRef<THREE.Vector3 | null>(null);
   const targetLookRef = useRef<THREE.Vector3 | null>(null);
+
+  useEffect(() => {
+    if (controlsRef.current) {
+      controlsRef.current.mouseButtons = orbitButtons as unknown as OrbitControlsImpl['mouseButtons'];
+    }
+  }, [orbitButtons]);
 
   useEffect(() => {
     onRegisterScreenshot((opts) => {
@@ -864,6 +874,7 @@ const DcCameraRig: React.FC<{
     <OrbitControls
       ref={controlsRef}
       makeDefault
+      mouseButtons={orbitButtons as unknown as OrbitControlsImpl['mouseButtons']}
       enableDamping
       dampingFactor={0.08}
       zoomToCursor

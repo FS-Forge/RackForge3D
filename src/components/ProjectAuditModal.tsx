@@ -28,6 +28,7 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const incomingLines = useRackStore((s) => s.incomingLines);
   const readOnly = useRackStore((s) => s.readOnly);
   const selectDevice = useRackStore((s) => s.selectDevice);
   const autoArrangeRack = useRackStore((s) => s.autoArrangeRack);
@@ -35,8 +36,8 @@ export const ProjectAuditModal: React.FC<ProjectAuditModalProps> = ({ open, onCl
 
   const report = useMemo(() => {
     if (!open) return null;
-    return runProjectAudit(rack, devices, cables);
-  }, [open, rack, devices, cables]);
+    return runProjectAudit(rack, devices, cables, incomingLines);
+  }, [open, rack, devices, cables, incomingLines]);
 
   if (!open || !report) return null;
 

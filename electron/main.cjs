@@ -97,7 +97,28 @@ function extractZipArchive(zipPath, destDir) {
       return;
     }
 
-    // Linux / macOS: use unzip, fallback to python3 -m zipfile
+    // macOS: prefer native `ditto -x -k`, fallback to `unzip` and `python3 -m zipfile`
+    if (process.platform === 'darwin') {
+      execFile('ditto', ['-x', '-k', zipPath, destDir], (dittoErr) => {
+        if (!dittoErr) {
+          resolve();
+          return;
+        }
+        execFile('unzip', ['-o', '-q', zipPath, '-d', destDir], (unzipErr) => {
+          if (!unzipErr) {
+            resolve();
+            return;
+          }
+          execFile('python3', ['-m', 'zipfile', '-e', zipPath, destDir], (pyErr) => {
+            if (pyErr) reject(pyErr);
+            else resolve();
+          });
+        });
+      });
+      return;
+    }
+
+    // Linux: use unzip, fallback to python3 -m zipfile
     execFile('unzip', ['-o', '-q', zipPath, '-d', destDir], (err) => {
       if (!err) {
         resolve();
@@ -218,14 +239,27 @@ function pickBestBinaryAsset(assets, isPortable) {
   if (!Array.isArray(assets)) return null;
 
   if (process.platform === 'darwin') {
+    const preferredArch = process.arch === 'arm64' ? 'arm64' : 'x64';
     const dmgAssets = assets.filter(
       (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.dmg')
     );
-    if (dmgAssets.length === 0) return null;
-    const preferredArch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    if (dmgAssets.length > 0) {
+      return (
+        dmgAssets.find((a) => a.name.toLowerCase().includes(preferredArch)) ||
+        dmgAssets[0]
+      );
+    }
+    // Fallback to portable macOS .zip built on Linux runner (arm64 / x64)
+    const macZipAssets = assets.filter(
+      (a) =>
+        typeof a?.name === 'string' &&
+        a.name.toLowerCase().includes('macos') &&
+        a.name.toLowerCase().endsWith('.zip')
+    );
+    if (macZipAssets.length === 0) return null;
     return (
-      dmgAssets.find((a) => a.name.toLowerCase().includes(preferredArch)) ||
-      dmgAssets[0]
+      macZipAssets.find((a) => a.name.toLowerCase().includes(preferredArch)) ||
+      macZipAssets[0]
     );
   }
 
@@ -488,7 +522,7 @@ ipcMain.handle('updater:check', async (_event, opts) => {
         stableRollback,
         message:
           updateKind === 'hot'
-            ? `Доступно быстрое обновление v${latestVersion} (без переустановки EXE).`
+            ? `Доступно быстрое обновление v${latestVersion} (без переустановки приложения).`
             : `Доступна новая версия v${latestVersion} (установлена v${currentVersion}).`,
       };
     }
@@ -582,7 +616,7 @@ ipcMain.handle('updater:download-and-install', async (_event, payload) => {
           ok: false,
           needFullExe: true,
           message:
-            'Для этой версии обновилась оболочка Electron — требуется установка полного EXE с GitHub Releases.',
+            'Для этой версии обновилась оболочка приложения — требуется установка полного пакета с GitHub Releases.',
         };
       }
 

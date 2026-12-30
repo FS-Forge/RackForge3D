@@ -547,6 +547,8 @@
   min-height: 0;
   overflow-y: auto;
   padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
 }
 
 .pm-loading {
@@ -880,14 +882,47 @@
   gap: 2px;
 }
 
-.pm-empty-state {
+.pm-empty-create-zone {
+  flex: 1;
+  width: 100%;
+  min-height: 260px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: 48px 20px;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 24px;
+  border-radius: 14px;
+  border: 2px dashed rgba(59, 130, 246, 0.45);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s, transform 0.14s, box-shadow 0.16s;
+}
+
+.pm-empty-create-zone:hover {
+  border-color: var(--accent);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.08);
+}
+
+.pm-empty-icon {
+  width: 68px;
+  height: 68px;
+  border-radius: 16px;
+}
+
+.pm-empty-create-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.pm-empty-create-sub {
+  font-size: 12.5px;
   color: var(--text-muted);
-  font-size: 13px;
+  text-align: center;
+  max-width: 420px;
 }
 
 /* Footer */

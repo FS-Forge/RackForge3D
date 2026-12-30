@@ -5,7 +5,9 @@ import {
   BatteryCharging,
   Building2,
   Cable,
+  ClipboardPaste,
   Copy,
+  Eye,
   FileSpreadsheet,
   Flame,
   Layers,
@@ -13,16 +15,23 @@ import {
   Link2,
   Pencil,
   Plus,
+  Redo2,
   Ruler,
-  Server,
   Snowflake,
   Trash2,
+  Undo2,
   Zap,
 } from 'lucide-react';
+import type { ContextMenuNode } from './CascadeContextMenu';
 import { CABLE_COLOR_PRESETS, resolveDeviceTemplate } from '../data/catalog';
 import { DatacenterScene, DcCameraPreset } from '../scene/DatacenterScene';
 import { DragDropHandlers, RackScene, ScreenshotCaptureFn } from '../scene/RackScene';
 import { useRackStore } from '../store/useRackStore';
+import {
+  buildViewportMouseHint,
+  getHotkeyLabel,
+  useWorkspacePrefsStore,
+} from '../store/useWorkspacePrefsStore';
 import { CableType } from '../types/rack';
 import {
   computeDatacenterLayout,
@@ -81,7 +90,6 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
   const statusToast = useRackStore((s) => s.statusToast);
   const readOnly = useRackStore((s) => s.readOnly);
 
-  const loadDatacenter2x2Preset = useRackStore((s) => s.loadDatacenter2x2Preset);
   const updateDcConfig = useRackStore((s) => s.updateDcConfig);
   const selectDcRack = useRackStore((s) => s.selectDcRack);
   const enterDcRackEdit = useRackStore((s) => s.enterDcRackEdit);
@@ -96,6 +104,11 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
   const selectDcLink = useRackStore((s) => s.selectDcLink);
   const toggleThermalMode = useRackStore((s) => s.toggleThermalMode);
   const setToast = useRackStore((s) => s.setToast);
+
+  const mouseConfig = useWorkspacePrefsStore((s) => s.mouseConfig);
+  const hotkeyOverrides = useWorkspacePrefsStore((s) => s.hotkeyOverrides);
+  const dcClipboardRackId = useWorkspacePrefsStore((s) => s.dcClipboardRackId);
+  const setDcClipboard = useWorkspacePrefsStore((s) => s.setDcClipboard);
 
   const layout = useMemo(
     () => computeDatacenterLayout(dcRacks, dcConfig),
@@ -487,27 +500,6 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
                 />
               </div>
 
-              <button
-                type="button"
-                className="secondary-btn full"
-                onClick={() => {
-                  const hasUserWork = dcRacks.some((r) => r.devices.length > 0);
-                  if (
-                    hasUserWork &&
-                    !window.confirm(
-                      'Заменить текущий проект демонстрационным пресетом ЦОД 2×2 (4 стойки)? Текущие стойки в этом проекте будут заменены.'
-                    )
-                  ) {
-                    return;
-                  }
-                  loadDatacenter2x2Preset();
-                }}
-                title="Загрузить готовый зал ЦОД в 2 ряда: 2 стойки в ряду A + 2 стойки в ряду B"
-              >
-                <Server size={14} />
-                Пресет: ЦОД 2×2 (4 стойки, 2 ряда)
-              </button>
-
               <div className="field">
                 <label>Компоновка рядов</label>
                 <div className="segmented full">
@@ -736,7 +728,7 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
           {statusToast && <div className="toast-pill">{statusToast}</div>}
 
           <div className="hud-bottom-left">
-            ЛКМ — вращение зала / Клик — выбрать шкаф / 2×ЛКМ — редактировать шкаф / Колесо — зум
+            {buildViewportMouseHint('3d-dc', mouseConfig, hotkeyOverrides)}
           </div>
 
           <div className="hud-telemetry">
@@ -1067,6 +1059,89 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
       className="workspace"
       defaultColumnWidthPx={288}
       contextMenu={panelCtxMenu}
+      contextMenuItems={((): ContextMenuNode[] => {
+        const st = useRackStore.getState();
+        const canCopyActive = Boolean(
+          activeEntry && (!activeEntry.unitKind || activeEntry.unitKind === 'rack')
+        );
+        return [
+          {
+            kind: 'action',
+            prefId: 'common.copy',
+            label: 'Копировать шкаф',
+            shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+            icon: <Copy size={13} />,
+            disabled: !canCopyActive,
+            onClick: () => {
+              if (!activeEntry) return;
+              setDcClipboard(activeEntry.id);
+              setToast(`Скопирован шкаф: ${activeEntry.code}`);
+            },
+          },
+          {
+            kind: 'action',
+            prefId: 'common.paste',
+            label: 'Вставить шкаф',
+            shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+            icon: <ClipboardPaste size={13} />,
+            disabled: readOnly || !dcClipboardRackId,
+            onClick: () => {
+              if (dcClipboardRackId) addDcRack(activeEntry?.row ?? 'A', dcClipboardRackId);
+            },
+          },
+          { kind: 'separator' },
+          {
+            kind: 'action',
+            prefId: 'common.undo',
+            label: 'Отменить',
+            shortcut: getHotkeyLabel('undo', hotkeyOverrides),
+            icon: <Undo2 size={13} />,
+            disabled: st.historyPast.length === 0,
+            onClick: () => st.undo(),
+          },
+          {
+            kind: 'action',
+            prefId: 'common.redo',
+            label: 'Повторить',
+            shortcut: getHotkeyLabel('redo', hotkeyOverrides),
+            icon: <Redo2 size={13} />,
+            disabled: st.historyFuture.length === 0,
+            onClick: () => st.redo(),
+          },
+          { kind: 'separator' },
+          {
+            kind: 'submenu',
+            id: 'dc-view',
+            prefId: 'group.view',
+            label: 'Вид и зал',
+            icon: <Eye size={13} />,
+            children: [
+              {
+                kind: 'action',
+                label: 'Теплокарта зала',
+                checked: st.thermalMode,
+                onClick: () => st.toggleThermalMode(),
+              },
+              {
+                kind: 'action',
+                label: 'Верхний кабельрост',
+                checked: st.dcConfig.showOverheadTrays,
+                keepOpen: true,
+                onClick: () =>
+                  st.updateDcConfig({ showOverheadTrays: !useRackStore.getState().dcConfig.showOverheadTrays }),
+              },
+              {
+                kind: 'action',
+                label: 'Фальшпол',
+                checked: st.dcConfig.showRaisedFloor,
+                keepOpen: true,
+                onClick: () =>
+                  st.updateDcConfig({ showRaisedFloor: !useRackStore.getState().dcConfig.showRaisedFloor }),
+              },
+            ],
+          },
+        ];
+      })()}
       onCloseContextMenu={() => setPanelCtxMenu(null)}
       onMouseDown={(e) => {
         if (e.button === 2) dcRmbRef.current = { x: e.clientX, y: e.clientY };
@@ -1075,8 +1150,10 @@ export const DatacenterWorkspace: React.FC<DatacenterWorkspaceProps> = ({
         const st = dcRmbRef.current;
         dcRmbRef.current = null;
         if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 6) return;
+        const rs = useRackStore.getState();
+        if (rs.dcContextMenu || rs.contextMenu) return;
         const target = e.target as HTMLElement | null;
-        if (target?.closest('input, textarea, select')) return;
+        if (target?.closest('.ctx-menu, input, textarea, select')) return;
         e.preventDefault();
         setPanelCtxMenu({ x: e.clientX, y: e.clientY });
       }}

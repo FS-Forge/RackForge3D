@@ -12,8 +12,21 @@ import {
 } from 'lucide-react';
 import { resolveDinTemplate } from './catalog';
 import { GlandSlotSpec } from './glandLayout';
-import { maxBreakerForCopperCable, minCableForBreaker } from './pueEngine';
-import { CableApplianceItem, EnclosureConfig, OutgoingCable, PlacedDinModule } from './types';
+import {
+  CABLE_TYPE_LABELS,
+  CABLE_TYPES_BY_MATERIAL,
+  maxBreakerForCable,
+  minCableForBreaker,
+  STANDARD_CABLE_GAUGES,
+} from './pueEngine';
+import {
+  CableApplianceItem,
+  CableBrandType,
+  ConductorMaterial,
+  EnclosureConfig,
+  OutgoingCable,
+  PlacedDinModule,
+} from './types';
 
 interface ApplianceCatalogItem {
   id: string;
@@ -64,6 +77,8 @@ interface OutgoingCableDialogProps {
   assignedSlot?: GlandSlotSpec | null;
   enclosure: EnclosureConfig;
   modules: PlacedDinModule[];
+  otherPanels?: { id: string; code: string; name: string }[];
+  onTransferToPanel?: (cableId: string, targetPanelId: string) => void;
   onUpdate: (cableId: string, patch: Partial<OutgoingCable>) => void;
   onRemove: (cableId: string) => void;
   onClose: () => void;
@@ -78,6 +93,8 @@ export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
   assignedSlot,
   enclosure,
   modules,
+  otherPanels = [],
+  onTransferToPanel,
   onUpdate,
   onRemove,
   onClose,
@@ -89,6 +106,7 @@ export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
   const [loadTab, setLoadTab] = useState<ApplianceCatalogItem['group']>('room');
   const [customName, setCustomName] = useState('');
   const [customWatts, setCustomWatts] = useState('1000');
+  const [transferTargetId, setTransferTargetId] = useState('');
 
   const dragOffsetRef = useRef<{ dx: number; dy: number } | null>(null);
 
@@ -130,18 +148,22 @@ export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
     cable.phases === 3
       ? Number((activePowerW / (Math.sqrt(3) * 400)).toFixed(1))
       : Number((activePowerW / 230).toFixed(1));
-  const maxSafeA = maxBreakerForCopperCable(cable.gaugeMm2);
+  const mat: ConductorMaterial = cable.material ?? 'cu';
+  const cableType: CableBrandType =
+    cable.cableType ?? (mat === 'al' ? 'AVVGng-LS' : 'VVGng-LS');
+  const maxSafeA = maxBreakerForCable(cable.gaugeMm2, mat);
   const cableOverloaded = currentA > maxSafeA;
-  const recGauge = minCableForBreaker(Math.ceil(currentA));
+  const recGauge = minCableForBreaker(Math.ceil(currentA), mat);
+  const alSmallWarning = mat === 'al' && cable.gaugeMm2 < 16;
 
   const coresText =
     cable.phases === 3
-      ? `5×${cable.gaugeMm2} мм² (L1+L2+L3+N+PE)`
+      ? `5×${cable.gaugeMm2} мм² (${mat === 'al' ? 'Al' : 'Cu'} · L1+L2+L3+N+PE)`
       : enclosure.earthing === 'tn-c' && enclosure.cableCoresMode === '2-wire'
-        ? `2×${cable.gaugeMm2} мм² (L+N, без PE)`
+        ? `2×${cable.gaugeMm2} мм² (${mat === 'al' ? 'Al' : 'Cu'} · L+N, без PE)`
         : enclosure.earthing === 'tn-c' && enclosure.cableCoresMode === '3-wire-future-pe'
-          ? `3×${cable.gaugeMm2} мм² (PE изолирован)`
-          : `3×${cable.gaugeMm2} мм² (L+N+PE)`;
+          ? `3×${cable.gaugeMm2} мм² (${mat === 'al' ? 'Al' : 'Cu'} · PE изолирован)`
+          : `3×${cable.gaugeMm2} мм² (${mat === 'al' ? 'Al' : 'Cu'} · L+N+PE)`;
 
   const handleAddPreset = (item: ApplianceCatalogItem) => {
     const nextItem: CableApplianceItem = {
@@ -203,7 +225,7 @@ export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
         <div className="elec-cable-dialog-title">
           <GripHorizontal size={15} style={{ opacity: 0.65 }} />
           <Cable size={15} style={{ color: '#f59e0b' }} />
-          <strong>Отходящий кабель (ВВГнг-LS)</strong>
+          <strong>Отходящий кабель ({CABLE_TYPE_LABELS[cableType]})</strong>
         </div>
         <button type="button" className="icon-btn" onClick={onClose} title="Закрыть">
           <X size={15} />
@@ -224,15 +246,68 @@ export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
 
         <div className="elec-row-2">
           <div className="field">
-            <label>Сечение (медь)</label>
+            <label>Материал жилы</label>
+            <div className="segmented full">
+              <button
+                type="button"
+                className={`seg-btn ${mat === 'cu' ? 'active' : ''}`}
+                onClick={() =>
+                  onUpdate(cable.id, {
+                    material: 'cu',
+                    cableType: CABLE_TYPES_BY_MATERIAL.cu.includes(cableType)
+                      ? cableType
+                      : 'VVGng-LS',
+                  })
+                }
+              >
+                Медь (Cu)
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${mat === 'al' ? 'active' : ''}`}
+                onClick={() =>
+                  onUpdate(cable.id, {
+                    material: 'al',
+                    cableType: CABLE_TYPES_BY_MATERIAL.al.includes(cableType)
+                      ? cableType
+                      : 'AVVGng-LS',
+                  })
+                }
+              >
+                Алюминий (Al)
+              </button>
+            </div>
+          </div>
+
+          <div className="field">
+            <label>Тип / марка кабеля</label>
+            <select
+              className="text-input"
+              value={cableType}
+              onChange={(e) =>
+                onUpdate(cable.id, { cableType: e.target.value as CableBrandType })
+              }
+            >
+              {CABLE_TYPES_BY_MATERIAL[mat].map((ct) => (
+                <option key={ct} value={ct}>
+                  {CABLE_TYPE_LABELS[ct]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="elec-row-2">
+          <div className="field">
+            <label>Сечение ({mat === 'al' ? 'алюминий' : 'медь'})</label>
             <select
               className="text-input"
               value={cable.gaugeMm2}
               onChange={(e) => onUpdate(cable.id, { gaugeMm2: Number(e.target.value) })}
             >
-              {[1.5, 2.5, 4, 6, 10].map((g) => (
+              {STANDARD_CABLE_GAUGES.map((g) => (
                 <option key={g} value={g}>
-                  {g} мм² (до {maxBreakerForCopperCable(g)} А)
+                  {g} мм² (до {maxBreakerForCable(g, mat)} А)
                 </option>
               ))}
             </select>
@@ -259,6 +334,24 @@ export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
             </div>
           </div>
         </div>
+
+        {mat === 'al' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <label className="check-row" style={{ fontSize: 11.5 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(cable.hasCuAlAdapter)}
+                onChange={(e) => onUpdate(cable.id, { hasCuAlAdapter: e.target.checked })}
+              />
+              Переходник Al–Cu (клемма с пастой / гильза ГАМ — исключает гальваническую пару)
+            </label>
+            {alSmallWarning && (
+              <div style={{ fontSize: 11, color: '#f59e0b', lineHeight: 1.35 }}>
+                ПУЭ п. 7.1.34: в новых жилых линиях алюминий &lt;16 мм² запрещён (допустим только для старого фонда с ограничением автомата до {maxSafeA}А).
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="elec-row-2">
           <div className="field">
@@ -316,6 +409,36 @@ export const OutgoingCableDialog: React.FC<OutgoingCableDialogProps> = ({
           />
           Влажная зона (ванная / стиралка / улица — требует УЗО ≤30 мА)
         </label>
+
+        {otherPanels.length > 0 && onTransferToPanel && (
+          <div className="field">
+            <label>Перенести кабель в другой щит</label>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <select
+                className="text-input"
+                style={{ flex: 1 }}
+                value={transferTargetId || otherPanels[0]?.id || ''}
+                onChange={(e) => setTransferTargetId(e.target.value)}
+              >
+                {otherPanels.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code} — {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={() => {
+                  const targetId = transferTargetId || otherPanels[0]?.id;
+                  if (targetId) onTransferToPanel(cable.id, targetId);
+                }}
+              >
+                Перенести
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Live Electrical Summary Card */}
         <div className={`elec-cable-summary ${cableOverloaded ? 'danger' : 'ok'}`}>

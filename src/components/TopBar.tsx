@@ -115,6 +115,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const incomingLines = useRackStore((s) => s.incomingLines);
   const mode = useRackStore((s) => s.mode);
   const theme = useRackStore((s) => s.theme);
   const thermalMode = useRackStore((s) => s.thermalMode);
@@ -138,13 +139,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   const projectSaveStatus = useRackStore((s) => s.projectSaveStatus);
 
   const auditSummary = useMemo(() => {
-    const rep = runProjectAudit(rack, devices, cables);
+    const rep = runProjectAudit(rack, devices, cables, incomingLines);
     return {
       errors: rep.errorCount,
       warnings: rep.warningCount,
       status: rep.status,
     };
-  }, [rack, devices, cables]);
+  }, [rack, devices, cables, incomingLines]);
 
   const notesCount = useMemo(() => {
     const devNotes = devices.filter((d) => d.notes?.trim()).length;

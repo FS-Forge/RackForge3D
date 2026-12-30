@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownUp,
   Building2,
+  ChevronDown,
+  ChevronRight,
   Compass,
   Copy,
   Database,
@@ -70,80 +72,99 @@ const TEMPLATE_OPTIONS: TemplateOption[] = [
   {
     id: 'floorplan-empty',
     title: 'Пустой план помещения',
-    subtitle: 'Чистый 2D-холст: стены, шкафы 19", электрощиты DIN, розетки и Wi-Fi',
+    subtitle: 'Чистый 2D-холст: стены, шкафы 19", электрощиты DIN, розетки, камеры и Wi-Fi',
     badge: '2D План',
     kind: 'floorplan',
   },
   {
-    id: 'floorplan-building',
-    title: 'Условное здание (Офис 78 м²)',
-    subtitle: 'Готовые комнаты, серверная, ШК-1, ШТК-1, ЩР-1, Wi-Fi, камеры и трассы',
-    badge: 'План · Демо',
-    kind: 'floorplan',
-  },
-  {
     id: 'empty-42u',
-    title: 'Пустой шкаф 42U',
-    subtitle: 'Напольный 600×1000 мм, готов к сборке с нуля',
-    badge: '42U',
+    title: 'Пустой шкаф 19"',
+    subtitle: 'Чистый корпус 42U (600×1000 мм), настраивается от 6U до 47U и настенный',
+    badge: 'Шкаф 19"',
     kind: 'rack',
   },
   {
-    id: 'wall-12u',
-    title: 'Настенный шкаф 12U',
-    subtitle: 'Компактный ШТК 600×450 мм для этажа или офиса',
-    badge: '12U',
-    kind: 'rack',
-  },
-  {
-    id: 'demo-24u',
-    title: 'Демо-стойка 24U',
-    subtitle: 'Коммутатор PoE, маршрутизатор, сервер, полка и кабели',
-    badge: '24U',
-    kind: 'rack',
-  },
-  {
-    id: 'tower-ups-32u',
-    title: 'Шкаф 32U + Башенный ИБП',
-    subtitle: 'Серверный шкаф с APC SRT 6000 на колёсах и устройствами вне 19"',
-    badge: '32U + ИБП',
-    kind: 'rack',
-  },
-  {
-    id: 'full-47u',
-    title: 'Полная стойка 47U ЦОД',
-    subtitle: '29 устройств, 48 патч-кордов, двойное питание A/B',
-    badge: '47U',
-    kind: 'rack',
-  },
-  {
-    id: 'datacenter-2x2',
-    title: 'Машинный зал ЦОД (2×2)',
-    subtitle: '2 ряда стоек, холодный коридор, InRow, кабельросты',
-    badge: 'ЦОД 2×2',
+    id: 'datacenter-empty',
+    title: 'Пустой зал ЦОД',
+    subtitle: 'Чистый машинный зал с одной пустой стойкой R1-A, готов к сборке рядов',
+    badge: 'Зал ЦОД',
     kind: 'datacenter',
   },
   {
-    id: 'elec-apt-230',
-    title: 'Электрощит квартиры (230В)',
-    subtitle: 'DIN-рейки, TN-C-S, УЗО 30/10 мА, РКН, Мастер-выключатель',
-    badge: 'DIN · 230В',
+    id: 'elec-empty',
+    title: 'Пустой электрощит DIN',
+    subtitle: 'Чистый корпус 36М (3×12) без аппаратов — свободная сборка или Мастер щитка',
+    badge: 'Щит DIN',
     kind: 'electrical',
+  },
+];
+
+interface ReadyTemplateGroup {
+  id: 'electrical' | 'racks' | 'plan';
+  label: string;
+  items: TemplateOption[];
+}
+
+const READY_TEMPLATE_GROUPS: ReadyTemplateGroup[] = [
+  {
+    id: 'electrical',
+    label: 'Электрика',
+    items: [
+      {
+        id: 'elec-apt-2k',
+        title: 'Квартирный щит (2-комн. кв.)',
+        subtitle: '36М, 230В TN-C-S, РКН 63А, Мастер-выкл., УЗО 30/10мА, неотключаемые линии и провода',
+        badge: '230В · 36М',
+        kind: 'electrical',
+      },
+      {
+        id: 'elec-house-avr',
+        title: 'Щит дома с АВР (380В)',
+        subtitle: '54М, ABB АВР 4P 63А (Сеть / Генератор), СИП-4 Al + Al-Cu клемма, баланс L1/L2/L3',
+        badge: '380В · АВР',
+        kind: 'electrical',
+      },
+    ],
   },
   {
-    id: 'elec-old-fund-tnc',
-    title: 'Щит старого фонда (2 провода)',
-    subtitle: 'Режим TN-C (L+N без PE), 3 жилы «на вырост», защита Анти-авось',
-    badge: 'TN-C · L+N',
-    kind: 'electrical',
+    id: 'racks',
+    label: 'Стойки',
+    items: [
+      {
+        id: 'rack-42u-full-stack',
+        title: 'Серверная 42U (полная)',
+        subtitle: 'Заполненная и скоммутированная стойка 42U + примеры устройств на корпусах, крыше и дне',
+        badge: '42U · Полная',
+        kind: 'rack',
+      },
+      {
+        id: 'rack-12u-wall-full',
+        title: 'Шкаф настенный 12U (полный)',
+        subtitle: 'ШТК-12U с патч-панелью, PoE, маршрутизатором, полкой и приборами на корпусе и крыше',
+        badge: '12U · ШТК',
+        kind: 'rack',
+      },
+    ],
   },
   {
-    id: 'elec-house-380',
-    title: 'Электрощит дома (380В, 15 кВт)',
-    subtitle: '3 фазы L1/L2/L3 с автобалансом, кросс-модуль, 4P/2P УЗО',
-    badge: 'DIN · 380В',
-    kind: 'electrical',
+    id: 'plan',
+    label: 'План',
+    items: [
+      {
+        id: 'floorplan-building',
+        title: 'План офиса (1 800 м²)',
+        subtitle:
+          'Этаж 60×30 м, 16 помещений, 4 шкафа, 4 щита ЩР, 150 розеток 220В, 200 RJ-45, 50 камер, 20 Wi-Fi, 18 выкл., 32 свет. и все трассы',
+        badge: '1 800 м²',
+        kind: 'floorplan',
+      },
+    ],
   },
+];
+
+const ALL_TEMPLATE_OPTIONS: TemplateOption[] = [
+  ...TEMPLATE_OPTIONS,
+  ...READY_TEMPLATE_GROUPS.flatMap((g) => g.items),
 ];
 
 function makeProjectId(prefix: string): string {
@@ -165,82 +186,14 @@ function formatDateRu(iso: string): string {
   }
 }
 
-const SEEDED_FLAG_KEY = 'rackforge-lib-seeded-v1';
-let seedInFlightPromise: Promise<StoredProjectRecord[]> | null = null;
-
-async function seedStarterProjectsIfEmpty(): Promise<StoredProjectRecord[]> {
-  if (seedInFlightPromise) return seedInFlightPromise;
-
-  seedInFlightPromise = (async () => {
-    const existing = await listProjects();
-    if (existing.length > 0) return existing;
-
-    const alreadySeeded =
-      typeof window !== 'undefined' &&
-      window.localStorage.getItem(SEEDED_FLAG_KEY) === '1';
-    if (alreadySeeded) return [];
-
-    const now = Date.now();
-    const seeds: {
-      id: string;
-      template: ProjectTemplateId;
-      name: string;
-      starred: boolean;
-      offsetMs: number;
-    }[] = [
-      {
-        id: 'seed-demo-24u',
-        template: 'demo-24u',
-        name: 'Шкаф ТШ-1 (Демо 24U)',
-        starred: true,
-        offsetMs: 0,
-      },
-      {
-        id: 'seed-tower-ups-32u',
-        template: 'tower-ups-32u',
-        name: 'Шкаф 32U + Башенный ИБП',
-        starred: false,
-        offsetMs: 60_000,
-      },
-      {
-        id: 'seed-datacenter-2x2',
-        template: 'datacenter-2x2',
-        name: 'Машинный зал ЦОД 2×2',
-        starred: true,
-        offsetMs: 120_000,
-      },
-    ];
-
-    const created: StoredProjectRecord[] = [];
-    for (const s of seeds) {
-      const data = createTemplateProjectFile(s.template, s.name);
-      const { kind, meta } = computeProjectMeta(data);
-      const ts = new Date(now - s.offsetMs).toISOString();
-      const record: StoredProjectRecord = {
-        id: s.id,
-        name: s.name,
-        folderId: null,
-        starred: s.starred,
-        kind,
-        createdAt: ts,
-        updatedAt: ts,
-        thumbnailDataUrl: generateSchematicThumbnail(data),
-        meta,
-        data,
-      };
-      await saveProjectRecord(record);
-      created.push(record);
-    }
-
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(SEEDED_FLAG_KEY, '1');
-    }
-    return created;
-  })().finally(() => {
-    seedInFlightPromise = null;
-  });
-
-  return seedInFlightPromise;
+/** Loads user projects and permanently purges any legacy built-in demo seed-* records */
+async function loadUserProjectsWithoutDemos(): Promise<StoredProjectRecord[]> {
+  const existing = await listProjects();
+  const demoSeeds = existing.filter((p) => p.id.startsWith('seed-'));
+  for (const s of demoSeeds) {
+    await deleteProjectRecord(s.id);
+  }
+  return existing.filter((p) => !p.id.startsWith('seed-'));
 }
 
 export const ProjectManager: React.FC = () => {
@@ -269,6 +222,12 @@ export const ProjectManager: React.FC = () => {
   const [newName, setNewName] = useState('');
   const [newTemplate, setNewTemplate] = useState<ProjectTemplateId>('floorplan-empty');
   const [newFolderId, setNewFolderId] = useState<string>('');
+  const [readyOpen, setReadyOpen] = useState(false);
+  const [openReadyGroups, setOpenReadyGroups] = useState<Record<string, boolean>>({
+    electrical: true,
+    racks: true,
+    plan: true,
+  });
 
   // App Updater (moved from editor TopBars into Project Manager!)
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -309,7 +268,7 @@ export const ProjectManager: React.FC = () => {
   const refreshLibrary = useCallback(async () => {
     setLoading(true);
     const [projList, folderList] = await Promise.all([
-      seedStarterProjectsIfEmpty(),
+      loadUserProjectsWithoutDemos(),
       listFolders(),
     ]);
     setProjects(projList);
@@ -423,11 +382,11 @@ export const ProjectManager: React.FC = () => {
     const fallback: ProjectTemplateId =
       defaultTpl ??
       (scope === 'electrical'
-        ? 'elec-apt-230'
+        ? 'elec-empty'
         : scope === 'rack'
           ? 'empty-42u'
           : scope === 'datacenter'
-            ? 'datacenter-2x2'
+            ? 'datacenter-empty'
             : 'floorplan-empty');
     setNewTemplate(fallback);
     setNewName('');
@@ -436,7 +395,7 @@ export const ProjectManager: React.FC = () => {
 
   const handleConfirmCreate = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const tplMeta = TEMPLATE_OPTIONS.find((t) => t.id === newTemplate);
+    const tplMeta = ALL_TEMPLATE_OPTIONS.find((t) => t.id === newTemplate);
     const finalName = newName.trim() || `${tplMeta?.title ?? 'Новый проект'} #${projects.length + 1}`;
     const data = createTemplateProjectFile(newTemplate, finalName);
     const { kind, meta } = computeProjectMeta(data);
@@ -941,6 +900,25 @@ export const ProjectManager: React.FC = () => {
             <div className="pm-content">
               {loading ? (
                 <div className="pm-loading">Загрузка библиотеки проектов...</div>
+              ) : filteredProjects.length === 0 ? (
+                <button
+                  type="button"
+                  className="pm-empty-create-zone"
+                  onClick={() => handleStartCreate('floorplan-empty')}
+                >
+                  <div className="pm-new-badge-icon pm-empty-icon">
+                    <Compass size={32} />
+                    <span className="pm-new-plus">
+                      <Plus size={14} />
+                    </span>
+                  </div>
+                  <div className="pm-empty-create-title">Новый проект</div>
+                  <div className="pm-empty-create-sub">
+                    {search.trim()
+                      ? 'По вашему запросу ничего не найдено — нажмите, чтобы создать новый проект'
+                      : '2D-план, шкаф 19", зал ЦОД или электрощит DIN'}
+                  </div>
+                </button>
               ) : viewMode === 'grid' ? (
                 <div
                   className="pm-grid"
@@ -963,8 +941,8 @@ export const ProjectManager: React.FC = () => {
                       </div>
                     </div>
                     <div className="pm-card-caption">
-                      <div className="pm-card-title">Новый проект (План)</div>
-                      <div className="pm-card-meta">Пустой 2D-план или условное здание</div>
+                      <div className="pm-card-title">Новый проект</div>
+                      <div className="pm-card-meta">2D-план, шкаф 19", ЦОД или щит DIN</div>
                     </div>
                   </button>
 
@@ -1170,16 +1148,6 @@ export const ProjectManager: React.FC = () => {
                       })}
                     </tbody>
                   </table>
-                </div>
-              )}
-
-              {!loading && filteredProjects.length === 0 && (
-                <div className="pm-empty-state">
-                  <p>В этом разделе пока нет проектов.</p>
-                  <button type="button" className="pm-btn primary" onClick={() => handleStartCreate()}>
-                    <Plus size={14} />
-                    Создать проект
-                  </button>
                 </div>
               )}
             </div>
@@ -1437,6 +1405,124 @@ export const ProjectManager: React.FC = () => {
                     </button>
                   ))}
                 </div>
+              </div>
+
+              {/* Collapsible "Готовые шаблоны" with subgroups: Электрика / Стойки / План */}
+              <div className="pm-field" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => setReadyOpen((v) => !v)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    width: '100%',
+                    padding: '7px 10px',
+                    borderRadius: 7,
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-surface)',
+                    color: 'var(--text-primary)',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {readyOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    Готовые шаблоны
+                  </span>
+                  <span className="mono-badge">
+                    {READY_TEMPLATE_GROUPS.reduce((s, g) => s + g.items.length, 0)}
+                  </span>
+                </button>
+
+                {readyOpen && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                      paddingTop: 2,
+                      maxHeight: 280,
+                      overflowY: 'auto',
+                      paddingRight: 2,
+                    }}
+                  >
+                    {READY_TEMPLATE_GROUPS.map((grp) => {
+                      const grpOpen = Boolean(openReadyGroups[grp.id]);
+                      return (
+                        <div
+                          key={grp.id}
+                          style={{
+                            border: '1px solid var(--border-subtle)',
+                            borderRadius: 7,
+                            padding: '6px 8px',
+                            background: 'rgba(15, 23, 42, 0.22)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenReadyGroups((prev) => ({
+                                ...prev,
+                                [grp.id]: !prev[grp.id],
+                              }))
+                            }
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              width: '100%',
+                              background: 'transparent',
+                              border: 'none',
+                              color: 'var(--text-secondary)',
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              textTransform: 'uppercase',
+                              letterSpacing: '0.04em',
+                              cursor: 'pointer',
+                              padding: '2px 0',
+                            }}
+                          >
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                              {grpOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                              {grp.label}
+                            </span>
+                            <span className="mono-badge">{grp.items.length}</span>
+                          </button>
+
+                          {grpOpen && (
+                            <div className="pm-template-grid" style={{ marginTop: 6 }}>
+                              {grp.items.map((tpl) => (
+                                <button
+                                  key={tpl.id}
+                                  type="button"
+                                  className={`pm-template-card ${newTemplate === tpl.id ? 'active' : ''}`}
+                                  onClick={() => setNewTemplate(tpl.id)}
+                                >
+                                  <div className="pm-tpl-top">
+                                    {tpl.kind === 'floorplan' ? (
+                                      <Compass size={15} />
+                                    ) : tpl.kind === 'datacenter' ? (
+                                      <Building2 size={15} />
+                                    ) : tpl.kind === 'electrical' ? (
+                                      <Zap size={15} />
+                                    ) : (
+                                      <Server size={15} />
+                                    )}
+                                    <span className={`pm-kind-pill ${tpl.kind}`}>{tpl.badge}</span>
+                                  </div>
+                                  <strong>{tpl.title}</strong>
+                                  <span>{tpl.subtitle}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 

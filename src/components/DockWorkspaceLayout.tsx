@@ -3,11 +3,8 @@ import { createPortal } from 'react-dom';
 import {
   ArrowLeftToLine,
   ArrowRightToLine,
-  Check,
   Dock,
   ExternalLink,
-  Eye,
-  EyeOff,
   GripHorizontal,
   LayoutPanelLeft,
   PanelLeftClose,
@@ -15,8 +12,17 @@ import {
   PanelRightClose,
   PanelRightOpen,
   RotateCcw,
+  Settings,
 } from 'lucide-react';
 import { create } from 'zustand';
+import { useWorkspacePrefsStore } from '../store/useWorkspacePrefsStore';
+import {
+  CascadeContextMenu,
+  type ContextMenuActionNode,
+  type ContextMenuNode,
+  type ContextMenuSubmenuNode,
+} from './CascadeContextMenu';
+import { WorkspaceSettingsModal } from './WorkspaceSettingsModal';
 
 export interface DockPanelDef {
   id: string;
@@ -214,7 +220,10 @@ interface DockLayoutStoreState {
   togglePanelVisible: (layoutKey: string, panelId: string) => void;
   activatePanel: (layoutKey: string, panelId: string) => void;
   applyPreset: (layoutKey: string, preset: DockPreset) => void;
+  restoreLayoutSnapshot: (layoutKey: string, snapshotJson: string) => void;
+  setColumnWidths: (layoutKey: string, widthPx: number) => void;
   resetLayout: (layoutKey: string) => void;
+  resetAllLayouts: () => void;
 }
 
 export const useDockLayoutStore = create<DockLayoutStoreState>((set, get) => ({
@@ -371,151 +380,145 @@ export const useDockLayoutStore = create<DockLayoutStoreState>((set, get) => ({
     }
   },
 
+  restoreLayoutSnapshot: (layoutKey, snapshotJson) => {
+    try {
+      const parsed = JSON.parse(snapshotJson) as SavedDockLayout;
+      if (!parsed || !Array.isArray(parsed.groups)) return;
+      persistLayout(layoutKey, parsed);
+      set((s) => ({ layouts: { ...s.layouts, [layoutKey]: parsed } }));
+    } catch {
+      // ignore invalid preset json
+    }
+  },
+
+  setColumnWidths: (layoutKey, widthPx) => {
+    const w = Math.max(190, Math.min(440, Math.round(widthPx)));
+    get().updateLayout(layoutKey, (prev) => ({
+      ...prev,
+      leftColW: w,
+      rightColW: w,
+    }));
+  },
+
   resetLayout: (layoutKey) => {
     if (typeof window !== 'undefined') {
       window.localStorage.removeItem(STORAGE_PREFIX + layoutKey);
     }
     get().applyPreset(layoutKey, 'default');
   },
+
+  resetAllLayouts: () => {
+    const keys = new Set(['rack', 'floorplan', 'electrical', 'datacenter', ...Object.keys(get().metas)]);
+    for (const k of keys) {
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem(STORAGE_PREFIX + k);
+      }
+      if ((get().metas[k] ?? []).length > 0) {
+        get().applyPreset(k, 'default');
+      }
+    }
+  },
 }));
 
+/** Builds the reusable "Панели рабочей среды ▸" submenu node for any CascadeContextMenu */
+export function buildWorkspacePanelsSubmenu(layoutKey: string): ContextMenuSubmenuNode {
+  const dockStore = useDockLayoutStore.getState();
+  const layout = dockStore.layouts[layoutKey];
+  const meta = dockStore.metas[layoutKey] ?? [];
+
+  const children: ContextMenuNode[] = meta.map((m) => {
+    const host = layout?.groups.find((g) => g.tabIds.includes(m.id));
+    const isVisible = Boolean(host && host.dock !== 'collapsed');
+    return {
+      kind: 'action',
+      label: m.title,
+      checked: isVisible,
+      keepOpen: true,
+      onClick: () => useDockLayoutStore.getState().togglePanelVisible(layoutKey, m.id),
+    };
+  });
+
+  if (children.length > 0) {
+    children.push({ kind: 'separator' });
+  }
+  children.push(
+    {
+      kind: 'action',
+      label: 'Стандартная раскладка',
+      icon: <LayoutPanelLeft size={13} />,
+      onClick: () => useDockLayoutStore.getState().applyPreset(layoutKey, 'default'),
+    },
+    {
+      kind: 'action',
+      label: 'Собрать всё слева',
+      icon: <ArrowLeftToLine size={13} />,
+      onClick: () => useDockLayoutStore.getState().applyPreset(layoutKey, 'all-left'),
+    },
+    {
+      kind: 'action',
+      label: 'Собрать всё справа',
+      icon: <ArrowRightToLine size={13} />,
+      onClick: () => useDockLayoutStore.getState().applyPreset(layoutKey, 'all-right'),
+    },
+    {
+      kind: 'action',
+      label: 'Свернуть все (Чистый экран)',
+      icon: <Dock size={13} />,
+      onClick: () => useDockLayoutStore.getState().applyPreset(layoutKey, 'clean'),
+    },
+    { kind: 'separator' },
+    {
+      kind: 'action',
+      label: 'Сбросить раскладку',
+      icon: <RotateCcw size={13} />,
+      onClick: () => useDockLayoutStore.getState().resetLayout(layoutKey),
+    }
+  );
+
+  return {
+    kind: 'submenu',
+    id: `panels-${layoutKey}`,
+    prefId: 'group.panels',
+    label: 'Панели рабочей среды',
+    icon: <LayoutPanelLeft size={13} />,
+    children,
+  };
+}
+
+/** Builds the bottom "Настроить ПКМ и доки..." action item */
+export function buildOpenSettingsAction(layoutKey: string): ContextMenuActionNode {
+  return {
+    kind: 'action',
+    label: 'Настроить ПКМ и доки...',
+    icon: <Settings size={13} />,
+    onClick: () => useWorkspacePrefsStore.getState().openSettingsModal('ctx', layoutKey),
+  };
+}
+
 /**
- * Compact classic "Рабочая среда / Окна" icon button + popover for TopBar across all 4 workspaces.
+ * Unified Gear Settings button ("Настройки: рабочая среда, мышь, горячие клавиши и ПКМ") for TopBar across all 4 workspaces.
+ * Opens the dedicated 2-column WorkspaceSettingsModal with 4 categorized sections.
  */
 export const WorkspaceLayoutButton: React.FC<{ layoutKey: string }> = ({ layoutKey }) => {
-  const [open, setOpen] = useState(false);
-  const popRef = useRef<HTMLDivElement | null>(null);
+  const settingsModalOpen = useWorkspacePrefsStore((s) => s.settingsModalOpen);
+  const settingsLayoutKey = useWorkspacePrefsStore((s) => s.settingsLayoutKey);
+  const openSettingsModal = useWorkspacePrefsStore((s) => s.openSettingsModal);
+  const closeSettingsModal = useWorkspacePrefsStore((s) => s.closeSettingsModal);
 
-  const layout = useDockLayoutStore((s) => s.layouts[layoutKey]);
-  const meta = useDockLayoutStore((s) => s.metas[layoutKey] ?? []);
-  const togglePanelVisible = useDockLayoutStore((s) => s.togglePanelVisible);
-  const applyPreset = useDockLayoutStore((s) => s.applyPreset);
-  const resetLayout = useDockLayoutStore((s) => s.resetLayout);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (popRef.current && !popRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
-  const panelStatus = (panelId: string): { visible: boolean; badge: string } => {
-    const g = layout?.groups.find((x) => x.tabIds.includes(panelId));
-    if (!g || g.dock === 'collapsed') return { visible: false, badge: 'скрыта' };
-    if (g.dock === 'floating') return { visible: true, badge: 'окно' };
-    return { visible: true, badge: g.dock === 'left' ? 'слева' : 'справа' };
-  };
+  const isActive = settingsModalOpen && settingsLayoutKey === layoutKey;
 
   return (
-    <div className="bg-picker-wrap" ref={popRef}>
+    <>
       <button
         type="button"
-        className={`icon-btn ${open ? 'active' : ''}`}
-        onClick={() => setOpen((v) => !v)}
-        title="Рабочая среда: пресеты и отображение панелей"
+        className={`icon-btn ${isActive ? 'active' : ''}`}
+        onClick={() => (isActive ? closeSettingsModal() : openSettingsModal('docks', layoutKey))}
+        title="Настройки: рабочая среда (доки), мышь, горячие клавиши и ПКМ"
       >
-        <LayoutPanelLeft size={14} />
+        <Settings size={15} />
       </button>
-      {open && (
-        <div className="dock-layout-popover" onMouseDown={(e) => e.stopPropagation()}>
-          <div className="dock-layout-pop-head">
-            <span>Рабочая среда</span>
-            <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>Гибкий докинг</span>
-          </div>
-
-          <div className="dock-preset-grid">
-            <button
-              type="button"
-              className="dock-preset-btn"
-              onClick={() => {
-                applyPreset(layoutKey, 'default');
-                setOpen(false);
-              }}
-            >
-              Стандартная
-            </button>
-            <button
-              type="button"
-              className="dock-preset-btn"
-              onClick={() => {
-                applyPreset(layoutKey, 'all-left');
-                setOpen(false);
-              }}
-            >
-              Всё слева
-            </button>
-            <button
-              type="button"
-              className="dock-preset-btn"
-              onClick={() => {
-                applyPreset(layoutKey, 'all-right');
-                setOpen(false);
-              }}
-            >
-              Всё справа
-            </button>
-            <button
-              type="button"
-              className="dock-preset-btn"
-              onClick={() => {
-                applyPreset(layoutKey, 'clean');
-                setOpen(false);
-              }}
-            >
-              Чистый экран
-            </button>
-          </div>
-
-          {meta.length > 0 && (
-            <>
-              <div className="dock-layout-pop-sub">Панели (перетягивайте вкладки)</div>
-              <div className="dock-layout-panel-list">
-                {meta.map((m) => {
-                  const st = panelStatus(m.id);
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      className={`dock-layout-panel-row ${st.visible ? 'on' : ''}`}
-                      onClick={() => togglePanelVisible(layoutKey, m.id)}
-                    >
-                      <span className={`dock-layout-check ${st.visible ? 'on' : ''}`}>
-                        {st.visible && <Check size={11} />}
-                      </span>
-                      <span className="dock-layout-panel-name">{m.title}</span>
-                      <span className="dock-layout-badge">{st.badge}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          )}
-
-          <button
-            type="button"
-            className="dock-layout-reset-btn"
-            onClick={() => {
-              resetLayout(layoutKey);
-              setOpen(false);
-            }}
-          >
-            <RotateCcw size={12} />
-            Сбросить раскладку
-          </button>
-        </div>
-      )}
-    </div>
+      <WorkspaceSettingsModal layoutKey={layoutKey} />
+    </>
   );
 };
 
@@ -530,6 +533,8 @@ export interface DockWorkspaceLayoutProps {
   mobileDrawer?: 'none' | 'left' | 'right';
   onCloseMobileDrawer?: () => void;
   contextMenu?: { x: number; y: number } | null;
+  /** Optional module-specific background context menu items (Undo/Redo/Save, View submenu, etc.) */
+  contextMenuItems?: ContextMenuNode[];
   onCloseContextMenu?: () => void;
   onMouseDown?: React.MouseEventHandler<HTMLDivElement>;
   onContextMenu?: React.MouseEventHandler<HTMLDivElement>;
@@ -553,6 +558,7 @@ export const DockWorkspaceLayout: React.FC<DockWorkspaceLayoutProps> = ({
   mobileDrawer = 'none',
   onCloseMobileDrawer,
   contextMenu = null,
+  contextMenuItems,
   onCloseContextMenu,
   onMouseDown,
   onContextMenu,
@@ -563,10 +569,8 @@ export const DockWorkspaceLayout: React.FC<DockWorkspaceLayoutProps> = ({
 
   const ensureLayout = useDockLayoutStore((s) => s.ensureLayout);
   const updateLayout = useDockLayoutStore((s) => s.updateLayout);
-  const togglePanelVisible = useDockLayoutStore((s) => s.togglePanelVisible);
-  const applyPreset = useDockLayoutStore((s) => s.applyPreset);
-  const resetLayout = useDockLayoutStore((s) => s.resetLayout);
   const storeLayout = useDockLayoutStore((s) => s.layouts[layoutKey]);
+  const dockLocked = useWorkspacePrefsStore((s) => s.dockLocked);
 
   const panelMeta = useMemo<DockPanelMeta[]>(
     () =>
@@ -1044,6 +1048,7 @@ export const DockWorkspaceLayout: React.FC<DockWorkspaceLayoutProps> = ({
                 if (e.button !== 0) return;
                 e.stopPropagation();
                 setGroupActiveTab(grp.id, tid);
+                if (dockLocked) return;
                 const paneEl = e.currentTarget.closest('[data-dock-group-id]') as HTMLElement | null;
                 const r = paneEl?.getBoundingClientRect();
                 pendingDragRef.current = {
@@ -1110,8 +1115,9 @@ export const DockWorkspaceLayout: React.FC<DockWorkspaceLayoutProps> = ({
               >
                 <div
                   className="dock-strip dock-drag-strip"
+                  style={dockLocked ? { cursor: 'default' } : undefined}
                   onMouseDown={(e) => {
-                    if (e.button !== 0) return;
+                    if (e.button !== 0 || dockLocked) return;
                     const target = e.target as HTMLElement | null;
                     if (target?.closest('button')) return;
                     const paneEl = e.currentTarget.parentElement as HTMLElement | null;
@@ -1326,7 +1332,7 @@ export const DockWorkspaceLayout: React.FC<DockWorkspaceLayoutProps> = ({
             <div
               className="dock-strip floating-drag-handle"
               onMouseDown={(e) => {
-                if (e.button !== 0) return;
+                if (e.button !== 0 || dockLocked) return;
                 const target = e.target as HTMLElement | null;
                 if (target?.closest('button')) return;
                 setActiveFloatId(grp.id);
@@ -1411,98 +1417,23 @@ export const DockWorkspaceLayout: React.FC<DockWorkspaceLayoutProps> = ({
         );
       })}
 
-      {/* Right-click context menu for panels & presets */}
-      {contextMenu &&
-        onCloseContextMenu &&
-        createPortal(
-          <div
-            className="ctx-menu"
-            style={{
-              position: 'fixed',
-              left: Math.min(contextMenu.x, window.innerWidth - 255),
-              top: Math.min(contextMenu.y, window.innerHeight - 160 - panels.length * 28),
-              zIndex: 9998,
-              minWidth: 245,
-            }}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div
-              style={{
-                padding: '4px 10px',
-                fontSize: 10.5,
-                fontWeight: 600,
-                color: 'var(--text-muted)',
-              }}
-            >
-              Панели рабочей среды
-            </div>
-            {panels.map((p) => {
-              const host = layout.groups.find((g) => g.tabIds.includes(p.id));
-              const isHidden = !host || host.dock === 'collapsed';
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="ctx-menu-item"
-                  onClick={() => {
-                    togglePanelVisible(layoutKey, p.id);
-                    onCloseContextMenu();
-                  }}
-                >
-                  {isHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                  <span>{isHidden ? `Показать «${p.title}»` : `Скрыть «${p.title}»`}</span>
-                </button>
-              );
-            })}
-            <div className="ctx-menu-sep" />
-            <button
-              type="button"
-              className="ctx-menu-item"
-              onClick={() => {
-                applyPreset(layoutKey, 'all-left');
-                onCloseContextMenu();
-              }}
-            >
-              <ArrowLeftToLine size={13} />
-              <span>Собрать всё слева</span>
-            </button>
-            <button
-              type="button"
-              className="ctx-menu-item"
-              onClick={() => {
-                applyPreset(layoutKey, 'all-right');
-                onCloseContextMenu();
-              }}
-            >
-              <ArrowRightToLine size={13} />
-              <span>Собрать всё справа</span>
-            </button>
-            <button
-              type="button"
-              className="ctx-menu-item"
-              onClick={() => {
-                applyPreset(layoutKey, 'clean');
-                onCloseContextMenu();
-              }}
-            >
-              <Dock size={13} />
-              <span>Свернуть все (Чистый экран)</span>
-            </button>
-            <div className="ctx-menu-sep" />
-            <button
-              type="button"
-              className="ctx-menu-item"
-              onClick={() => {
-                resetLayout(layoutKey);
-                onCloseContextMenu();
-              }}
-            >
-              <RotateCcw size={13} />
-              <span>Сбросить раскладку</span>
-            </button>
-          </div>,
-          document.body
-        )}
+      {/* Cascade Right-Click Context Menu for empty canvas (View + Workspace Panels submenu + Settings) */}
+      {contextMenu && onCloseContextMenu && (
+        <CascadeContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={[
+            ...(contextMenuItems ?? []),
+            ...(contextMenuItems && contextMenuItems.length > 0
+              ? [{ kind: 'separator' as const }]
+              : []),
+            buildWorkspacePanelsSubmenu(layoutKey),
+            { kind: 'separator' },
+            buildOpenSettingsAction(layoutKey),
+          ]}
+          onClose={onCloseContextMenu}
+        />
+      )}
     </div>
   );
 };

@@ -45,6 +45,54 @@ export type CableRouteOverride = 'auto' | 'left' | 'right' | 'direct';
 
 export type CableEntryMode = 'auto' | 'top' | 'bottom';
 
+export type TrunkLineCategory =
+  | 'lan'
+  | 'wifi'
+  | 'cctv'
+  | 'skud'
+  | 'intercom'
+  | 'custom'
+  | 'fiber';
+
+export type PatchPanelBundleSide = 'split' | 'left' | 'right';
+
+export interface RackIncomingLine {
+  id: string;
+  /** Linked FloorplanRoute.id when synced from 2D floorplan */
+  floorplanRouteId?: string;
+  /** Linked FloorplanItem.id (endpoint socket / camera / Wi-Fi AP / SKUD) */
+  floorplanItemId?: string;
+  /** Short tag shown on cable bundle & patch panel strip (e.g. 'CAM-03', 'AP-01', 'RJ-12') */
+  label: string;
+  /** Room name from 2D plan or manual entry */
+  room?: string;
+  category: TrunkLineCategory;
+  /** Physical medium: copper UTP/FTP terminates into RJ-45 IDC; fiber terminates into ODF / LC */
+  medium: 'utp' | 'fiber';
+  cableSpec: string;
+  color: string;
+  /** Horizontal + vertical drop length from 2D plan (meters) */
+  lengthM: number;
+  /** PoE power draw required by remote endpoint (Watts, 0 if passive/non-PoE) */
+  poeW?: number;
+  /** Cabinet entry grommet for this incoming trunk line */
+  entrySide?: 'top' | 'bottom';
+  /** Terminated patch panel / ODF instanceId (undefined = hanging in unpatched bundle) */
+  patchPanelId?: string;
+  /** Terminated portId on patch panel / ODF (e.g. 'pp-1' or 'lc-1') */
+  patchPortId?: string;
+  /** Economy 100Mbps split channel on a shared 8-core UTP cable: 'split-A' (Or+Gr) or 'split-B' (Bl+Br) */
+  splitMode?: 'none' | 'split-A' | 'split-B';
+  /** Shared physical UTP jacket group ID linking split-A and split-B into one physical trunk cable */
+  splitPairGroupId?: string;
+  /** Max physical channel speed (100 when 4-wire split, 1000 for full 8-wire Cat5e/6) */
+  maxSpeedMbps?: 100 | 1000;
+  /** Custom user-defined device metadata (from Cable Palette settings) */
+  customTypeId?: string;
+  customTypeName?: string;
+  customTypePrefix?: string;
+}
+
 export type RackCableRoutingMode = 'tia-942' | 'nearest' | 'direct';
 
 export type RackStructure = 'cabinet' | 'wall-cabinet' | 'open-frame';
@@ -288,6 +336,8 @@ export interface PlacedDevice {
   noteColor?: StickyNoteColor;
   /** Optional per-port passport metadata keyed by portId */
   portMeta?: Record<string, { ip?: string; vlan?: string; endpoint?: string }>;
+  /** Rear bundle dressing orientation for patch panels ('split' = 1-12 left + 13-24 right) */
+  patchBundleSide?: PatchPanelBundleSide;
 }
 
 export interface CableConnection {
@@ -327,6 +377,8 @@ export interface RackConfig {
   showSidePanels: boolean;
   showUnitLabels: boolean;
   showCables: boolean;
+  /** Default entry side for incoming trunk bundle from 2D plan ('top' roof brush | 'bottom' plinth) */
+  trunkEntrySide?: 'top' | 'bottom';
 }
 
 export interface RackProjectFile {
@@ -335,6 +387,7 @@ export interface RackProjectFile {
   rack: RackConfig;
   devices: PlacedDevice[];
   cables: CableConnection[];
+  incomingLines?: RackIncomingLine[];
   gost?: GostSettings;
   customTemplates?: DeviceTemplate[];
   datacenter?: DatacenterProjectData;

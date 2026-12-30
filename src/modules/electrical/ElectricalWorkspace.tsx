@@ -9,12 +9,16 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   Flame,
   FolderKanban,
+  FolderPlus,
   HelpCircle,
   Info,
   Layers,
@@ -22,6 +26,7 @@ import {
   Moon,
   Move,
   Palette,
+  PanelRightOpen,
   Plus,
   Power,
   Printer,
@@ -37,10 +42,14 @@ import {
   Sun,
   Trash2,
   Undo2,
+  Unplug,
   X,
   Zap,
 } from 'lucide-react';
+import { CascadeContextMenu, type ContextMenuNode } from '../../components/CascadeContextMenu';
 import {
+  buildOpenSettingsAction,
+  buildWorkspacePanelsSubmenu,
   DockWorkspaceLayout,
   useDockLayoutStore,
   WorkspaceLayoutButton,
@@ -55,9 +64,16 @@ import {
   useRackStore,
 } from '../../store/useRackStore';
 import {
+  buildViewportMouseHint,
+  getHotkeyLabel,
+  matchesHotkey,
+  useWorkspacePrefsStore,
+} from '../../store/useWorkspacePrefsStore';
+import {
   DIN_CATALOG,
   DIN_MODULE_WIDTH_MM,
   ENCLOSURE_PRESETS,
+  formatDinVendor,
   resolveDinTemplate,
 } from './catalog';
 import { DinModuleThumbnail } from './DinModuleThumbnail';
@@ -76,36 +92,60 @@ import {
 import { ElectricalStickersModal } from './ElectricalStickersModal';
 import { ElectricalWizardModal } from './ElectricalWizardModal';
 import { mapOutgoingCablesToGlands } from './glandLayout';
+import { IncomingCableDialog } from './IncomingCableDialog';
 import { OutgoingCableDialog } from './OutgoingCableDialog';
-import { maxBreakerForCopperCable, runPueAudit } from './pueEngine';
+import { AUTO_BUILD_VENDORS, AutoBuildVendor } from './panelAutoBuilder';
+import { WireEditDialog } from './WireEditDialog';
+import {
+  CABLE_TYPE_LABELS,
+  CABLE_TYPES_BY_MATERIAL,
+  maxBreakerForCable,
+  runPueAudit,
+  STANDARD_CABLE_GAUGES,
+} from './pueEngine';
 import {
   APPLIANCE_MAP,
   APPLIANCE_PRESETS,
   appendLog,
+  AtsInputFault,
   computeEnergizedModules,
   createInitialSimulationState,
+  findInputBreakerModule,
   SimulationState,
+  stepAtsStateMachine,
   stepSimulationTick,
+  TestBenchScope,
   triggerLeakageFault,
   triggerNeutralBreakFault,
   triggerShortCircuitFault,
 } from './simulatorEngine';
 import {
+  AtsPriorityMode,
+  AtsReserveKind,
+  CableBrandType,
   CableCoresMode,
+  ConductorMaterial,
   DinModuleTemplate,
   DinVendor,
   EarthingSystem,
+  EnclosureBodyStyle,
+  LedBacklightColor,
   PhaseId,
   PlacedDinModule,
+  PlastronStyle,
   SupplyType,
+  WireRoutingStyle,
 } from './types';
 import { canPlaceDinModule, useElectricalStore } from './useElectricalStore';
 import {
+  buildWireGroupsByTripLogic,
   BUS_N_ID,
   BUS_PE_ID,
   getOutgoingCableId,
   IN_FEED_ID,
+  IN_RESERVE_FEED_ID,
   isOutgoingCableRef,
+  panelHasReserveFeed,
   WIRE_ROLE_COLORS,
 } from './wireRouting';
 
@@ -118,6 +158,8 @@ interface ElectricalWorkspaceProps {
   onManualSave: () => void;
   onBackToFloorplan?: () => void;
   floorplanBackLabel?: string;
+  floorplanOtherPanels?: { id: string; code: string; name: string }[];
+  onTransferFloorplanCable?: (cableId: string, targetFloorplanItemId: string) => void;
 }
 
 const SLOT_PX = 46;
@@ -129,20 +171,45 @@ const PHASE_COLORS: Record<PhaseId, string> = {
   '3P': '#6366f1',
 };
 
-type DinCatGroup = 'mcb' | 'diff' | 'protect' | 'aux';
+type DinCatGroup = 'mcb' | 'diff' | 'ats' | 'protect' | 'smart' | 'aux';
 
 const DIN_CAT_GROUPS: { id: DinCatGroup; label: string }[] = [
   { id: 'mcb', label: 'Автоматические выключатели (ВА)' },
   { id: 'diff', label: 'УЗО и Дифавтоматы (АВДТ)' },
+  { id: 'ats', label: 'АВР и Перекидные рубильники I–0–II' },
   { id: 'protect', label: 'РКН, Рубильники, Контакторы, УЗИП' },
-  { id: 'aux', label: 'Кросс-модули, Счётчики, БП, Шины и Заглушки' },
+  { id: 'smart', label: 'Умный дом (Wiren Board, Mean Well, Клеммы)' },
+  { id: 'aux', label: 'Кросс-модули, Счётчики, Шины и Заглушки' },
 ];
 
-const VENDOR_ORDER: DinVendor[] = ['IEK', 'EKF', 'DEKraft', 'CHINT', 'Systeme Electric'];
+const VENDOR_ORDER: DinVendor[] = [
+  'ABB',
+  'Systeme Electric',
+  'IEK',
+  'EKF',
+  'DEKraft',
+  'CHINT',
+  'Меркурий',
+  'Энергомера',
+  'НЕВА',
+  'Wiren Board',
+  'Mean Well',
+];
 
 function classifyDinGroup(tpl: DinModuleTemplate): DinCatGroup {
   if (tpl.kind === 'mcb') return 'mcb';
   if (tpl.kind === 'rcd' || tpl.kind === 'rcbo') return 'diff';
+  if (tpl.kind === 'ats' || tpl.kind === 'ats-controller' || tpl.kind === 'transfer-switch') {
+    return 'ats';
+  }
+  if (
+    tpl.kind === 'smart-controller' ||
+    tpl.kind === 'smart-relay' ||
+    tpl.kind === 'din-terminal' ||
+    tpl.kind === 'din-psu'
+  ) {
+    return 'smart';
+  }
   if (
     tpl.kind === 'voltage-relay' ||
     tpl.kind === 'load-switch' ||
@@ -224,6 +291,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   onManualSave,
   onBackToFloorplan,
   floorplanBackLabel,
+  floorplanOtherPanels = [],
+  onTransferFloorplanCable,
 }) => {
   const bgPopoverRef = useRef<HTMLDivElement | null>(null);
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -244,7 +313,9 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [openGroups, setOpenGroups] = useState<Record<DinCatGroup, boolean>>({
     mcb: true,
     diff: true,
+    ats: false,
     protect: false,
+    smart: false,
     aux: false,
   });
   const [polesFilter, setPolesFilter] = useState<'all' | '1' | '2' | '3'>('all');
@@ -257,19 +328,42 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const [stickersModalOpen, setStickersModalOpen] = useState(false);
   const [gostModalOpen, setGostModalOpen] = useState(false);
   const [estimateModalOpen, setEstimateModalOpen] = useState(false);
+  const [incomingDialogTab, setIncomingDialogTab] = useState<'main' | 'reserve' | null>(null);
+  const [editingWireId, setEditingWireId] = useState<string | null>(null);
+  const [autoBuildVendor, setAutoBuildVendor] = useState<AutoBuildVendor>('Systeme Electric');
+  const [showSiblingPanels2D, setShowSiblingPanels2D] = useState(true);
+  const [expandedWireGroups, setExpandedWireGroups] = useState<Record<string, boolean>>({});
+  const [hiddenWireGroupIds, setHiddenWireGroupIds] = useState<Record<string, boolean>>({});
+  const [highlightedWireGroupId, setHighlightedWireGroupId] = useState<string | null>(null);
+  const [addingWireGroup, setAddingWireGroup] = useState(false);
+  const [newWireGroupName, setNewWireGroupName] = useState('');
+  const [newWireGroupColor, setNewWireGroupColor] = useState('#8b5cf6');
+  const [draggingWireId, setDraggingWireId] = useState<string | null>(null);
+  const [dragOverWireGroupId, setDragOverWireGroupId] = useState<string | null>(null);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [tourActive, setTourActive] = useState(false);
   const [tourPromptOpen, setTourPromptOpen] = useState(false);
   const [bgMenuOpen, setBgMenuOpen] = useState(false);
   const [panelCtxMenu, setPanelCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [moduleCtxMenu, setModuleCtxMenu] = useState<{
+    moduleId: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const rmbPosRef = useRef<{ x: number; y: number } | null>(null);
+  const moduleCtxHandledRef = useRef(false);
 
   // Shared studio canvas background color & manager state with RackForge 3D
   const projectManagerOpen = useRackStore((s) => s.projectManagerOpen);
   const canvasBgColor = useRackStore((s) => s.canvasBgColor);
   const setCanvasBgColor = useRackStore((s) => s.setCanvasBgColor);
   const effectiveBgColor = resolveCanvasBgColor(theme, canvasBgColor);
+
+  const mouseConfig = useWorkspacePrefsStore((s) => s.mouseConfig);
+  const hotkeyOverrides = useWorkspacePrefsStore((s) => s.hotkeyOverrides);
+  const elecClipboardModuleIds = useWorkspacePrefsStore((s) => s.elecClipboardModuleIds);
+  const setElecClipboard = useWorkspacePrefsStore((s) => s.setElecClipboard);
 
   useEffect(() => {
     if (projectManagerOpen || typeof window === 'undefined') return;
@@ -309,6 +403,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const modules = useElectricalStore((s) => s.modules);
   const wires = useElectricalStore((s) => s.wires);
   const outgoingCables = useElectricalStore((s) => s.outgoingCables);
+  const wireGroups = useElectricalStore((s) => s.wireGroups);
   const editingCableId = useElectricalStore((s) => s.editingCableId);
   const overflowPromptOpen = useElectricalStore((s) => s.overflowPromptOpen);
   const wizardInput = useElectricalStore((s) => s.wizardInput);
@@ -331,9 +426,15 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const setActiveWireGaugeMm2 = useElectricalStore((s) => s.setActiveWireGaugeMm2);
   const clickTerminal = useElectricalStore((s) => s.clickTerminal);
   const cancelPendingTerminal = useElectricalStore((s) => s.cancelPendingTerminal);
+  const updateWire = useElectricalStore((s) => s.updateWire);
   const removeWire = useElectricalStore((s) => s.removeWire);
   const autoRouteWires = useElectricalStore((s) => s.autoRouteWires);
   const clearWires = useElectricalStore((s) => s.clearWires);
+  const addWireGroup = useElectricalStore((s) => s.addWireGroup);
+  const removeWireGroup = useElectricalStore((s) => s.removeWireGroup);
+  const assignWireToGroup = useElectricalStore((s) => s.assignWireToGroup);
+  const resetWireGroupsToAuto = useElectricalStore((s) => s.resetWireGroupsToAuto);
+  const autoBuildFromOutgoingCables = useElectricalStore((s) => s.autoBuildFromOutgoingCables);
   const clearPanel = useElectricalStore((s) => s.clearPanel);
   const testRcdTrip = useElectricalStore((s) => s.testRcdTrip);
   const openCableDialog = useElectricalStore((s) => s.openCableDialog);
@@ -341,6 +442,9 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const addOutgoingCable = useElectricalStore((s) => s.addOutgoingCable);
   const updateOutgoingCable = useElectricalStore((s) => s.updateOutgoingCable);
   const removeOutgoingCable = useElectricalStore((s) => s.removeOutgoingCable);
+  const transferOutgoingCableToPanel = useElectricalStore((s) => s.transferOutgoingCableToPanel);
+  const setIncomingEntrySide = useElectricalStore((s) => s.setIncomingEntrySide);
+  const moveAllCablesToSide = useElectricalStore((s) => s.moveAllCablesToSide);
   const selectPanel = useElectricalStore((s) => s.selectPanel);
   const addSecondaryPanel = useElectricalStore((s) => s.addSecondaryPanel);
   const removePanel = useElectricalStore((s) => s.removePanel);
@@ -353,8 +457,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const updateEnclosure = useElectricalStore((s) => s.updateEnclosure);
   const applyEnclosurePreset = useElectricalStore((s) => s.applyEnclosurePreset);
   const applyWizard = useElectricalStore((s) => s.applyWizard);
-  const loadPresetOldFund = useElectricalStore((s) => s.loadPresetOldFund);
-  const loadPresetHouse3P = useElectricalStore((s) => s.loadPresetHouse3P);
   const addModuleAt = useElectricalStore((s) => s.addModuleAt);
   const moveModule = useElectricalStore((s) => s.moveModule);
   const updateModule = useElectricalStore((s) => s.updateModule);
@@ -387,9 +489,11 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     return () => window.clearTimeout(t);
   }, [statusToast, setToast]);
 
-  // Keyboard shortcuts
+  // Customizable keyboard shortcuts (RU/EN layout-independent)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const prefs = useWorkspacePrefsStore.getState();
+      if (prefs.settingsModalOpen) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -397,27 +501,87 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        if (e.code === 'KeyZ') {
-          e.preventDefault();
-          if (e.shiftKey) redo();
-          else undo();
-          return;
-        }
-        if (e.code === 'KeyY') {
-          e.preventDefault();
-          redo();
-          return;
-        }
-        if (e.code === 'KeyS') {
-          e.preventDefault();
-          onManualSave();
-          return;
-        }
+      if (matchesHotkey(e, 'undo')) {
+        e.preventDefault();
+        undo();
+        return;
       }
-      if (e.key === 'Escape') {
+      if (matchesHotkey(e, 'redo')) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (matchesHotkey(e, 'save')) {
+        e.preventDefault();
+        onManualSave();
+        return;
+      }
+      if (matchesHotkey(e, 'copy')) {
+        if (selectedModuleId) {
+          e.preventDefault();
+          prefs.setElecClipboard([selectedModuleId]);
+          const m = modules.find((x) => x.id === selectedModuleId);
+          setToast(`Скопировано: ${m?.label ?? 'модуль'}`);
+        }
+        return;
+      }
+      if (matchesHotkey(e, 'paste')) {
+        if (prefs.elecClipboardModuleIds.length > 0) {
+          e.preventDefault();
+          for (const id of prefs.elecClipboardModuleIds) duplicateModule(id);
+        }
+        return;
+      }
+      if (matchesHotkey(e, 'duplicate')) {
+        if (selectedModuleId) {
+          e.preventDefault();
+          duplicateModule(selectedModuleId);
+        }
+        return;
+      }
+      if (matchesHotkey(e, 'fitView') || matchesHotkey(e, 'camIso')) {
+        e.preventDefault();
+        setElecCamPreset('iso');
+        setElecCamTrigger((n) => n + 1);
+        return;
+      }
+      if (matchesHotkey(e, 'camFront')) {
+        e.preventDefault();
+        setElecCamPreset('front');
+        setElecCamTrigger((n) => n + 1);
+        return;
+      }
+      if (matchesHotkey(e, 'camRear')) {
+        e.preventDefault();
+        setElecCamPreset('closeup');
+        setElecCamTrigger((n) => n + 1);
+        return;
+      }
+      if (matchesHotkey(e, 'camSide')) {
+        e.preventDefault();
+        setElecCamPreset('side');
+        setElecCamTrigger((n) => n + 1);
+        return;
+      }
+      if (matchesHotkey(e, 'toggleThermalOrBench')) {
+        e.preventDefault();
+        setRightTab(rightTab === 'testbench' ? 'inspector' : 'testbench');
+        return;
+      }
+      if (matchesHotkey(e, 'toggleCleanScreen')) {
+        e.preventDefault();
+        const dStore = useDockLayoutStore.getState();
+        const curLayout = dStore.layouts.electrical;
+        const allCollapsed = Boolean(
+          curLayout && curLayout.groups.every((g) => g.dock === 'collapsed')
+        );
+        dStore.applyPreset('electrical', allCollapsed ? 'default' : 'clean');
+        return;
+      }
+      if (matchesHotkey(e, 'escape')) {
         cancelPendingTerminal();
         setMovingModuleId(null);
+        if (editingWireId) setEditingWireId(null);
         if (wiringMode) setWiringMode(false);
         if (pueModalOpen) setPueModalOpen(false);
         if (stickersModalOpen) setStickersModalOpen(false);
@@ -428,10 +592,12 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         if (tourPromptOpen) setTourPromptOpen(false);
         return;
       }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (matchesHotkey(e, 'delete')) {
         if (selectedWireId) {
+          e.preventDefault();
           removeWire(selectedWireId);
         } else if (selectedModuleId) {
+          e.preventDefault();
           removeModule(selectedModuleId);
         }
       }
@@ -443,16 +609,32 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     redo,
     selectedModuleId,
     selectedWireId,
+    modules,
+    rightTab,
     wiringMode,
+    editingWireId,
     pueModalOpen,
+    stickersModalOpen,
+    gostModalOpen,
+    estimateModalOpen,
+    fileMenuOpen,
+    helpOpen,
+    tourPromptOpen,
+    duplicateModule,
     removeModule,
     removeWire,
     cancelPendingTerminal,
     setWiringMode,
+    setToast,
     onManualSave,
   ]);
 
-  const audit = useMemo(() => runPueAudit(enclosure, modules), [enclosure, modules]);
+  const hasAts = useMemo(() => panelHasReserveFeed(modules), [modules]);
+
+  const audit = useMemo(
+    () => runPueAudit(enclosure, modules, outgoingCables),
+    [enclosure, modules, outgoingCables]
+  );
 
   const moduleIssueMap = useMemo(() => {
     const map = new Map<string, 'error' | 'warning' | 'info'>();
@@ -469,48 +651,194 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   }, [audit]);
 
   const energizedMap = useMemo(
-    () => computeEnergizedModules(modules, sim.rknTripped),
-    [modules, sim.rknTripped]
+    () => computeEnergizedModules(modules, sim.rknTripped, sim.ats),
+    [modules, sim.rknTripped, sim.ats]
   );
+
+  const hasBimetallicTerminal = useMemo(
+    () => modules.some((m) => m.templateId === 'din-term-alcu-35'),
+    [modules]
+  );
+
+  const resolvedWireGroups = useMemo(
+    () =>
+      buildWireGroupsByTripLogic(
+        wires,
+        modules,
+        outgoingCables,
+        wireGroups,
+        energizedMap
+      ),
+    [wires, modules, outgoingCables, wireGroups, energizedMap]
+  );
+
+  const hiddenWireIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const g of resolvedWireGroups) {
+      if (hiddenWireGroupIds[g.id]) {
+        for (const w of g.wires) s.add(w.id);
+      }
+    }
+    return s;
+  }, [resolvedWireGroups, hiddenWireGroupIds]);
+
+  const highlightedWireIds = useMemo(() => {
+    if (!highlightedWireGroupId) return undefined;
+    const grp = resolvedWireGroups.find((g) => g.id === highlightedWireGroupId);
+    if (!grp) return undefined;
+    return new Set(grp.wires.map((w) => w.id));
+  }, [resolvedWireGroups, highlightedWireGroupId]);
+
+  const handleToggleAtsMode = () => {
+    const nextMode = (enclosure.atsMode ?? 'auto') === 'auto' ? 'manual' : 'auto';
+    updateEnclosure({ atsMode: nextMode });
+    if (nextMode === 'auto') {
+      const atsMod = modules.find((m) => resolveDinTemplate(m.templateId)?.kind === 'ats');
+      if (atsMod && !atsMod.isOn) updateModule(atsMod.id, { isOn: true });
+    }
+    setToast(
+      nextMode === 'auto'
+        ? 'АВР переведён в режим АВТО (автопереключение при аварии ввода)'
+        : 'АВР переведён в РУЧНОЙ режим (клик по ручке меняет I / 0 / II)'
+    );
+  };
+
+  const handleCycleAtsPosition = (modId: string) => {
+    const mod = modules.find((m) => m.id === modId);
+    if (!mod) return;
+    const tpl = resolveDinTemplate(mod.templateId);
+    if (tpl?.kind === 'ats' && (enclosure.atsMode ?? 'auto') !== 'manual') {
+      setToast('АВР в режиме АВТО — для ручного поворота I/0/II нажмите кнопку «АВТО» на модуле или в пульте');
+      return;
+    }
+    const curPos: 0 | 1 | 2 = mod.atsManualPosition ?? 1;
+    const nextPos: 0 | 1 | 2 = curPos === 1 ? 0 : curPos === 0 ? 2 : 1;
+    updateModule(modId, { atsManualPosition: nextPos, isOn: nextPos !== 0 });
+    setToast(
+      `Переключатель «${mod.label}»: ${nextPos === 1 ? 'I (Ввод 1)' : nextPos === 2 ? 'II (Ввод 2)' : '0 (Откл)'}`
+    );
+  };
+
+  const handleToggleSmartChannel = (modId: string, chIdx: number) => {
+    const mod = modules.find((m) => m.id === modId);
+    if (!mod) return;
+    const base = [...(mod.smartChannelsOn ?? [true, true, false, true, false, false])];
+    if (chIdx < 0 || chIdx >= base.length) return;
+    base[chIdx] = !base[chIdx];
+    updateModule(modId, { smartChannelsOn: base });
+  };
+
+  const handleSetAtsInputFault = (which: 1 | 2, fault: AtsInputFault) => {
+    setSim((prev) => ({
+      ...prev,
+      active: true,
+      ats: {
+        ...prev.ats,
+        ...(which === 1 ? { input1Status: fault } : { input2Status: fault }),
+      },
+      logs: appendLog(
+        prev.logs,
+        fault === 'ok' ? 'ok' : 'warn',
+        `Ввод ${which}: ${
+          fault === 'ok'
+            ? 'напряжение восстановлено (Норма)'
+            : fault === 'blackout'
+              ? 'ПРОПАДАНИЕ СЕТИ (0В)'
+              : fault === 'undervoltage'
+                ? 'ПРОСАДКА НАПРЯЖЕНИЯ (<170В)'
+                : fault === 'overvoltage'
+                  ? 'ПЕРЕНАПРЯЖЕНИЕ (>260В)'
+                  : 'ОБРЫВ ФАЗЫ (380В)'
+        }`
+      ),
+    }));
+  };
+
+  const inputBreakerMod = useMemo(() => findInputBreakerModule(modules), [modules]);
 
   const circuitModules = useMemo(
     () =>
       modules.filter((m) => {
-        if (m.railIndex === 0 && m.slotM === 0) return false;
         const k = resolveDinTemplate(m.templateId)?.kind;
-        return k === 'mcb' || k === 'rcbo';
+        return (
+          k === 'mcb' ||
+          k === 'rcbo' ||
+          k === 'rcd' ||
+          k === 'load-switch' ||
+          k === 'contactor' ||
+          k === 'voltage-relay'
+        );
       }),
     [modules]
   );
 
-  const activeTestCircuitId =
-    selectedModuleId && circuitModules.some((m) => m.id === selectedModuleId)
-      ? selectedModuleId
-      : circuitModules[0]?.id ?? null;
+  const activeTestCircuitId = useMemo(() => {
+    if (selectedModuleId && circuitModules.some((m) => m.id === selectedModuleId)) {
+      return selectedModuleId;
+    }
+    if (sim.targetModuleId && circuitModules.some((m) => m.id === sim.targetModuleId)) {
+      return sim.targetModuleId;
+    }
+    const firstOutgoing = circuitModules.find((m) => {
+      if (m.id === inputBreakerMod?.id) return false;
+      const k = resolveDinTemplate(m.templateId)?.kind;
+      return k === 'mcb' || k === 'rcbo';
+    });
+    return firstOutgoing?.id ?? circuitModules[0]?.id ?? null;
+  }, [selectedModuleId, sim.targetModuleId, circuitModules, inputBreakerMod]);
+
+  // Keep simulation target synced with currently selected / focused testable module
+  useEffect(() => {
+    if (sim.targetModuleId === activeTestCircuitId) return;
+    setSim((prev) => ({
+      ...prev,
+      targetModuleId: activeTestCircuitId,
+    }));
+  }, [activeTestCircuitId, sim.targetModuleId]);
 
   useEffect(() => {
-    if (!sim.active) return;
+    if (!sim.active && !hasAts) return;
     const timer = window.setInterval(() => {
       const store = useElectricalStore.getState();
       setSim((prev) => {
-        const { nextSim, trippedModuleIds } = stepSimulationTick(
-          prev,
+        if (prev.active) {
+          const { nextSim, trippedModuleIds } = stepSimulationTick(
+            prev,
+            store.enclosure,
+            store.modules,
+            0.2,
+            store.outgoingCables
+          );
+          if (trippedModuleIds.length > 0) {
+            trippedModuleIds.forEach((id) => {
+              const m = store.modules.find((x) => x.id === id);
+              if (m && m.isOn) store.toggleModuleSwitch(id);
+            });
+          }
+          return nextSim;
+        }
+        // Always tick real-time ATS state machine whenever an ATS is present, even outside Test Bench!
+        const { ats, logs } = stepAtsStateMachine(
+          prev.ats,
           store.enclosure,
           store.modules,
           0.2,
-          store.outgoingCables
+          prev.logs
         );
-        if (trippedModuleIds.length > 0) {
-          trippedModuleIds.forEach((id) => {
-            const m = store.modules.find((x) => x.id === id);
-            if (m && m.isOn) store.toggleModuleSwitch(id);
-          });
+        if (
+          ats.activeSource === prev.ats.activeSource &&
+          ats.phase === prev.ats.phase &&
+          ats.countdownSec === prev.ats.countdownSec &&
+          ats.statusText === prev.ats.statusText &&
+          ats.generatorRunning === prev.ats.generatorRunning
+        ) {
+          return prev;
         }
-        return nextSim;
+        return { ...prev, ats, logs };
       });
     }, 200);
     return () => window.clearInterval(timer);
-  }, [sim.active]);
+  }, [sim.active, hasAts]);
 
   const handleTestRcd = (moduleId: string) => {
     const isLive = energizedMap.get(moduleId) ?? false;
@@ -533,20 +861,64 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
   const handleToggleTestBench = () => {
     setSim((prev) => {
       const nextActive = !prev.active;
+      const scope = prev.scope ?? 'single';
       if (nextActive) {
         setRightTab('testbench');
         return {
           ...prev,
           active: true,
+          scope,
+          targetModuleId: activeTestCircuitId,
+          manualTestCurrentA: prev.manualTestCurrentA ?? {},
           logs: appendLog(
             prev.logs,
             'ok',
-            'Тест-стенд запущен: подключайте приборы в линии или запускайте аварийные сценарии.'
+            scope === 'single'
+              ? 'Точечный тест запущен: выделите аппарат и подайте ток или аварию.'
+              : 'Стенд запущен в режиме «Весь щит»: суммируются все активные линии.'
           ),
         };
       }
-      return { ...prev, active: false };
+      return { ...prev, active: false, scope };
     });
+  };
+
+  const handleSetTestScope = (scope: TestBenchScope) => {
+    setSim((prev) => ({
+      ...prev,
+      scope,
+      targetModuleId: activeTestCircuitId,
+      logs: appendLog(
+        prev.logs,
+        'ok',
+        scope === 'single'
+          ? 'Режим стенда: Точечный тест (нагружается только выбранный элемент).'
+          : 'Режим стенда: Весь щит (суммируются все подключённые линии и кабели).'
+      ),
+    }));
+  };
+
+  const handleSetManualCurrent = (moduleId: string, amps: number, labelNote?: string) => {
+    const mod = modules.find((m) => m.id === moduleId);
+    const cleanA = Math.max(0, Number(amps.toFixed(1)));
+    setSim((prev) => ({
+      ...prev,
+      active: cleanA > 0 ? true : prev.active,
+      scope: prev.scope ?? 'single',
+      targetModuleId: moduleId,
+      manualTestCurrentA: {
+        ...(prev.manualTestCurrentA ?? {}),
+        [moduleId]: cleanA,
+      },
+      logs:
+        labelNote && mod
+          ? appendLog(
+              prev.logs,
+              cleanA === 0 ? 'ok' : 'warn',
+              `Прогрузка «${mod.label}»: ${labelNote} (${cleanA} А).`
+            )
+          : prev.logs,
+    }));
   };
 
   const handleAddAppliance = (moduleId: string, applianceId: string) => {
@@ -556,6 +928,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     setSim((prev) => ({
       ...prev,
       active: true,
+      targetModuleId: moduleId,
       lineAppliances: {
         ...prev.lineAppliances,
         [moduleId]: [...(prev.lineAppliances[moduleId] ?? []), applianceId],
@@ -563,7 +936,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
       logs: appendLog(
         prev.logs,
         'ok',
-        `Включён прибор «${app.name}» (${(app.powerW / 1000).toFixed(1)} кВт) в линию «${mod.label}».`
+        `Включён прибор «${app.name}» (${(app.powerW / 1000).toFixed(1)} кВт) на «${mod.label}».`
       ),
     }));
   };
@@ -585,7 +958,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     if (!activeTestCircuitId) return;
     setSim((prev) => {
       const { nextSim, trippedModuleIds } = triggerShortCircuitFault(
-        { ...prev, active: true },
+        { ...prev, active: true, targetModuleId: activeTestCircuitId },
         modules,
         activeTestCircuitId
       );
@@ -601,7 +974,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     if (!activeTestCircuitId) return;
     setSim((prev) => {
       const { nextSim, trippedModuleIds } = triggerLeakageFault(
-        { ...prev, active: true },
+        { ...prev, active: true, targetModuleId: activeTestCircuitId },
         enclosure,
         modules,
         activeTestCircuitId
@@ -625,10 +998,12 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     setSim((prev) => ({
       ...createInitialSimulationState(),
       active: prev.active,
+      scope: prev.scope,
+      targetModuleId: activeTestCircuitId,
       logs: appendLog(
         [],
         'ok',
-        'Стенд сброшен: напряжение 230В, все тумблеры взведены в положение I (ВКЛ).'
+        'Стенд сброшен: напряжение 230В, нагрузка 0А, все тумблеры взведены в I (ВКЛ).'
       ),
     }));
   };
@@ -684,7 +1059,10 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
   const formatTerminalOwner = (moduleId: string, terminalId: string) => {
     if (moduleId === IN_FEED_ID) {
-      return `Вводной кабель (${terminalId.replace('in-', '').toUpperCase()})`;
+      return `Ввод 1 (${terminalId.replace('in-', '').toUpperCase()})`;
+    }
+    if (moduleId === IN_RESERVE_FEED_ID) {
+      return `Ввод 2 Резерв (${terminalId.replace('in-', '').toUpperCase()})`;
     }
     if (isOutgoingCableRef(moduleId)) {
       const cid = getOutgoingCableId(moduleId);
@@ -704,9 +1082,14 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
     [outgoingCables, editingCableId]
   );
 
+  const editingWire = useMemo(
+    () => wires.find((w) => w.id === editingWireId) ?? null,
+    [wires, editingWireId]
+  );
+
   const glandLayout = useMemo(
-    () => mapOutgoingCablesToGlands(enclosure, outgoingCables),
-    [enclosure, outgoingCables]
+    () => mapOutgoingCablesToGlands(enclosure, outgoingCables, hasAts),
+    [enclosure, outgoingCables, hasAts]
   );
 
   const livePanels = useMemo(
@@ -732,10 +1115,41 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         item.name.toLowerCase().includes(q) ||
         item.shortName.toLowerCase().includes(q) ||
         item.vendor.toLowerCase().includes(q) ||
+        formatDinVendor(item.vendor).toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q)
       );
     });
   }, [catalogSearch]);
+
+  const transferPanelOptions = useMemo(() => {
+    const list: { id: string; code: string; name: string }[] = [];
+    const loadedFpIds = new Set<string>();
+    for (const p of livePanels) {
+      if (p.floorplanItemId) loadedFpIds.add(p.floorplanItemId);
+      if (p.id === activePanelId) continue;
+      list.push({ id: p.id, code: p.code, name: p.enclosure.name });
+    }
+    for (const fp of floorplanOtherPanels) {
+      if (loadedFpIds.has(fp.id)) continue;
+      list.push({ id: `fp-remote:${fp.id}`, code: fp.code, name: `${fp.name} (на плане)` });
+    }
+    return list;
+  }, [livePanels, activePanelId, floorplanOtherPanels]);
+
+  const handleTransferCable = (cableId: string, targetKey: string) => {
+    if (targetKey.startsWith('fp-remote:')) {
+      const targetFpId = targetKey.slice('fp-remote:'.length);
+      removeOutgoingCable(cableId);
+      onTransferFloorplanCable?.(cableId, targetFpId);
+      setToast('Кабель перенесён в другой щит на 2D-плане');
+      return;
+    }
+    const targetPanel = livePanels.find((p) => p.id === targetKey);
+    const ok = transferOutgoingCableToPanel(cableId, targetKey);
+    if (ok && targetPanel?.floorplanItemId && onTransferFloorplanCable) {
+      onTransferFloorplanCable(cableId, targetPanel.floorplanItemId);
+    }
+  };
 
   const handleExportJson = () => {
     const payload = exportElectricalProject();
@@ -1304,7 +1718,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                           ) : showVendorHeaders ? (
                             vendorsPresent.map((v) => (
                               <div key={`${grp.id}-${v}`} className="vendor-subgroup">
-                                <div className="vendor-subhead">{v}</div>
+                                <div className="vendor-subhead">{formatDinVendor(v)}</div>
                                 {items.filter((i) => i.vendor === v).map(renderCard)}
                               </div>
                             ))
@@ -1407,17 +1821,59 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                         (p) =>
                           p.railsCount === enclosure.railsCount &&
                           p.modulesPerRail === enclosure.modulesPerRail &&
+                          p.kind === enclosure.kind &&
+                          (p.bodyColorStyle ?? undefined) === (enclosure.bodyColorStyle ?? undefined)
+                      )?.id ??
+                      ENCLOSURE_PRESETS.find(
+                        (p) =>
+                          p.railsCount === enclosure.railsCount &&
+                          p.modulesPerRail === enclosure.modulesPerRail &&
                           p.kind === enclosure.kind
-                      )?.id ?? ''
+                      )?.id ??
+                      ''
                     }
                     onChange={(e) => applyEnclosurePreset(e.target.value)}
                   >
+                    <option value="">Свой размер ({enclosure.railsCount}×{enclosure.modulesPerRail} = {enclosure.totalModules}М)</option>
                     {ENCLOSURE_PRESETS.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div className="elec-row-2">
+                  <div className="field">
+                    <label>DIN-реек (1–8)</label>
+                    <input
+                      type="number"
+                      className="text-input"
+                      min={1}
+                      max={8}
+                      value={enclosure.railsCount}
+                      onChange={(e) =>
+                        updateEnclosure({
+                          railsCount: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Модулей в ряд (6–24)</label>
+                    <input
+                      type="number"
+                      className="text-input"
+                      min={6}
+                      max={24}
+                      value={enclosure.modulesPerRail}
+                      onChange={(e) =>
+                        updateEnclosure({
+                          modulesPerRail: Math.max(6, Math.min(24, Number(e.target.value) || 12)),
+                        })
+                      }
+                    />
+                  </div>
                 </div>
 
                 <div className="field">
@@ -1519,7 +1975,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                         updateEnclosure({ incomingBreakerA: Number(e.target.value) })
                       }
                     >
-                      {[16, 25, 32, 40, 50, 63].map((a) => (
+                      {[16, 25, 32, 40, 50, 63, 80, 100].map((a) => (
                         <option key={a} value={a}>
                           {a} А
                         </option>
@@ -1536,12 +1992,412 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                         updateEnclosure({ internalWireMm2: Number(e.target.value) })
                       }
                     >
-                      {[2.5, 4, 6, 10].map((s) => (
+                      {[2.5, 4, 6, 10, 16].map((s) => (
                         <option key={s} value={s}>
                           {s} мм²
                         </option>
                       ))}
                     </select>
+                  </div>
+                </div>
+
+                {/* Incoming Cable Editor (Cu / Al, Brand, Gauge) + Top/Bottom Entry Controls */}
+                {(() => {
+                  const inMat: ConductorMaterial = enclosure.incomingCableMaterial ?? 'cu';
+                  const inType: CableBrandType =
+                    enclosure.incomingCableType ?? (inMat === 'al' ? 'AVVGng-LS' : 'VVGng-LS');
+                  const inSide = enclosure.incomingEntrySide ?? 'top';
+                  return (
+                    <div className="elec-panels-card" style={{ gap: 7 }}>
+                      <label style={{ fontSize: 11, fontWeight: 600 }}>Вводной кабель и сторона ввода</label>
+                      <div className="segmented full">
+                        <button
+                          type="button"
+                          className={`seg-btn ${inMat === 'cu' ? 'active' : ''}`}
+                          onClick={() =>
+                            updateEnclosure({
+                              incomingCableMaterial: 'cu',
+                              incomingCableType: CABLE_TYPES_BY_MATERIAL.cu.includes(inType)
+                                ? inType
+                                : 'VVGng-LS',
+                            })
+                          }
+                        >
+                          Медь (Cu)
+                        </button>
+                        <button
+                          type="button"
+                          className={`seg-btn ${inMat === 'al' ? 'active' : ''}`}
+                          onClick={() =>
+                            updateEnclosure({
+                              incomingCableMaterial: 'al',
+                              incomingCableType: CABLE_TYPES_BY_MATERIAL.al.includes(inType)
+                                ? inType
+                                : 'SIP-4',
+                            })
+                          }
+                        >
+                          Алюминий (Al)
+                        </button>
+                      </div>
+                      <div className="elec-row-2">
+                        <div className="field">
+                          <label>Марка ввода</label>
+                          <select
+                            className="text-input"
+                            value={inType}
+                            onChange={(e) =>
+                              updateEnclosure({
+                                incomingCableType: e.target.value as CableBrandType,
+                              })
+                            }
+                          >
+                            {CABLE_TYPES_BY_MATERIAL[inMat].map((ct) => (
+                              <option key={ct} value={ct}>
+                                {CABLE_TYPE_LABELS[ct]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Сечение ввода</label>
+                          <select
+                            className="text-input"
+                            value={enclosure.incomingCableMm2}
+                            onChange={(e) =>
+                              updateEnclosure({ incomingCableMm2: Number(e.target.value) })
+                            }
+                          >
+                            {STANDARD_CABLE_GAUGES.map((g) => (
+                              <option key={g} value={g}>
+                                {g} мм² (≤{maxBreakerForCable(g, inMat)}А)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      {inMat === 'al' && (
+                        <label className="check-row" style={{ fontSize: 11 }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(enclosure.incomingHasCuAlAdapter)}
+                            onChange={(e) =>
+                              updateEnclosure({ incomingHasCuAlAdapter: e.target.checked })
+                            }
+                          />
+                          Переходник Al–Cu (ГАМ / клемма с пастой)
+                        </label>
+                      )}
+                      <div className="field">
+                        <label>Вводной кабель</label>
+                        <div className="segmented full">
+                          <button
+                            type="button"
+                            className={`seg-btn ${inSide === 'top' ? 'active' : ''}`}
+                            onClick={() => setIncomingEntrySide('top')}
+                          >
+                            Сверху
+                          </button>
+                          <button
+                            type="button"
+                            className={`seg-btn ${inSide === 'bottom' ? 'active' : ''}`}
+                            onClick={() => setIncomingEntrySide('bottom')}
+                          >
+                            Снизу
+                          </button>
+                        </div>
+                      </div>
+                      <div className="elec-row-2">
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ fontSize: 11, padding: '5px 7px' }}
+                          onClick={() => moveAllCablesToSide('bottom')}
+                          title="Перенести вводной кабель и все отходящие кабели на нижние сальники"
+                        >
+                          Все кабели вниз
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ fontSize: 11, padding: '5px 7px' }}
+                          onClick={() => moveAllCablesToSide('top')}
+                          title="Перенести вводной кабель и все отходящие кабели на верхние сальники"
+                        >
+                          Все кабели вверх
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* ATS (АВР) Settings Card (visible when ATS / Transfer Switch is installed) */}
+                {hasAts && (
+                  <div className="elec-panels-card" style={{ gap: 7 }}>
+                    <label style={{ fontSize: 11, fontWeight: 600 }}>Настройки АВР (Ввод 1 / Ввод 2)</label>
+                    <div className="elec-row-2">
+                      <div className="field">
+                        <label>Режим АВР</label>
+                        <div className="segmented full">
+                          <button
+                            type="button"
+                            className={`seg-btn ${(enclosure.atsMode ?? 'auto') === 'auto' ? 'active' : ''}`}
+                            onClick={() => updateEnclosure({ atsMode: 'auto' })}
+                          >
+                            АВТО
+                          </button>
+                          <button
+                            type="button"
+                            className={`seg-btn ${enclosure.atsMode === 'manual' ? 'active' : ''}`}
+                            onClick={() => updateEnclosure({ atsMode: 'manual' })}
+                          >
+                            РУЧН.
+                          </button>
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label>Источник 2</label>
+                        <select
+                          className="text-input"
+                          value={enclosure.atsReserveKind ?? 'grid-2'}
+                          onChange={(e) =>
+                            updateEnclosure({ atsReserveKind: e.target.value as AtsReserveKind })
+                          }
+                        >
+                          <option value="grid-2">2-я линия сети</option>
+                          <option value="generator">Генератор (автопуск)</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label>Приоритет вводов</label>
+                      <select
+                        className="text-input"
+                        value={enclosure.atsPriority ?? 'input1'}
+                        onChange={(e) =>
+                          updateEnclosure({ atsPriority: e.target.value as AtsPriorityMode })
+                        }
+                      >
+                        <option value="input1">Приоритет Ввода 1 (возврат на сеть)</option>
+                        <option value="equal">Равнозначные вводы (без возврата)</option>
+                        <option value="input2">Приоритет Ввода 2</option>
+                      </select>
+                    </div>
+                    <div className="elec-row-2">
+                      <div className="field">
+                        <label>Ввод 2 (мат.)</label>
+                        <select
+                          className="text-input"
+                          value={enclosure.reserveCableMaterial ?? enclosure.incomingCableMaterial ?? 'cu'}
+                          onChange={(e) =>
+                            updateEnclosure({
+                              reserveCableMaterial: e.target.value as ConductorMaterial,
+                            })
+                          }
+                        >
+                          <option value="cu">Медь (Cu)</option>
+                          <option value="al">Алюминий (Al)</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Ввод 2 (мм²)</label>
+                        <select
+                          className="text-input"
+                          value={enclosure.reserveCableMm2 ?? enclosure.incomingCableMm2}
+                          onChange={(e) =>
+                            updateEnclosure({ reserveCableMm2: Number(e.target.value) })
+                          }
+                        >
+                          {STANDARD_CABLE_GAUGES.map((g) => (
+                            <option key={g} value={g}>
+                              {g} мм²
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Designer / Smart Home Cabinet Customization Card (ROADMAP #21) */}
+                <div className="elec-panels-card" style={{ gap: 7 }}>
+                  <label style={{ fontSize: 11, fontWeight: 600 }}>Дизайн корпуса (Умный дом)</label>
+                  <div className="elec-row-2">
+                    <div className="field">
+                      <label>Цвет корпуса</label>
+                      <select
+                        className="text-input"
+                        value={
+                          enclosure.bodyColorStyle ??
+                          (enclosure.kind === 'industrial-nku' ? 'nku-gray' : 'white')
+                        }
+                        onChange={(e) =>
+                          updateEnclosure({
+                            bodyColorStyle: e.target.value as EnclosureBodyStyle,
+                          })
+                        }
+                      >
+                        <option value="white">Белый (классика)</option>
+                        <option value="nku-gray">Серый НКУ (RAL 7035)</option>
+                        <option value="black-matte">Чёрный матовый (RAL 9005)</option>
+                        <option value="graphite">Графит</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Дверца</label>
+                      <select
+                        className="text-input"
+                        value={enclosure.doorType}
+                        onChange={(e) =>
+                          updateEnclosure({
+                            doorType: e.target.value as
+                              | 'transparent'
+                              | 'smoked-glass'
+                              | 'solid'
+                              | 'none',
+                          })
+                        }
+                      >
+                        <option value="transparent">Прозрачная</option>
+                        <option value="smoked-glass">Тонированное стекло</option>
+                        <option value="solid">Глухая</option>
+                        <option value="none">Без дверцы</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label>Пластрон</label>
+                    <select
+                      className="text-input"
+                      value={enclosure.plastronStyle ?? (showPlastron ? 'solid' : 'none')}
+                      onChange={(e) => {
+                        const val = e.target.value as PlastronStyle;
+                        updateEnclosure({ plastronStyle: val });
+                        setShowPlastron(val !== 'none');
+                      }}
+                    >
+                      <option value="none">Скрыт (видны провода)</option>
+                      <option value="solid">Стандартный глухой</option>
+                      <option value="acrylic-hex">Прозрачный акрил (соты Hex)</option>
+                    </select>
+                  </div>
+                  <label className="check-row" style={{ fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(enclosure.ledBacklightEnabled)}
+                      onChange={(e) =>
+                        updateEnclosure({ ledBacklightEnabled: e.target.checked })
+                      }
+                    />
+                    Внутренняя LED-подсветка шкафа
+                  </label>
+                  {enclosure.ledBacklightEnabled && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {(
+                        [
+                          ['blue', '#3b82f6', 'Синий'],
+                          ['cyan', '#06b6d4', 'Голубой'],
+                          ['white', '#f8fafc', 'Белый'],
+                          ['red', '#ef4444', 'Красный'],
+                          ['green', '#22c55e', 'Зелёный'],
+                          ['amber', '#f59e0b', 'Янтарный'],
+                        ] as [LedBacklightColor, string, string][]
+                      ).map(([cid, hex, title]) => (
+                        <button
+                          key={cid}
+                          type="button"
+                          title={title}
+                          onClick={() => updateEnclosure({ ledBacklightColor: cid })}
+                          style={{
+                            width: 22,
+                            height: 22,
+                            borderRadius: '50%',
+                            backgroundColor: hex,
+                            border:
+                              (enclosure.ledBacklightColor ?? 'cyan') === cid
+                                ? '2px solid #ffffff'
+                                : '1px solid rgba(148,163,184,0.5)',
+                            boxShadow:
+                              (enclosure.ledBacklightColor ?? 'cyan') === cid
+                                ? `0 0 0 2px ${hex}`
+                                : 'none',
+                            cursor: 'pointer',
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <div className="field">
+                    <label>Верхний шильд (мастерская / объект)</label>
+                    <input
+                      type="text"
+                      className="text-input"
+                      placeholder="напр. SMART HOME · КВ. 42"
+                      value={enclosure.brandPlateText ?? ''}
+                      onChange={(e) => updateEnclosure({ brandPlateText: e.target.value })}
+                    />
+                  </div>
+                  <label className="check-row" style={{ fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(enclosure.showHexDecor)}
+                      onChange={(e) => updateEnclosure({ showHexDecor: e.target.checked })}
+                    />
+                    Декоративные 3D-соты на верхней панели
+                  </label>
+                </div>
+
+                {/* Auto-Build Panel from Incoming/Outgoing Cables */}
+                <div className="elec-panels-card" style={{ gap: 7 }}>
+                  <label style={{ fontSize: 11, fontWeight: 600 }}>
+                    Автосборка по кабелям ({outgoingCables.length})
+                  </label>
+                  <div className="field">
+                    <label>Серия аппаратов</label>
+                    <select
+                      className="text-input"
+                      value={autoBuildVendor}
+                      onChange={(e) => setAutoBuildVendor(e.target.value as AutoBuildVendor)}
+                    >
+                      {AUTO_BUILD_VENDORS.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    className="tool-btn primary"
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    disabled={outgoingCables.length === 0}
+                    onClick={() => autoBuildFromOutgoingCables(autoBuildVendor)}
+                    title="Подобрать автоматы, УЗО/АВДТ (влажные зоны 10/30мА), РКН и разводку по названиям кабелей"
+                  >
+                    <Sparkles size={13} />
+                    Собрать щит по кабелям
+                  </button>
+                </div>
+
+                {/* PE / N Wire Routing Style Switch */}
+                <div className="field">
+                  <label>Трассировка PE и N за автоматами</label>
+                  <div className="segmented full">
+                    {(
+                      [
+                        ['direct', 'Прямая за рейками'],
+                        ['side-channels', 'По бокам (PE← / N→)'],
+                      ] as [WireRoutingStyle, string][]
+                    ).map(([id, lbl]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`seg-btn ${(enclosure.wireRoutingStyle ?? 'direct') === id ? 'active' : ''}`}
+                        onClick={() => updateEnclosure({ wireRoutingStyle: id })}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1614,22 +2470,6 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </button>
                   <button
                     type="button"
-                    className="secondary-btn"
-                    onClick={loadPresetOldFund}
-                  >
-                    <RotateCcw size={14} />
-                    Пример: Старый фонд (2 провода)
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    onClick={loadPresetHouse3P}
-                  >
-                    <Layers size={14} />
-                    Пример: Дом 380В (15 кВт)
-                  </button>
-                  <button
-                    type="button"
                     className="danger-btn"
                     onClick={clearPanel}
                   >
@@ -1667,6 +2507,27 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                     <Cable size={14} />
                     {wiringMode ? 'Завершить ручную прокладку' : 'Проложить провод вручную'}
                   </button>
+                </div>
+
+                <div className="field">
+                  <label>Трассировка PE и N за автоматами</label>
+                  <div className="segmented full">
+                    {(
+                      [
+                        ['direct', 'Прямая за рейками'],
+                        ['side-channels', 'По бокам (PE← / N→)'],
+                      ] as [WireRoutingStyle, string][]
+                    ).map(([id, lbl]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`seg-btn ${(enclosure.wireRoutingStyle ?? 'direct') === id ? 'active' : ''}`}
+                        onClick={() => updateEnclosure({ wireRoutingStyle: id })}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="field">
@@ -1715,51 +2576,467 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
                 <div className="field">
                   <div className="field-row">
-                    <label>Проложенные соединения ({wires.length})</label>
-                    {wires.length > 0 && (
-                      <button type="button" className="cam-btn" onClick={clearWires}>
-                        Очистить
-                      </button>
-                    )}
+                    <label>Ввод и отходящие кабели ({outgoingCables.length + (hasAts ? 2 : 1)})</label>
+                    <button
+                      type="button"
+                      className="cam-btn"
+                      onClick={() => addOutgoingCable()}
+                      title="Добавить отходящий кабель"
+                    >
+                      <Plus size={11} />
+                      Кабель
+                    </button>
                   </div>
-                  <div className="cable-list">
-                    {wires.length === 0 ? (
-                      <div className="hint-line">Проводов пока нет — нажмите «Авторазводка».</div>
-                    ) : (
-                      wires.map((w) => (
-                        <div
-                          key={w.id}
-                          className={`cable-list-item ${selectedWireId === w.id ? 'active' : ''}`}
-                          onClick={() => selectWire(w.id)}
-                        >
-                          <span
-                            className="cable-dot"
-                            style={{ backgroundColor: WIRE_ROLE_COLORS[w.role] || w.color }}
-                          />
-                          <div className="cable-list-info">
-                            <strong>
-                              {w.kind === 'comb' ? 'Гребёнка PIN' : `${w.role} · ${w.gaugeMm2}мм²`}
-                            </strong>
-                            <span>
-                              {formatTerminalOwner(w.from.moduleId, w.from.terminalId)} →{' '}
-                              {formatTerminalOwner(w.to.moduleId, w.to.terminalId)}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            className="icon-btn danger-hover"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              removeWire(w.id);
-                            }}
-                            title="Удалить провод"
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div
+                      className="cable-list-item"
+                      style={{ cursor: 'pointer', borderLeft: '3px solid #ef4444' }}
+                      onClick={() => setIncomingDialogTab('main')}
+                      title="Клик — редактировать вводной кабель (Cu/Al, марка, сечение, верх/низ)"
+                    >
+                      <span className="cable-dot" style={{ backgroundColor: '#ef4444' }} />
+                      <div className="cable-list-info">
+                        <strong>{hasAts ? 'Ввод 1 (Основная сеть)' : 'Вводной кабель'}</strong>
+                        <span>
+                          {(enclosure.incomingCableMaterial ?? 'cu') === 'al' ? 'Al' : 'Cu'}{' '}
+                          {enclosure.incomingCableMm2} мм² ·{' '}
+                          {enclosure.incomingCableType ??
+                            ((enclosure.incomingCableMaterial ?? 'cu') === 'al'
+                              ? 'AVVGng-LS'
+                              : 'VVGng-LS')}{' '}
+                          · {(enclosure.incomingEntrySide ?? 'top') === 'bottom' ? 'снизу' : 'сверху'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {hasAts && (
+                      <div
+                        className="cable-list-item"
+                        style={{ cursor: 'pointer', borderLeft: '3px solid #14b8a6' }}
+                        onClick={() => setIncomingDialogTab('reserve')}
+                        title="Клик — редактировать резервный ввод 2 (АВР)"
+                      >
+                        <span className="cable-dot" style={{ backgroundColor: '#14b8a6' }} />
+                        <div className="cable-list-info">
+                          <strong>
+                            Ввод 2 ({enclosure.atsReserveKind === 'generator' ? 'Генератор' : 'Резерв'})
+                          </strong>
+                          <span>
+                            {(enclosure.reserveCableMaterial ?? enclosure.incomingCableMaterial ?? 'cu') === 'al'
+                              ? 'Al'
+                              : 'Cu'}{' '}
+                            {enclosure.reserveCableMm2 ?? enclosure.incomingCableMm2} мм² ·{' '}
+                            {(enclosure.incomingEntrySide ?? 'top') === 'bottom' ? 'снизу' : 'сверху'}
+                          </span>
                         </div>
-                      ))
+                      </div>
+                    )}
+
+                    <div className="elec-row-2" style={{ marginTop: 2 }}>
+                      <button
+                        type="button"
+                        className="cam-btn"
+                        style={{ justifyContent: 'center' }}
+                        onClick={() => moveAllCablesToSide('bottom')}
+                      >
+                        Все кабели вниз
+                      </button>
+                      <button
+                        type="button"
+                        className="cam-btn"
+                        style={{ justifyContent: 'center' }}
+                        onClick={() => moveAllCablesToSide('top')}
+                      >
+                        Все кабели вверх
+                      </button>
+                    </div>
+
+                    {outgoingCables.length > 0 && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 5,
+                          maxHeight: 196,
+                          overflowY: 'auto',
+                          marginTop: 6,
+                          paddingTop: 6,
+                          borderTop: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        {outgoingCables.map((cab) => (
+                          <div
+                            key={cab.id}
+                            className={`cable-list-item ${editingCableId === cab.id ? 'active' : ''}`}
+                            onClick={() => openCableDialog(cab.id)}
+                            title="Клик — редактировать отходящий кабель (Cu/Al, марка, сечение, приборы)"
+                          >
+                            <span
+                              className="cable-dot"
+                              style={{
+                                backgroundColor: cab.material === 'al' ? '#94a3b8' : '#f59e0b',
+                              }}
+                            />
+                            <div className="cable-list-info">
+                              <strong>{cab.name}</strong>
+                              <span>
+                                {cab.material === 'al' ? 'Al' : 'Cu'} {cab.gaugeMm2} мм² ·{' '}
+                                {cab.exitSide === 'bottom' ? 'низ' : 'верх'}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <label>Группы проводов ({wires.length})</label>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className={`cam-btn ${addingWireGroup ? 'active' : ''}`}
+                        onClick={() => setAddingWireGroup((v) => !v)}
+                        title="Создать пользовательскую группу проводов"
+                      >
+                        <FolderPlus size={11} />
+                        Группа
+                      </button>
+                      {wires.some((w) => w.groupId) && (
+                        <button
+                          type="button"
+                          className="cam-btn"
+                          onClick={resetWireGroupsToAuto}
+                          title="Вернуть все провода в автогруппы по логике отключений"
+                        >
+                          Авто
+                        </button>
+                      )}
+                      {wires.length > 0 && (
+                        <button type="button" className="cam-btn" onClick={clearWires}>
+                          Очистить
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {addingWireGroup && (
+                    <form
+                      className="elec-panels-card"
+                      style={{ gap: 6, marginBottom: 6 }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const id = addWireGroup(newWireGroupName, newWireGroupColor);
+                        setExpandedWireGroups((prev) => ({ ...prev, [id]: true }));
+                        setNewWireGroupName('');
+                        setAddingWireGroup(false);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="text-input"
+                        placeholder="Название группы (напр. Освещение, Котельная)..."
+                        value={newWireGroupName}
+                        onChange={(e) => setNewWireGroupName(e.target.value)}
+                        autoFocus
+                      />
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <div style={{ display: 'flex', gap: 5 }}>
+                          {['#8b5cf6', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'].map((col) => (
+                            <button
+                              key={col}
+                              type="button"
+                              onClick={() => setNewWireGroupColor(col)}
+                              style={{
+                                width: 16,
+                                height: 16,
+                                borderRadius: '50%',
+                                backgroundColor: col,
+                                border: newWireGroupColor === col ? '2px solid #fff' : 'none',
+                                cursor: 'pointer',
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <button type="submit" className="cam-btn active">
+                          Создать
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {wires.length === 0 && wireGroups.length === 0 ? (
+                    <div className="hint-line">Проводов пока нет — нажмите «Авторазводка».</div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      {resolvedWireGroups.map((grp) => {
+                        const isExpanded = Boolean(expandedWireGroups[grp.id]);
+                        const isHidden = Boolean(hiddenWireGroupIds[grp.id]);
+                        const isHighlighted = highlightedWireGroupId === grp.id;
+                        const isDropTarget = dragOverWireGroupId === grp.id;
+
+                        return (
+                          <div
+                            key={grp.id}
+                            style={{
+                              border: isDropTarget
+                                ? '1px dashed var(--accent)'
+                                : isHighlighted
+                                  ? `1px solid ${grp.color}`
+                                  : '1px solid var(--border-subtle)',
+                              borderRadius: 7,
+                              background: 'var(--bg-surface)',
+                              opacity: isHidden ? 0.52 : 1,
+                              overflow: 'hidden',
+                            }}
+                            onDragOver={(e) => {
+                              if (!draggingWireId) return;
+                              e.preventDefault();
+                              if (dragOverWireGroupId !== grp.id) setDragOverWireGroupId(grp.id);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverWireGroupId === grp.id) setDragOverWireGroupId(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const wid = draggingWireId;
+                              setDraggingWireId(null);
+                              setDragOverWireGroupId(null);
+                              if (!wid) return;
+                              assignWireToGroup(wid, grp.isCustom ? grp.id : undefined);
+                              setExpandedWireGroups((prev) => ({ ...prev, [grp.id]: true }));
+                              setToast(
+                                grp.isCustom
+                                  ? `Провод перенесён в группу «${grp.name}»`
+                                  : 'Провод возвращён в автогруппы по отключениям'
+                              );
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                padding: '6px 7px',
+                                cursor: 'pointer',
+                                userSelect: 'none',
+                              }}
+                              onClick={() =>
+                                setExpandedWireGroups((prev) => ({
+                                  ...prev,
+                                  [grp.id]: !prev[grp.id],
+                                }))
+                              }
+                            >
+                              {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                              <span
+                                style={{
+                                  width: 8,
+                                  height: 8,
+                                  borderRadius: '50%',
+                                  backgroundColor: grp.isEnergized ? grp.color : '#64748b',
+                                  flexShrink: 0,
+                                }}
+                              />
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div
+                                  style={{
+                                    fontSize: 11.5,
+                                    fontWeight: 600,
+                                    whiteSpace: 'nowrap',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                  }}
+                                  title={`${grp.name}${grp.subtitle ? ` — ${grp.subtitle}` : ''}`}
+                                >
+                                  {grp.name}
+                                </div>
+                                <div style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>
+                                  {grp.isEnergized ? 'Под напряжением' : 'Обесточена'} · {grp.wires.length} пров.
+                                </div>
+                              </div>
+
+                              {/* Quick trip/power toggle for auto-groups with a head breaker/RCD */}
+                              {grp.controlModuleId && (
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  style={{
+                                    color: grp.isControlOn ? '#22c55e' : '#ef4444',
+                                    padding: 3,
+                                  }}
+                                  title={
+                                    grp.isControlOn
+                                      ? 'Щёлкнуть аппарат: обесточить эту группу'
+                                      : 'Взвести аппарат: подать питание на группу'
+                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleModuleSwitch(grp.controlModuleId!);
+                                  }}
+                                >
+                                  <Power size={12} />
+                                </button>
+                              )}
+
+                              {/* Highlight group wires in 3D */}
+                              <button
+                                type="button"
+                                className={`icon-btn ${isHighlighted ? 'active' : ''}`}
+                                style={{ padding: 3 }}
+                                title={
+                                  isHighlighted
+                                    ? 'Снять подсветку группы в 3D'
+                                    : 'Подсветить только провода этой группы в 3D'
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setHighlightedWireGroupId((cur) =>
+                                    cur === grp.id ? null : grp.id
+                                  );
+                                }}
+                              >
+                                <Sparkles size={12} />
+                              </button>
+
+                              {/* Show / hide group wires in 3D */}
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ padding: 3 }}
+                                title={isHidden ? 'Показать провода группы в 3D' : 'Скрыть провода группы в 3D'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setHiddenWireGroupIds((prev) => ({
+                                    ...prev,
+                                    [grp.id]: !prev[grp.id],
+                                  }));
+                                }}
+                              >
+                                {isHidden ? <EyeOff size={12} /> : <Eye size={12} />}
+                              </button>
+
+                              {grp.isCustom && (
+                                <button
+                                  type="button"
+                                  className="icon-btn danger-hover"
+                                  style={{ padding: 3 }}
+                                  title="Удалить группу (провода вернутся в автогруппы)"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removeWireGroup(grp.id);
+                                  }}
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              )}
+                            </div>
+
+                            {isExpanded && (
+                              <div
+                                className="cable-list"
+                                style={{
+                                  padding: '4px 6px 6px',
+                                  borderTop: '1px solid var(--border-subtle)',
+                                  gap: 3,
+                                }}
+                              >
+                                {grp.wires.length === 0 ? (
+                                  <div className="hint-line" style={{ fontSize: 10.5, margin: 0 }}>
+                                    Перетащите провод сюда или назначьте из списка
+                                  </div>
+                                ) : (
+                                  grp.wires.map((w) => (
+                                    <div
+                                      key={w.id}
+                                      className={`cable-list-item ${selectedWireId === w.id ? 'active' : ''}`}
+                                      draggable
+                                      onDragStart={() => setDraggingWireId(w.id)}
+                                      onDragEnd={() => {
+                                        setDraggingWireId(null);
+                                        setDragOverWireGroupId(null);
+                                      }}
+                                      onClick={() => selectWire(w.id)}
+                                      onDoubleClick={() => {
+                                        selectWire(w.id);
+                                        setEditingWireId(w.id);
+                                      }}
+                                      title="Клик — выбрать · 2×клик — настроить провод · Перетащите на заголовок группы для переноса"
+                                    >
+                                      <span
+                                        className="cable-dot"
+                                        style={{ backgroundColor: w.color || WIRE_ROLE_COLORS[w.role] }}
+                                      />
+                                      <div className="cable-list-info">
+                                        <strong>
+                                          {w.kind === 'comb'
+                                            ? 'Гребёнка PIN'
+                                            : `${w.role} · ${w.material === 'al' ? 'Al' : 'Cu'} ${w.gaugeMm2}мм²`}
+                                        </strong>
+                                        <span>
+                                          {formatTerminalOwner(w.from.moduleId, w.from.terminalId)} →{' '}
+                                          {formatTerminalOwner(w.to.moduleId, w.to.terminalId)}
+                                        </span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        className="icon-btn"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          selectWire(w.id);
+                                          setEditingWireId(w.id);
+                                        }}
+                                        title="Настроить провод (марка, Cu/Al, сечение, цвет)"
+                                      >
+                                        <Sliders size={12} />
+                                      </button>
+                                      {wireGroups.length > 0 && (
+                                        <select
+                                          className="text-input"
+                                          style={{
+                                            width: 68,
+                                            padding: '1px 3px',
+                                            fontSize: 10,
+                                            height: 22,
+                                          }}
+                                          value={w.groupId ?? ''}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onChange={(e) =>
+                                            assignWireToGroup(w.id, e.target.value || undefined)
+                                          }
+                                          title="Перенести провод в группу"
+                                        >
+                                          <option value="">Авто</option>
+                                          {wireGroups.map((cg) => (
+                                            <option key={cg.id} value={cg.id}>
+                                              {cg.name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+                                      <button
+                                        type="button"
+                                        className="icon-btn danger-hover"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          removeWire(w.id);
+                                        }}
+                                        title="Удалить провод"
+                                      >
+                                        <Trash2 size={12} />
+                                      </button>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
           </div>
@@ -1829,6 +3106,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 showPlastron={showPlastron}
                 showInternalWires={showInternalWires}
                 showOutgoingCables={showOutgoingCables}
+                hiddenWireIds={hiddenWireIds}
+                highlightedWireIds={highlightedWireIds}
                 theme={theme}
                 canvasBgColor={canvasBgColor}
                 cameraPreset={elecCamPreset}
@@ -1841,14 +3120,28 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   selectModule(id);
                   if (id && rightTab !== 'testbench') setRightTab('inspector');
                 }}
+                onModuleContextMenu={(moduleId, cx, cy) => {
+                  moduleCtxHandledRef.current = true;
+                  selectModule(moduleId);
+                  setPanelCtxMenu(null);
+                  setModuleCtxMenu({ moduleId, x: cx, y: cy });
+                }}
                 onSelectWire={(id) => {
                   selectWire(id);
                   if (id) setRightTab('inspector');
                 }}
+                onOpenWireDialog={(wid) => {
+                  selectWire(wid);
+                  setEditingWireId(wid);
+                }}
                 onToggleSwitch={(id) => toggleModuleSwitch(id)}
                 onTestRcd={(id) => handleTestRcd(id)}
+                onCycleAtsPosition={(id) => handleCycleAtsPosition(id)}
+                onToggleAtsMode={handleToggleAtsMode}
+                onToggleSmartChannel={(id, chIdx) => handleToggleSmartChannel(id, chIdx)}
                 onClickTerminal={(ref) => clickTerminal(ref)}
                 onOpenCableDialog={(cid) => openCableDialog(cid)}
+                onOpenIncomingDialog={(which) => setIncomingDialogTab(which)}
                 onAddOutgoingCable={() => addOutgoingCable()}
                 onAddCableAtSlot={(side, glandSlotId) =>
                   addOutgoingCable({ exitSide: side, glandSlotId })
@@ -1864,6 +3157,35 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
               {/* Unified Viewport HUD (matching RackScene ViewportHud!) */}
               <div className="viewport-hud">
+                {modules.length === 0 && outgoingCables.length > 0 && (
+                  <div className="action-banner build" style={{ gap: 8 }}>
+                    <span>
+                      Пустой щит · заведено кабелей с плана: <strong>{outgoingCables.length}</strong>
+                    </span>
+                    <select
+                      className="text-input"
+                      style={{ width: 215, padding: '2px 6px', fontSize: 11.5, height: 26 }}
+                      value={autoBuildVendor}
+                      onChange={(e) => setAutoBuildVendor(e.target.value as AutoBuildVendor)}
+                    >
+                      {AUTO_BUILD_VENDORS.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="tool-btn primary"
+                      style={{ padding: '3px 10px', height: 26, fontSize: 11.5 }}
+                      onClick={() => autoBuildFromOutgoingCables(autoBuildVendor)}
+                    >
+                      <Sparkles size={13} />
+                      Собрать щит по кабелям
+                    </button>
+                  </div>
+                )}
+
                 {movingModuleId && (
                   <div className="action-banner build">
                     <span>
@@ -1931,8 +3253,8 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
 
                 <div className="hud-bottom-left">
                   {wiringMode
-                    ? 'ЛКМ по клемме / жиле на срезе / винту шины N/PE — проложить ПуГВ / Ctrl+Z — отмена / Esc — выйти'
-                    : 'Тянуть корпус ЛКМ — перенос по рейке / Клик тумблер или «T» — щёлкнуть / 2×ЛКМ — выбрать / Ctrl+Z, Ctrl+S, Del, Esc'}
+                    ? `ЛКМ по клемме / жиле / шине N/PE — проложить ПуГВ · ${getHotkeyLabel('undo', hotkeyOverrides)} — отмена · Esc — выйти`
+                    : buildViewportMouseHint('3d-elec', mouseConfig, hotkeyOverrides)}
                 </div>
 
                 <div className="hud-telemetry">
@@ -1967,8 +3289,176 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
             </section>
           ) : (
             <div className="elec-stage-scroll">
+              {livePanels.length > 1 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    marginBottom: 10,
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <label className="check-row" style={{ fontSize: 12, margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={showSiblingPanels2D}
+                      onChange={(e) => setShowSiblingPanels2D(e.target.checked)}
+                    />
+                    Показывать соседние щиты рядом ({livePanels.length})
+                  </label>
+                  <span className="hint-line" style={{ margin: 0 }}>
+                    Клик по соседнему щиту переключает редактирование
+                  </span>
+                </div>
+              )}
+
+              {modules.length === 0 && outgoingCables.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginBottom: 10,
+                    padding: '8px 12px',
+                    borderRadius: 8,
+                    background: 'rgba(37, 99, 235, 0.14)',
+                    border: '1px solid rgba(59, 130, 246, 0.45)',
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <span style={{ fontSize: 12 }}>
+                    Пустой щит · заведено кабелей с плана: <strong>{outgoingCables.length}</strong>
+                  </span>
+                  <select
+                    className="text-input"
+                    style={{ width: 230, padding: '3px 6px', fontSize: 11.5 }}
+                    value={autoBuildVendor}
+                    onChange={(e) => setAutoBuildVendor(e.target.value as AutoBuildVendor)}
+                  >
+                    {AUTO_BUILD_VENDORS.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="tool-btn primary"
+                    onClick={() => autoBuildFromOutgoingCables(autoBuildVendor)}
+                  >
+                    <Sparkles size={13} />
+                    Собрать щит по кабелям
+                  </button>
+                </div>
+              )}
+
               <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 20,
+                  flexWrap: 'nowrap',
+                }}
+              >
+                {livePanels.map((panelEntry) => {
+                  const isActivePanel2D = panelEntry.id === activePanelId;
+                  if (!isActivePanel2D && !showSiblingPanels2D) return null;
+
+                  if (!isActivePanel2D) {
+                    const sibEnc = panelEntry.enclosure;
+                    const sibTrackW = sibEnc.modulesPerRail * SLOT_PX;
+                    return (
+                      <div
+                        key={panelEntry.id}
+                        className={`elec-enclosure-frame ${sibEnc.kind === 'industrial-nku' ? 'nku' : ''}`}
+                        style={{
+                          opacity: 0.78,
+                          cursor: 'pointer',
+                          borderStyle: 'dashed',
+                          flexShrink: 0,
+                        }}
+                        title={`Клик — переключиться на редактирование щита ${panelEntry.code}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          selectPanel(panelEntry.id);
+                        }}
+                      >
+                        <div className="elec-enclosure-head">
+                          <div className="elec-enclosure-title">
+                            <strong>
+                              {panelEntry.code} · {sibEnc.name}
+                            </strong>
+                            <span>
+                              {sibEnc.railsCount}×{sibEnc.modulesPerRail}М = {sibEnc.totalModules}М ·{' '}
+                              {panelEntry.modules.length} апп. · {panelEntry.outgoingCables.length}{' '}
+                              каб.
+                            </span>
+                          </div>
+                          <span className="mono-badge">Клик — открыть</span>
+                        </div>
+
+                        {Array.from({ length: sibEnc.railsCount }, (_, rIdx) => {
+                          const rMods = panelEntry.modules
+                            .filter((m) => m.railIndex === rIdx)
+                            .sort((a, b) => a.slotM - b.slotM);
+                          return (
+                            <div key={`${panelEntry.id}-rail-${rIdx}`} className="elec-rail-block">
+                              <div className="elec-rail-meta">
+                                <span>DIN-рейка #{rIdx + 1}</span>
+                                <span>{sibEnc.modulesPerRail}М</span>
+                              </div>
+                              <div
+                                className="elec-rail-track"
+                                style={{ width: `${sibTrackW}px` }}
+                              >
+                                <div className="elec-din-metal-bar" />
+                                {rMods.map((mod) => {
+                                  const tpl = resolveDinTemplate(mod.templateId);
+                                  if (!tpl) return null;
+                                  const wPx = tpl.widthM * SLOT_PX - 4;
+                                  const leftPx = mod.slotM * SLOT_PX + 2;
+                                  return (
+                                    <div
+                                      key={mod.id}
+                                      className="elec-din-module"
+                                      style={{
+                                        left: `${leftPx}px`,
+                                        width: `${wPx}px`,
+                                        backgroundColor: tpl.bodyColor,
+                                        pointerEvents: 'none',
+                                      }}
+                                    >
+                                      <div
+                                        className="elec-mod-phase-bar"
+                                        style={{ backgroundColor: PHASE_COLORS[mod.phase] }}
+                                      />
+                                      <div className="elec-mod-vendor-row">
+                                        <span>{tpl.vendor.slice(0, 6)}</span>
+                                        <span>{mod.phase}</span>
+                                      </div>
+                                      <div className="elec-mod-rating">{tpl.shortName}</div>
+                                      <div className="elec-mod-label">{mod.label}</div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+
+                  return (
+              <div
+                key={panelEntry.id}
                 className={`elec-enclosure-frame ${enclosure.kind === 'industrial-nku' ? 'nku' : ''}`}
+                style={{ flexShrink: 0 }}
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="elec-enclosure-head">
@@ -1989,11 +3479,35 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </span>
                 </div>
 
-                {/* Top Bar in 2D: Incoming Feeder Badge + Configurable Outgoing Cables + "+" Button */}
+                {/* Top Bar in 2D: Clickable Incoming Feeder Badge(s) + Configurable Outgoing Cables + "+" Button */}
                 <div className="elec-2d-cables-bar">
-                  <span className="elec-3d-feed-tag">
-                    ВВОД {enclosure.supplyType === '3p-400' ? '380В (5ж)' : enclosure.earthing === 'tn-c' ? '230В (2ж)' : '230В (3ж)'}
-                  </span>
+                  <button
+                    type="button"
+                    className="elec-3d-feed-tag"
+                    style={{ cursor: 'pointer' }}
+                    title="Клик — редактировать вводной кабель (Cu/Al, марка, сечение, верх/низ)"
+                    onClick={() => setIncomingDialogTab('main')}
+                  >
+                    {hasAts ? 'ВВОД 1 ' : 'ВВОД '}
+                    {enclosure.supplyType === '3p-400' ? '380В' : '230В'} ·{' '}
+                    {(enclosure.incomingCableMaterial ?? 'cu') === 'al' ? 'Al' : 'Cu'}{' '}
+                    {enclosure.incomingCableMm2}мм²
+                  </button>
+                  {hasAts && (
+                    <button
+                      type="button"
+                      className="elec-3d-feed-tag"
+                      style={{ background: '#0f766e', borderColor: '#2dd4bf', cursor: 'pointer' }}
+                      title="Клик — редактировать резервный ввод 2 (АВР)"
+                      onClick={() => setIncomingDialogTab('reserve')}
+                    >
+                      ВВОД 2 ({enclosure.atsReserveKind === 'generator' ? 'ГЕН' : 'РЕЗ'}) ·{' '}
+                      {(enclosure.reserveCableMaterial ?? enclosure.incomingCableMaterial ?? 'cu') === 'al'
+                        ? 'Al'
+                        : 'Cu'}{' '}
+                      {enclosure.reserveCableMm2 ?? enclosure.incomingCableMm2}мм²
+                    </button>
+                  )}
                   {outgoingCables.map((cab) => {
                     const activeW = cab.appliances
                       .filter((a) => a.active)
@@ -2151,6 +3665,14 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                                 e.stopPropagation();
                                 selectModule(mod.id);
                               }}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                moduleCtxHandledRef.current = true;
+                                selectModule(mod.id);
+                                setPanelCtxMenu(null);
+                                setModuleCtxMenu({ moduleId: mod.id, x: e.clientX, y: e.clientY });
+                              }}
                               title={`${mod.label} (${tpl.name})`}
                             >
                               {tpl.kind === 'blank' ? (
@@ -2256,6 +3778,9 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </div>
                 </div>
               </div>
+                  );
+                })}
+              </div>
               {statusToast && <div className="toast-pill">{statusToast}</div>}
             </div>
           )}
@@ -2299,21 +3824,139 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </strong>
                 </div>
 
+                {hasAts && (
+                  <div className="elec-tb-circuit-box" style={{ gap: 6 }}>
+                    <div className="elec-tb-sublabel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>Пульт АВР (2 ввода)</span>
+                      <strong style={{ color: sim.ats.activeSource === 0 ? '#ef4444' : '#22c55e' }}>
+                        {sim.ats.activeSource === 1
+                          ? 'Активен: Ввод 1'
+                          : sim.ats.activeSource === 2
+                            ? 'Активен: Ввод 2'
+                            : 'ОТКЛ (0)'}
+                      </strong>
+                    </div>
+                    <div className="segmented full">
+                      <button
+                        type="button"
+                        className={`seg-btn ${(enclosure.atsMode ?? 'auto') === 'auto' ? 'active' : ''}`}
+                        onClick={() => {
+                          if ((enclosure.atsMode ?? 'auto') !== 'auto') handleToggleAtsMode();
+                        }}
+                      >
+                        Режим: АВТО
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-btn ${enclosure.atsMode === 'manual' ? 'active' : ''}`}
+                        onClick={() => {
+                          if (enclosure.atsMode !== 'manual') handleToggleAtsMode();
+                        }}
+                      >
+                        Режим: РУЧНОЙ
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.3 }}>
+                      {sim.ats.statusText}
+                    </div>
+                    <div style={{ fontSize: 10.5, fontWeight: 600 }}>Ввод 1 (Основная сеть):</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                      {(
+                        [
+                          ['ok', 'Норма'],
+                          ['blackout', 'Пропал (0В)'],
+                          ['undervoltage', 'Просадка'],
+                          ['phase-loss', 'Обрыв фазы'],
+                        ] as [AtsInputFault, string][]
+                      ).map(([f, lbl]) => (
+                        <button
+                          key={`in1-${f}`}
+                          type="button"
+                          className={`cam-btn ${sim.ats.input1Status === f ? 'active' : ''}`}
+                          onClick={() => handleSetAtsInputFault(1, f)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ fontSize: 10.5, fontWeight: 600 }}>
+                      Ввод 2 ({enclosure.atsReserveKind === 'generator' ? 'Генератор' : 'Резерв'}):
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                      <button
+                        type="button"
+                        className={`cam-btn ${sim.ats.input2Status === 'ok' ? 'active' : ''}`}
+                        onClick={() => handleSetAtsInputFault(2, 'ok')}
+                      >
+                        Готов / Норма
+                      </button>
+                      <button
+                        type="button"
+                        className={`cam-btn ${sim.ats.input2Status === 'blackout' ? 'active' : ''}`}
+                        onClick={() => handleSetAtsInputFault(2, 'blackout')}
+                      >
+                        Нет питания (0В)
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="field">
-                  <label>Линия для подключения приборов</label>
+                  <label>Режим тестирования</label>
+                  <div className="segmented full">
+                    <button
+                      type="button"
+                      className={`seg-btn ${(sim.scope ?? 'single') === 'single' ? 'active' : ''}`}
+                      onClick={() => handleSetTestScope('single')}
+                    >
+                      Точечный (элемент)
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${(sim.scope ?? 'single') === 'panel' ? 'active' : ''}`}
+                      onClick={() => handleSetTestScope('panel')}
+                    >
+                      Весь щит
+                    </button>
+                  </div>
+                  <div className="hint-line" style={{ marginTop: 4 }}>
+                    {(sim.scope ?? 'single') === 'single'
+                      ? 'Нагрузка подаётся только на выбранный аппарат. Вводной сработает, если ток превысит его уставку или не сработает групповой.'
+                      : 'Суммируются все активные приборы и отходящие кабели по всем фазам щита.'}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Тестируемый элемент (или клик в 3D/2D)</label>
                   <select
                     className="text-input"
                     value={activeTestCircuitId ?? ''}
-                    onChange={(e) => selectModule(e.target.value || null)}
+                    onChange={(e) => {
+                      const id = e.target.value || null;
+                      selectModule(id);
+                      setSim((prev) => ({ ...prev, targetModuleId: id }));
+                    }}
                   >
                     {circuitModules.map((m) => {
                       const tpl = resolveDinTemplate(m.templateId);
                       const a = sim.liveCurrentA[m.id] ?? 0;
                       const t = sim.cableTempC[m.id] ?? 24;
+                      const isIn = m.id === inputBreakerMod?.id;
+                      const roleTag = isIn
+                        ? '[Ввод] '
+                        : tpl?.kind === 'rcd'
+                          ? '[УЗО] '
+                          : tpl?.kind === 'voltage-relay'
+                            ? '[РКН] '
+                            : tpl?.kind === 'load-switch'
+                              ? '[Рубильник] '
+                              : '';
                       return (
                         <option key={m.id} value={m.id}>
-                          {m.label} ({tpl?.shortName} · {m.cableMm2 ?? 2.5}мм²)
-                          {a > 0 ? ` — ${a}А / ${t.toFixed(0)}°C` : ''}
+                          {roleTag}
+                          {m.sysCode ? `${m.sysCode} · ` : ''}
+                          {m.label} ({tpl?.shortName})
+                          {!m.isOn ? ' [ОТКЛ]' : a > 0 ? ` — ${a}А / ${t.toFixed(0)}°C` : ''}
                         </option>
                       );
                     })}
@@ -2325,23 +3968,43 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                     const mod = modules.find((m) => m.id === activeTestCircuitId);
                     const tpl = mod ? resolveDinTemplate(mod.templateId) : null;
                     if (!mod || !tpl) return null;
+                    const isInputTarget = mod.id === inputBreakerMod?.id;
+                    const isBreaker = tpl.kind === 'mcb' || tpl.kind === 'rcbo';
+                    const ratedA =
+                      tpl.ratedA ?? (isInputTarget ? enclosure.incomingBreakerA : 16);
+                    const magMult =
+                      tpl.curve === 'B' ? 3.5 : tpl.curve === 'D' ? 12 : 6.5;
+                    const linkedCab = outgoingCables.find((c) => c.linkedModuleId === mod.id);
+                    const cabMm2 = isInputTarget
+                      ? enclosure.incomingCableMm2
+                      : linkedCab?.gaugeMm2 ?? mod.cableMm2 ?? 2.5;
+                    const cabMat = isInputTarget
+                      ? enclosure.incomingCableMaterial ?? 'cu'
+                      : linkedCab?.material ?? mod.cableMaterial ?? 'cu';
                     const plugged = sim.lineAppliances[mod.id] ?? [];
+                    const manualA = (sim.manualTestCurrentA ?? {})[mod.id] ?? 0;
                     const liveA = sim.liveCurrentA[mod.id] ?? 0;
                     const therm = sim.thermalTripPct[mod.id] ?? 0;
                     const tempC = sim.cableTempC[mod.id] ?? 24;
                     const reason = sim.tripReason[mod.id];
+                    const sliderMaxA = Math.max(80, Math.round(ratedA * (tpl.curve === 'B' ? 4.5 : 8)));
+                    const approxKw = ((manualA * (tpl.poles >= 3 ? Math.sqrt(3) * 400 : 230)) / 1000).toFixed(1);
 
                     return (
                       <div className="elec-tb-circuit-box">
                         <div className="elec-tb-metrics">
                           <div>
-                            <span>Ток линии</span>
+                            <span>Ток аппарата</span>
                             <strong>
-                              {liveA} А / {tpl.ratedA ?? 16} А
+                              {liveA} А / {ratedA} А
                             </strong>
                           </div>
                           <div>
-                            <span>Т кабеля ({mod.cableMm2 ?? 2.5}мм²)</span>
+                            <span>
+                              {isBreaker || isInputTarget
+                                ? `Кабель (${cabMat === 'al' ? 'Al' : 'Cu'} ${cabMm2}мм²)`
+                                : 'Нагрев контактов'}
+                            </span>
                             <strong
                               style={{
                                 color:
@@ -2352,22 +4015,128 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                             </strong>
                           </div>
                         </div>
-                        <div className="elec-tb-bar-wrap">
-                          <span>
-                            Прогрев расцепителя ({tpl.curve ?? 'C'}): {Math.round(therm)}%
-                          </span>
-                          <div className="audit-bar-track">
-                            <div
-                              className={`audit-bar-fill ${therm >= 75 ? 'overload' : therm >= 40 ? 'warning' : 'ok'}`}
-                              style={{ width: `${Math.min(100, therm)}%` }}
-                            />
+
+                        {isBreaker ? (
+                          <div className="elec-tb-bar-wrap">
+                            <span>
+                              Прогрев расцепителя ({tpl.curve ?? 'C'}): {Math.round(therm)}%
+                            </span>
+                            <div className="audit-bar-track">
+                              <div
+                                className={`audit-bar-fill ${therm >= 75 ? 'overload' : therm >= 40 ? 'warning' : 'ok'}`}
+                                style={{ width: `${Math.min(100, therm)}%` }}
+                              />
+                            </div>
                           </div>
-                        </div>
-                        {!mod.isOn && reason && (
-                          <div className="elec-tb-trip-note">{reason}</div>
+                        ) : (
+                          <div className="hint-line">
+                            У этого аппарата нет теплового расцепителя — при перегрузке сработает вышестоящий вводной автомат (или перегреются контакты).
+                          </div>
                         )}
 
-                        <div className="elec-tb-sublabel">Включить прибор в эту линию:</div>
+                        {!mod.isOn && (
+                          <div className="elec-tb-trip-note" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <span>{reason ?? 'Аппарат отключён (положение O)'}</span>
+                            <button
+                              type="button"
+                              className="cam-btn"
+                              onClick={() => toggleModuleSwitch(mod.id)}
+                            >
+                              Взвести
+                            </button>
+                          </div>
+                        )}
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 4, borderTop: '1px solid var(--border)' }}>
+                          <div className="elec-tb-sublabel" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>Прогрузка током:</span>
+                            <strong>
+                              {manualA} А (~{approxKw} кВт)
+                            </strong>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={sliderMaxA}
+                            step={0.5}
+                            value={Math.min(sliderMaxA, manualA)}
+                            onChange={(e) =>
+                              handleSetManualCurrent(mod.id, Number(e.target.value))
+                            }
+                          />
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 4 }}>
+                            <button
+                              type="button"
+                              className={`cam-btn ${manualA === 0 ? 'active' : ''}`}
+                              onClick={() => handleSetManualCurrent(mod.id, 0, 'Сброс нагрузки')}
+                            >
+                              0 А
+                            </button>
+                            <button
+                              type="button"
+                              className="cam-btn"
+                              onClick={() =>
+                                handleSetManualCurrent(mod.id, ratedA, 'Номинал 1.0×Iн')
+                              }
+                            >
+                              1.0×
+                            </button>
+                            <button
+                              type="button"
+                              className="cam-btn"
+                              onClick={() =>
+                                handleSetManualCurrent(
+                                  mod.id,
+                                  Math.round(ratedA * 1.45 * 10) / 10,
+                                  'Тепловой перегруз 1.45×Iн'
+                                )
+                              }
+                            >
+                              1.45×
+                            </button>
+                            <button
+                              type="button"
+                              className="cam-btn"
+                              onClick={() =>
+                                handleSetManualCurrent(
+                                  mod.id,
+                                  Math.round(ratedA * 2.5 * 10) / 10,
+                                  'Сильный перегруз 2.5×Iн'
+                                )
+                              }
+                            >
+                              2.5×
+                            </button>
+                            {tpl.kind === 'rcd' ? (
+                              <button
+                                type="button"
+                                className="cam-btn"
+                                onClick={handleInjectLeakage}
+                                title="УЗО отключается от тока утечки, а не от перегрузки"
+                              >
+                                30 мА
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="cam-btn"
+                                onClick={() =>
+                                  handleSetManualCurrent(
+                                    mod.id,
+                                    Math.ceil(ratedA * magMult),
+                                    `Отсечка ${magMult}×Iн`
+                                  )
+                                }
+                              >
+                                {magMult}×
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="elec-tb-sublabel" style={{ paddingTop: 4, borderTop: '1px solid var(--border)' }}>
+                          Или подключить бытовые приборы:
+                        </div>
                         <div className="elec-appliance-grid">
                           {APPLIANCE_PRESETS.slice(0, 8).map((ap) => (
                             <button
@@ -2409,6 +4178,56 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                       </div>
                     );
                   })()}
+
+                {(() => {
+                  const trippedMods = modules.filter(
+                    (m) => (!m.isOn && sim.tripReason[m.id]) || sim.fireAlarmModuleIds.includes(m.id)
+                  );
+                  if (trippedMods.length === 0) return null;
+                  return (
+                    <div className="field">
+                      <label>Сработавшие / перегретые аппараты ({trippedMods.length})</label>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {trippedMods.map((tm) => (
+                            <div
+                              key={`trip-${tm.id}`}
+                              className="elec-tb-trip-note"
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 6,
+                                cursor: 'pointer',
+                              }}
+                              onClick={() => {
+                                selectModule(tm.id);
+                                setSim((prev) => ({ ...prev, targetModuleId: tm.id }));
+                              }}
+                            >
+                              <span>
+                                <strong>{tm.label}:</strong>{' '}
+                                {!tm.isOn && sim.tripReason[tm.id]
+                                  ? sim.tripReason[tm.id]
+                                  : `Перегрев ${(sim.cableTempC[tm.id] ?? 0).toFixed(0)}°C`}
+                              </span>
+                              {!tm.isOn && (
+                                <button
+                                  type="button"
+                                  className="cam-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleModuleSwitch(tm.id);
+                                  }}
+                                >
+                                  Вкл
+                                </button>
+                              )}
+                            </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="field">
                   <label>Аварийные стресс-тесты в 1 клик</label>
@@ -2498,6 +4317,15 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                 <div className="action-stack">
                   <button
                     type="button"
+                    className="tool-btn primary"
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    onClick={() => setEditingWireId(selectedWire.id)}
+                  >
+                    <Sliders size={14} />
+                    Настроить провод (Cu/Al, сечение, цвет)
+                  </button>
+                  <button
+                    type="button"
                     className="danger-btn"
                     onClick={() => removeWire(selectedWire.id)}
                   >
@@ -2512,17 +4340,84 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
               </div>
             ) : selectedModule && selectedTemplate ? (
               <>
-                <div className="field">
-                  <label>Подпись на пластрон</label>
-                  <input
-                    type="text"
-                    className="text-input"
-                    value={selectedModule.label}
-                    onChange={(e) =>
-                      updateModule(selectedModule.id, { label: e.target.value })
-                    }
-                  />
+                <div className="elec-row-2">
+                  <div className="field">
+                    <label>Подпись на пластрон</label>
+                    <input
+                      type="text"
+                      className="text-input"
+                      value={selectedModule.label}
+                      onChange={(e) =>
+                        updateModule(selectedModule.id, { label: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Шильдик (код)</label>
+                    <input
+                      type="text"
+                      className="text-input"
+                      placeholder="QF1 / A1..."
+                      value={selectedModule.sysCode ?? ''}
+                      onChange={(e) =>
+                        updateModule(selectedModule.id, { sysCode: e.target.value || undefined })
+                      }
+                    />
+                  </div>
                 </div>
+
+                {(selectedTemplate.kind === 'ats' || selectedTemplate.kind === 'transfer-switch') && (
+                  <div className="field">
+                    <label>Положение переключателя (I – 0 – II)</label>
+                    <div className="segmented full">
+                      {(
+                        [
+                          [1, 'I · Ввод 1'],
+                          [0, '0 · Откл'],
+                          [2, 'II · Ввод 2'],
+                        ] as [0 | 1 | 2, string][]
+                      ).map(([posVal, lbl]) => (
+                        <button
+                          key={posVal}
+                          type="button"
+                          className={`seg-btn ${(selectedModule.atsManualPosition ?? 1) === posVal ? 'active' : ''}`}
+                          onClick={() => {
+                            if (selectedTemplate.kind === 'ats') {
+                              updateEnclosure({ atsMode: 'manual' });
+                            }
+                            updateModule(selectedModule.id, {
+                              atsManualPosition: posVal,
+                              isOn: posVal !== 0,
+                            });
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(selectedTemplate.kind === 'smart-relay' ||
+                  selectedTemplate.kind === 'smart-controller') && (
+                  <div className="field">
+                    <label>Каналы / LED (клик — переключить)</label>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {(selectedModule.smartChannelsOn ?? [true, true, false, true]).map(
+                        (on, idx) => (
+                          <button
+                            key={`ch-${idx}`}
+                            type="button"
+                            className={`cam-btn ${on ? 'active' : ''}`}
+                            onClick={() => handleToggleSmartChannel(selectedModule.id, idx)}
+                          >
+                            K{idx + 1}: {on ? 'ON' : 'OFF'}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="field">
                   <label>Модель</label>
@@ -2550,11 +4445,53 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                   </div>
                 )}
 
-                {(selectedTemplate.kind === 'mcb' || selectedTemplate.kind === 'rcbo') && (
+                {(selectedTemplate.kind === 'mcb' || selectedTemplate.kind === 'rcbo') && (() => {
+                  const modMat: ConductorMaterial = selectedModule.cableMaterial ?? 'cu';
+                  const modType: CableBrandType =
+                    selectedModule.cableType ?? (modMat === 'al' ? 'AVVGng-LS' : 'VVGng-LS');
+                  return (
                   <>
                     <div className="elec-row-2">
                       <div className="field">
-                        <label>Кабель (мм²)</label>
+                        <label>Материал кабеля</label>
+                        <select
+                          className="text-input"
+                          value={modMat}
+                          onChange={(e) => {
+                            const nextMat = e.target.value as ConductorMaterial;
+                            updateModule(selectedModule.id, {
+                              cableMaterial: nextMat,
+                              cableType: CABLE_TYPES_BY_MATERIAL[nextMat][0],
+                            });
+                          }}
+                        >
+                          <option value="cu">Медь (Cu)</option>
+                          <option value="al">Алюминий (Al)</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Марка</label>
+                        <select
+                          className="text-input"
+                          value={modType}
+                          onChange={(e) =>
+                            updateModule(selectedModule.id, {
+                              cableType: e.target.value as CableBrandType,
+                            })
+                          }
+                        >
+                          {CABLE_TYPES_BY_MATERIAL[modMat].map((ct) => (
+                            <option key={ct} value={ct}>
+                              {ct}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="elec-row-2">
+                      <div className="field">
+                        <label>Кабель ({modMat === 'al' ? 'Al' : 'Cu'} мм²)</label>
                         <select
                           className="text-input"
                           value={selectedModule.cableMm2 ?? 2.5}
@@ -2564,9 +4501,9 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                             })
                           }
                         >
-                          {[1.5, 2.5, 4, 6, 10].map((s) => (
+                          {STANDARD_CABLE_GAUGES.map((s) => (
                             <option key={s} value={s}>
-                              {s} мм² (≤{maxBreakerForCopperCable(s)}А)
+                              {s} мм² (≤{maxBreakerForCable(s, modMat)}А)
                             </option>
                           ))}
                         </select>
@@ -2589,6 +4526,21 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                         />
                       </div>
                     </div>
+
+                    {modMat === 'al' && (
+                      <label className="check-row" style={{ fontSize: 11.5 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedModule.hasCuAlAdapter)}
+                          onChange={(e) =>
+                            updateModule(selectedModule.id, {
+                              hasCuAlAdapter: e.target.checked,
+                            })
+                          }
+                        />
+                        Переходник Al–Cu (клемма с пастой / ГАМ)
+                      </label>
+                    )}
 
                     {selectedTemplate.kind === 'mcb' && rcdList.length > 0 && (
                       <div className="field">
@@ -2640,7 +4592,7 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
                       </label>
                     </div>
                   </>
-                )}
+                );})()}
 
                 {selectedTemplate.kind === 'rcd' && (
                   <div className="field">
@@ -2857,23 +4809,148 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         </aside>
         );
 
+        const elecBgContextItems: ContextMenuNode[] = [
+          {
+            kind: 'action',
+            prefId: 'common.copy',
+            label: 'Копировать',
+            shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+            icon: <Copy size={13} />,
+            disabled: !selectedModuleId || !modules.some((m) => m.id === selectedModuleId),
+            onClick: () => {
+              if (!selectedModuleId) return;
+              setElecClipboard([selectedModuleId]);
+              const m = modules.find((x) => x.id === selectedModuleId);
+              setToast(`Скопировано: ${m?.label ?? 'модуль'}`);
+            },
+          },
+          {
+            kind: 'action',
+            prefId: 'common.paste',
+            label:
+              elecClipboardModuleIds.length > 1
+                ? `Вставить (${elecClipboardModuleIds.length})`
+                : 'Вставить',
+            shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+            icon: <ClipboardPaste size={13} />,
+            disabled: elecClipboardModuleIds.length === 0,
+            onClick: () => {
+              for (const id of elecClipboardModuleIds) duplicateModule(id);
+            },
+          },
+          { kind: 'separator' },
+          {
+            kind: 'action',
+            prefId: 'common.undo',
+            label: 'Отменить',
+            shortcut: getHotkeyLabel('undo', hotkeyOverrides),
+            icon: <Undo2 size={13} />,
+            disabled: !canUndo,
+            onClick: () => undo(),
+          },
+          {
+            kind: 'action',
+            prefId: 'common.redo',
+            label: 'Повторить',
+            shortcut: getHotkeyLabel('redo', hotkeyOverrides),
+            icon: <Redo2 size={13} />,
+            disabled: !canRedo,
+            onClick: () => redo(),
+          },
+          {
+            kind: 'action',
+            prefId: 'common.save',
+            label: 'Сохранить проект',
+            shortcut: getHotkeyLabel('save', hotkeyOverrides),
+            icon: <Save size={13} />,
+            onClick: () => onManualSave(),
+          },
+          { kind: 'separator' },
+          {
+            kind: 'submenu',
+            id: 'elec-view',
+            prefId: 'group.view',
+            label: 'Вид и щит',
+            icon: <Eye size={13} />,
+            children: [
+              {
+                kind: 'action',
+                label: 'Режим: 3D Щит',
+                checked: viewMode === '3d',
+                onClick: () => setViewMode('3d'),
+              },
+              {
+                kind: 'action',
+                label: 'Режим: 2D Схема',
+                checked: viewMode === '2d',
+                onClick: () => setViewMode('2d'),
+              },
+              {
+                kind: 'action',
+                label: 'Открыть Тест-стенд',
+                checked: rightTab === 'testbench',
+                onClick: () => setRightTab('testbench'),
+              },
+              { kind: 'separator' },
+              {
+                kind: 'action',
+                label: 'Дверца корпуса',
+                checked: showDoor,
+                keepOpen: true,
+                onClick: () => setShowDoor((v) => !v),
+              },
+              {
+                kind: 'action',
+                label: 'Пластрон (защитная крышка)',
+                checked: showPlastron,
+                keepOpen: true,
+                onClick: () => setShowPlastron((v) => !v),
+              },
+              {
+                kind: 'action',
+                label: 'Внутренние перемычки ПуГВ',
+                checked: showInternalWires,
+                keepOpen: true,
+                onClick: () => setShowInternalWires((v) => !v),
+              },
+              { kind: 'separator' },
+              {
+                kind: 'action',
+                label: 'Перенести все кабели вниз',
+                onClick: () => moveAllCablesToSide('bottom'),
+              },
+              {
+                kind: 'action',
+                label: 'Перенести все кабели вверх',
+                onClick: () => moveAllCablesToSide('top'),
+              },
+            ],
+          },
+        ];
+
         return (
           <DockWorkspaceLayout
             layoutKey="electrical"
             className="elec-workspace"
             defaultColumnWidthPx={288}
             contextMenu={panelCtxMenu}
+            contextMenuItems={elecBgContextItems}
             onCloseContextMenu={() => setPanelCtxMenu(null)}
             onMouseDown={(e) => {
               if (e.button === 2) rmbPosRef.current = { x: e.clientX, y: e.clientY };
             }}
             onContextMenu={(e) => {
+              if (moduleCtxHandledRef.current) {
+                moduleCtxHandledRef.current = false;
+                return;
+              }
               const st = rmbPosRef.current;
               rmbPosRef.current = null;
               if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 6) return;
               const target = e.target as HTMLElement | null;
-              if (target?.closest('input, textarea, select')) return;
+              if (target?.closest('.ctx-menu, input, textarea, select')) return;
               e.preventDefault();
+              setModuleCtxMenu(null);
               setPanelCtxMenu({ x: e.clientX, y: e.clientY });
             }}
             panels={[
@@ -2923,6 +5000,133 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
           >
             {elecCenterStage}
           </DockWorkspaceLayout>
+        );
+      })()}
+
+      {/* Cascade Right-Click Context Menu for 3D DIN Modules */}
+      {moduleCtxMenu && (() => {
+        const mod = modules.find((m) => m.id === moduleCtxMenu.moduleId);
+        const tpl = mod ? resolveDinTemplate(mod.templateId) : null;
+        if (!mod || !tpl) return null;
+        const hasToggle =
+          tpl.kind === 'mcb' ||
+          tpl.kind === 'rcd' ||
+          tpl.kind === 'rcbo' ||
+          tpl.kind === 'load-switch';
+        const isRcdKind = tpl.kind === 'rcd' || tpl.kind === 'rcbo';
+        const modWires = wires.filter(
+          (w) => w.from.moduleId === mod.id || w.to.moduleId === mod.id
+        );
+
+        const modItems: ContextMenuNode[] = [
+          {
+            kind: 'action',
+            prefId: 'common.copy',
+            label: 'Копировать',
+            shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+            icon: <Copy size={13} />,
+            onClick: () => {
+              setElecClipboard([mod.id]);
+              setToast(`Скопировано: ${mod.label}`);
+            },
+          },
+          {
+            kind: 'action',
+            prefId: 'common.paste',
+            label:
+              elecClipboardModuleIds.length > 1
+                ? `Вставить (${elecClipboardModuleIds.length})`
+                : 'Вставить',
+            shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+            icon: <ClipboardPaste size={13} />,
+            disabled: elecClipboardModuleIds.length === 0,
+            onClick: () => {
+              for (const id of elecClipboardModuleIds) duplicateModule(id);
+            },
+          },
+          { kind: 'separator' },
+        ];
+        if (hasToggle) {
+          modItems.push({
+            kind: 'action',
+            prefId: 'elec.toggleBreaker',
+            label: mod.isOn ? 'Выключить тумблер (OFF)' : 'Включить тумблер (ON)',
+            icon: <Power size={13} />,
+            variant: 'primary',
+            onClick: () => toggleModuleSwitch(mod.id),
+          });
+        }
+        if (isRcdKind) {
+          modItems.push({
+            kind: 'action',
+            prefId: 'elec.testRcd',
+            label: 'Нажать ТЕСТ УЗО («T»)',
+            icon: <Zap size={13} />,
+            onClick: () => handleTestRcd(mod.id),
+          });
+        }
+        modItems.push(
+          {
+            kind: 'action',
+            prefId: 'elec.duplicate',
+            label: 'Дублировать на рейку',
+            shortcut: getHotkeyLabel('duplicate', hotkeyOverrides),
+            icon: <Copy size={13} />,
+            onClick: () => duplicateModule(mod.id),
+          },
+          {
+            kind: 'action',
+            prefId: 'elec.delete',
+            label: 'Удалить модуль',
+            shortcut: getHotkeyLabel('delete', hotkeyOverrides),
+            icon: <Trash2 size={13} />,
+            variant: 'danger',
+            onClick: () => removeModule(mod.id),
+          },
+          { kind: 'separator' },
+          {
+            kind: 'submenu',
+            id: 'elec-mod-wires',
+            prefId: 'group.elec.wires',
+            label: 'Цепи и провода',
+            icon: <Cable size={13} />,
+            children: [
+              {
+                kind: 'action',
+                prefId: 'elec.selectInspect',
+                label: 'Показать цепь и свойства',
+                icon: <PanelRightOpen size={13} />,
+                onClick: () => {
+                  selectModule(mod.id);
+                  setRightTab('inspector');
+                },
+              },
+              {
+                kind: 'action',
+                prefId: 'elec.disconnectWires',
+                label: `Снять провода модуля (${modWires.length})`,
+                icon: <Unplug size={13} />,
+                disabled: modWires.length === 0,
+                onClick: () => {
+                  for (const w of modWires) removeWire(w.id);
+                  setToast(`Снято проводов с «${mod.label}»: ${modWires.length}`);
+                },
+              },
+            ],
+          },
+          buildWorkspacePanelsSubmenu('electrical'),
+          { kind: 'separator' },
+          buildOpenSettingsAction('electrical')
+        );
+
+        return (
+          <CascadeContextMenu
+            x={moduleCtxMenu.x}
+            y={moduleCtxMenu.y}
+            header={{ title: mod.label, subtitle: tpl.shortName }}
+            items={modItems}
+            onClose={() => setModuleCtxMenu(null)}
+          />
         );
       })()}
 
@@ -3084,14 +5288,50 @@ export const ElectricalWorkspace: React.FC<ElectricalWorkspaceProps> = ({
         onClose={() => setEstimateModalOpen(false)}
       />
 
+      <IncomingCableDialog
+        openTab={incomingDialogTab}
+        hasAts={hasAts}
+        enclosure={enclosure}
+        hasBimetallicTerminal={hasBimetallicTerminal}
+        onSwitchTab={(tab) => setIncomingDialogTab(tab)}
+        onUpdateEnclosure={updateEnclosure}
+        onSetIncomingSide={setIncomingEntrySide}
+        onMoveAllCables={moveAllCablesToSide}
+        onClose={() => setIncomingDialogTab(null)}
+      />
+
       <OutgoingCableDialog
         cable={editingCable}
         assignedSlot={editingCable ? glandLayout.cableToSlot.get(editingCable.id) ?? null : null}
         enclosure={enclosure}
         modules={modules}
+        otherPanels={transferPanelOptions}
+        onTransferToPanel={handleTransferCable}
         onUpdate={updateOutgoingCable}
         onRemove={removeOutgoingCable}
         onClose={() => openCableDialog(null)}
+      />
+
+      <WireEditDialog
+        wire={editingWire}
+        fromLabel={
+          editingWire
+            ? formatTerminalOwner(editingWire.from.moduleId, editingWire.from.terminalId)
+            : ''
+        }
+        toLabel={
+          editingWire
+            ? formatTerminalOwner(editingWire.to.moduleId, editingWire.to.terminalId)
+            : ''
+        }
+        wireGroups={wireGroups}
+        recommendedMinMm2={audit.minInternalWireMm2}
+        onUpdate={updateWire}
+        onDelete={(wid) => {
+          removeWire(wid);
+          setEditingWireId(null);
+        }}
+        onClose={() => setEditingWireId(null)}
       />
 
       <ElectricalHelpModal

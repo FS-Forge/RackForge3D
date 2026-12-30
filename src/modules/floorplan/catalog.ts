@@ -1,3 +1,7 @@
+import {
+  type CustomFloorplanDeviceSpec,
+  useWorkspacePrefsStore,
+} from '../../store/useWorkspacePrefsStore';
 import { FloorplanItemCategory, FloorplanItemTemplate } from './types';
 
 export const FLOORPLAN_CATEGORY_LABELS: Record<FloorplanItemCategory, string> = {
@@ -408,7 +412,7 @@ export const FLOORPLAN_CATALOG: FloorplanItemTemplate[] = [
     cableSpec: '2×UTP Cat6',
     wallAttached: true,
     isSocketBlockable: true,
-    accentColor: '#38bdf8',
+    accentColor: '#e2e8f0',
     description: 'Двойная информационная розетка RJ-45 рабочего места (стыкуется в блок).',
   },
   {
@@ -429,7 +433,7 @@ export const FLOORPLAN_CATALOG: FloorplanItemTemplate[] = [
     cableSpec: 'UTP Cat6',
     wallAttached: true,
     isSocketBlockable: true,
-    accentColor: '#0284c7',
+    accentColor: '#cbd5e1',
     description: 'Одинарная информационная розетка RJ-45 (стыкуется в блок).',
   },
   {
@@ -450,7 +454,7 @@ export const FLOORPLAN_CATALOG: FloorplanItemTemplate[] = [
     cableSpec: 'UTP Cat5e/6 (PoE)',
     defaultCamRangeM: 6.0,
     defaultCamFovDeg: 86,
-    accentColor: '#8b5cf6',
+    accentColor: '#2563eb',
     description: 'Купольная IP-камера с процедурным расчётом препятствий (стен и стекла).',
   },
   {
@@ -472,7 +476,7 @@ export const FLOORPLAN_CATALOG: FloorplanItemTemplate[] = [
     wallAttached: true,
     defaultCamRangeM: 8.5,
     defaultCamFovDeg: 68,
-    accentColor: '#7c3aed',
+    accentColor: '#1d4ed8',
     description: 'Цилиндрическая IP-камера с направленным сектором обзора и учётом стен.',
   },
   {
@@ -480,7 +484,7 @@ export const FLOORPLAN_CATALOG: FloorplanItemTemplate[] = [
     kind: 'skud-panel',
     category: 'network',
     subCategory: 'СКУД и домофония',
-    name: 'СКУД / Домофон / Считыватель',
+    name: 'СКУД / Считыватель / Контроллер доступа',
     shortName: 'СКУД',
     codePrefix: 'СКУД',
     widthMm: 110,
@@ -492,8 +496,48 @@ export const FLOORPLAN_CATALOG: FloorplanItemTemplate[] = [
     cableType: 'utp-cat6',
     cableSpec: 'UTP Cat5e + ШВВП',
     wallAttached: true,
-    accentColor: '#10b981',
-    description: 'Точка контроля доступа, вызывная панель или считыватель у входа.',
+    accentColor: '#1e293b',
+    description: 'Точка контроля доступа, считыватель карт или контроллер замка у входа.',
+  },
+  {
+    id: 'fp-intercom-panel',
+    kind: 'intercom-panel',
+    category: 'network',
+    subCategory: 'СКУД и домофония',
+    name: 'Вызывная панель IP-домофона (PoE)',
+    shortName: 'Домофон (выз.)',
+    codePrefix: 'ДОМ',
+    widthMm: 125,
+    depthMm: 42,
+    ugoBackMm: 90,
+    defaultHeightMm: 1450,
+    defaultPowerW: 10,
+    defaultPoeW: 10,
+    cableType: 'utp-cat6',
+    cableSpec: 'UTP Cat5e/6 (PoE)',
+    wallAttached: true,
+    accentColor: '#9333ea',
+    description: 'Наружная/входная вызывная панель IP-домофонии с камерой и реле замка.',
+  },
+  {
+    id: 'fp-intercom-monitor',
+    kind: 'intercom-monitor',
+    category: 'network',
+    subCategory: 'СКУД и домофония',
+    name: 'Абонентский монитор IP-домофона (PoE)',
+    shortName: 'Видеодомофон',
+    codePrefix: 'МОН',
+    widthMm: 200,
+    depthMm: 28,
+    ugoBackMm: 90,
+    defaultHeightMm: 1500,
+    defaultPowerW: 8,
+    defaultPoeW: 8,
+    cableType: 'utp-cat6',
+    cableSpec: 'UTP Cat5e/6 (PoE)',
+    wallAttached: true,
+    accentColor: '#9333ea',
+    description: 'Внутренний абонентский монитор / переговорное устройство системы домофонии.',
   },
 
   // ==================== ELECTRICAL ====================
@@ -672,6 +716,49 @@ export const FLOORPLAN_CATALOG_MAP: Record<string, FloorplanItemTemplate> = Obje
   FLOORPLAN_CATALOG.map((t) => [t.id, t])
 );
 
+export function customSpecToFloorplanTemplate(
+  spec: CustomFloorplanDeviceSpec
+): FloorplanItemTemplate {
+  return {
+    id: spec.id,
+    kind: 'custom-device',
+    category: spec.cableType === 'power-vvg' ? 'electrical' : 'network',
+    subCategory: 'Кастомные устройства',
+    name: spec.name,
+    shortName: spec.shortName || spec.name.slice(0, 15),
+    codePrefix: spec.codePrefix || 'УСТ',
+    widthMm: 110,
+    depthMm: 44,
+    ugoBackMm: 90,
+    defaultHeightMm: spec.cableType === 'power-vvg' ? 300 : 1400,
+    defaultPowerW: spec.powerW || 0,
+    defaultPoeW: spec.cableType === 'utp-cat6' ? spec.poeW || 0 : 0,
+    cableType: spec.cableType,
+    cableSpec:
+      spec.cableType === 'fiber'
+        ? 'Оптика OS2'
+        : spec.cableType === 'power-vvg'
+          ? 'ВВГнг(А)-LS 3×2.5'
+          : spec.poeW > 0
+            ? 'UTP Cat6 (PoE)'
+            : 'UTP Cat6',
+    wallAttached: true,
+    accentColor: spec.color,
+    description: `Пользовательский тип устройства «${spec.name}» (настроен в Палитре кабелей).`,
+  };
+}
+
+export function buildCustomFloorplanTemplates(
+  specs: CustomFloorplanDeviceSpec[]
+): FloorplanItemTemplate[] {
+  return specs.map(customSpecToFloorplanTemplate);
+}
+
 export function resolveFloorplanTemplate(templateId: string): FloorplanItemTemplate | undefined {
-  return FLOORPLAN_CATALOG_MAP[templateId];
+  const builtIn = FLOORPLAN_CATALOG_MAP[templateId];
+  if (builtIn) return builtIn;
+  const custom = useWorkspacePrefsStore
+    .getState()
+    .customFloorplanDevices.find((d) => d.id === templateId);
+  return custom ? customSpecToFloorplanTemplate(custom) : undefined;
 }

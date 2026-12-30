@@ -7,13 +7,22 @@ import {
   OutgoingCable,
   PhaseId,
   PlacedDinModule,
+  WireGroup,
   WireRole,
 } from './types';
 
 export const BUS_N_ID = '__bus_n__';
 export const BUS_PE_ID = '__bus_pe__';
 export const IN_FEED_ID = '__in_feed__';
+export const IN_RESERVE_FEED_ID = '__in_reserve_feed__';
 export const OUT_CABLE_PREFIX = 'out:';
+
+export function panelHasReserveFeed(modules: PlacedDinModule[]): boolean {
+  return modules.some((m) => {
+    const k = resolveDinTemplate(m.templateId)?.kind;
+    return k === 'ats' || k === 'ats-controller' || k === 'transfer-switch';
+  });
+}
 
 export function isOutgoingCableRef(moduleId: string): boolean {
   return moduleId.startsWith(OUT_CABLE_PREFIX);
@@ -44,7 +53,11 @@ export function resolveTerminalRole(
 ): WireRole {
   if (ref.moduleId === BUS_N_ID) return 'N';
   if (ref.moduleId === BUS_PE_ID) return 'PE';
-  if (ref.moduleId === IN_FEED_ID || isOutgoingCableRef(ref.moduleId)) {
+  if (
+    ref.moduleId === IN_FEED_ID ||
+    ref.moduleId === IN_RESERVE_FEED_ID ||
+    isOutgoingCableRef(ref.moduleId)
+  ) {
     const tid = ref.terminalId.toLowerCase();
     if (tid.endsWith('-l2')) return 'L2';
     if (tid.endsWith('-l3')) return 'L3';
@@ -90,6 +103,7 @@ export function checkTerminalCompatibility(
     if (
       otherModId !== BUS_PE_ID &&
       otherModId !== IN_FEED_ID &&
+      otherModId !== IN_RESERVE_FEED_ID &&
       !isOutgoingCableRef(otherModId)
     ) {
       const targetMod = modules.find((m) => m.id === otherModId);
@@ -98,7 +112,8 @@ export function checkTerminalCompatibility(
         tpl &&
         tpl.kind !== 'busbar-pe' &&
         tpl.kind !== 'spd' &&
-        tpl.kind !== 'din-psu'
+        tpl.kind !== 'din-psu' &&
+        tpl.kind !== 'din-terminal'
       ) {
         return {
           ok: false,
@@ -312,6 +327,10 @@ export function autoGeneratePanelWires(
   const is3P = enclosure.supplyType === '3p-400';
 
   const inputMod = findInputBreaker(sorted);
+  const atsMod = sorted.find((m) => {
+    const k = resolveDinTemplate(m.templateId)?.kind;
+    return k === 'ats' || k === 'transfer-switch';
+  });
   const rknMod = sorted.find((m) => resolveDinTemplate(m.templateId)?.kind === 'voltage-relay');
   const crossMod = sorted.find((m) => resolveDinTemplate(m.templateId)?.kind === 'cross-module');
   const masterMod = sorted.find(
@@ -425,8 +444,64 @@ export function autoGeneratePanelWires(
     }
   }
 
-  // 1. Main Backbone Chain: Input -> RKN -> Cross -> Master Switch
+  // 0b. ATS / Transfer Switch Reserve Feed (Ввод 2 — Резерв / Генератор) -> right half of ATS top terminals
+  if (atsMod) {
+    const atsTpl = resolveDinTemplate(atsMod.templateId);
+    const resGauge = enclosure.reserveCableMm2 || enclosure.incomingCableMm2 || gaugeMain;
+    const halfOffset = Math.max(1, Math.floor((atsTpl?.widthM ?? 4) / 2));
+    if (is3P) {
+      (['L1', 'L2', 'L3'] as WireRole[]).forEach((role, idx) => {
+        const pIdx = Math.min((atsTpl?.widthM ?? 8) - 1, halfOffset + idx);
+        pushWire(
+          { moduleId: IN_RESERVE_FEED_ID, terminalId: `in-${role.toLowerCase()}` },
+          { moduleId: atsMod.id, terminalId: `top-${pIdx}` },
+          role,
+          resGauge,
+          'wire',
+          `Резерв Ввод 2 (${role})`
+        );
+      });
+      if ((atsTpl?.widthM ?? 0) >= halfOffset + 4) {
+        pushWire(
+          { moduleId: IN_RESERVE_FEED_ID, terminalId: 'in-n' },
+          { moduleId: atsMod.id, terminalId: `top-${halfOffset + 3}` },
+          'N',
+          resGauge,
+          'wire',
+          'Резерв Ввод 2 (N)'
+        );
+      }
+    } else {
+      pushWire(
+        { moduleId: IN_RESERVE_FEED_ID, terminalId: 'in-l1' },
+        { moduleId: atsMod.id, terminalId: `top-${halfOffset}` },
+        'L1',
+        resGauge,
+        'wire',
+        'Резерв Ввод 2 (L1)'
+      );
+      if ((atsTpl?.widthM ?? 0) > halfOffset + 1) {
+        pushWire(
+          { moduleId: IN_RESERVE_FEED_ID, terminalId: 'in-n' },
+          { moduleId: atsMod.id, terminalId: `top-${halfOffset + 1}` },
+          'N',
+          resGauge,
+          'wire',
+          'Резерв Ввод 2 (N)'
+        );
+      }
+    }
+  }
+
+  // 1. Main Backbone Chain: Input -> ATS (if present) -> RKN -> Cross -> Master Switch
   let mainFeedNode: PlacedDinModule | undefined = inputMod;
+
+  if (mainFeedNode && atsMod) {
+    linkUpstream(mainFeedNode, atsMod, 'Ввод 1 → АВР');
+    mainFeedNode = atsMod;
+  } else if (!mainFeedNode && atsMod) {
+    mainFeedNode = atsMod;
+  }
 
   if (mainFeedNode && rknMod) {
     linkUpstream(mainFeedNode, rknMod, 'Ввод → РКН');
@@ -676,4 +751,230 @@ export function autoGeneratePanelWires(
   });
 
   return wires;
+}
+
+export interface ResolvedWireGroup {
+  id: string;
+  name: string;
+  color: string;
+  isCustom: boolean;
+  /** Optional head breaker/RCD/Master module whose toggle disconnects this entire group */
+  controlModuleId?: string;
+  isControlOn?: boolean;
+  isEnergized: boolean;
+  subtitle?: string;
+  wires: DinWire[];
+}
+
+/**
+ * Organizes panel wires into collapsible groups matching real-world circuit disconnection logic:
+ * 1. User-created custom groups (wires with explicit wire.groupId)
+ * 2. Auto-groups by disconnection hierarchy:
+ *    - Main Feed & Backbone (Input -> ATS -> RKN -> Cross -> Master Switch)
+ *    - Non-disconnectable lines (bypassed before Master Switch)
+ *    - One group per RCD (all downstream MCBs, PIN comb busbars & outgoing cables under that RCD)
+ *    - Individual RCBOs (АВДТ)
+ *    - Direct lines under Master Switch (MCBs without RCD)
+ *    - Common N / PE busbar connections
+ */
+export function buildWireGroupsByTripLogic(
+  wires: DinWire[],
+  modules: PlacedDinModule[],
+  outgoingCables: OutgoingCable[],
+  customGroups: WireGroup[],
+  energizedMap: Map<string, boolean>
+): ResolvedWireGroup[] {
+  const modById = new Map(modules.map((m) => [m.id, m]));
+  const cabById = new Map(outgoingCables.map((c) => [c.id, c]));
+  const customById = new Map(customGroups.map((g) => [g.id, g]));
+
+  const inputMod = findInputBreaker(modules);
+  const masterMod = modules.find(
+    (m) => resolveDinTemplate(m.templateId)?.kind === 'load-switch' && m.id !== inputMod?.id
+  );
+
+  const backboneIds = new Set<string>();
+  for (const m of modules) {
+    const k = resolveDinTemplate(m.templateId)?.kind;
+    if (
+      m.id === inputMod?.id ||
+      m.id === masterMod?.id ||
+      k === 'ats' ||
+      k === 'ats-controller' ||
+      k === 'transfer-switch' ||
+      k === 'voltage-relay' ||
+      k === 'cross-module' ||
+      k === 'meter'
+    ) {
+      backboneIds.add(m.id);
+    }
+  }
+
+  const buckets = new Map<string, ResolvedWireGroup>();
+
+  const ensureBucket = (spec: Omit<ResolvedWireGroup, 'wires'>): ResolvedWireGroup => {
+    const existing = buckets.get(spec.id);
+    if (existing) return existing;
+    const created: ResolvedWireGroup = { ...spec, wires: [] };
+    buckets.set(spec.id, created);
+    return created;
+  };
+
+  // Pre-seed all user custom groups so empty newly-created groups remain visible for drag/assign
+  for (const cg of customGroups) {
+    ensureBucket({
+      id: cg.id,
+      name: cg.name,
+      color: cg.color,
+      isCustom: true,
+      isEnergized: true,
+      subtitle: 'Пользовательская группа',
+    });
+  }
+
+  const resolveLinkedModule = (moduleId: string): PlacedDinModule | undefined => {
+    if (isOutgoingCableRef(moduleId)) {
+      const cab = cabById.get(getOutgoingCableId(moduleId));
+      return cab?.linkedModuleId ? modById.get(cab.linkedModuleId) : undefined;
+    }
+    return modById.get(moduleId);
+  };
+
+  for (const w of wires) {
+    // 1. Custom user group takes precedence
+    if (w.groupId && customById.has(w.groupId)) {
+      buckets.get(w.groupId)!.wires.push(w);
+      continue;
+    }
+
+    const fromMod = resolveLinkedModule(w.from.moduleId);
+    const toMod = resolveLinkedModule(w.to.moduleId);
+    const fromIsFeed = w.from.moduleId === IN_FEED_ID || w.from.moduleId === IN_RESERVE_FEED_ID;
+    const toIsFeed = w.to.moduleId === IN_FEED_ID || w.to.moduleId === IN_RESERVE_FEED_ID;
+    const fromIsBus = w.from.moduleId === BUS_N_ID || w.from.moduleId === BUS_PE_ID;
+    const toIsBus = w.to.moduleId === BUS_N_ID || w.to.moduleId === BUS_PE_ID;
+
+    // Helper: pick the "leaf" (more specific downstream) module of the wire
+    const leafMod =
+      toMod && !backboneIds.has(toMod.id)
+        ? toMod
+        : fromMod && !backboneIds.has(fromMod.id)
+          ? fromMod
+          : toMod ?? fromMod;
+
+    // 2. Non-disconnectable lines (bypass Master Switch)
+    if (leafMod?.isNonDisconnectable) {
+      const ctrlId = leafMod.id;
+      const g = ensureBucket({
+        id: 'auto-nondisc',
+        name: 'Неотключаемые линии',
+        color: '#f59e0b',
+        isCustom: false,
+        controlModuleId: inputMod?.id ?? ctrlId,
+        isControlOn: inputMod ? inputMod.isOn : leafMod.isOn,
+        isEnergized: energizedMap.get(leafMod.id) ?? true,
+        subtitle: 'Мимо Мастер-выключателя',
+      });
+      g.wires.push(w);
+      continue;
+    }
+
+    // 3. RCD trip group (either RCD itself on output or any MCB belonging to rcdGroupId)
+    const rcdId =
+      leafMod?.rcdGroupId ??
+      (leafMod && resolveDinTemplate(leafMod.templateId)?.kind === 'rcd' ? leafMod.id : undefined);
+    if (rcdId && modById.has(rcdId)) {
+      const rcd = modById.get(rcdId)!;
+      const g = ensureBucket({
+        id: `auto-rcd-${rcd.id}`,
+        name: `Группа ${rcd.label}`,
+        color: '#0284c7',
+        isCustom: false,
+        controlModuleId: rcd.id,
+        isControlOn: rcd.isOn,
+        isEnergized: energizedMap.get(rcd.id) ?? rcd.isOn,
+        subtitle: rcd.neutralBusId ? `Шина ${rcd.neutralBusId} · УЗО` : 'Отключается УЗО',
+      });
+      g.wires.push(w);
+      continue;
+    }
+
+    // 4. Individual RCBO (АВДТ) independent trip branch
+    if (leafMod && resolveDinTemplate(leafMod.templateId)?.kind === 'rcbo') {
+      const g = ensureBucket({
+        id: `auto-rcbo-${leafMod.id}`,
+        name: `АВДТ · ${leafMod.label}`,
+        color: '#0d9488',
+        isCustom: false,
+        controlModuleId: leafMod.id,
+        isControlOn: leafMod.isOn,
+        isEnergized: energizedMap.get(leafMod.id) ?? leafMod.isOn,
+        subtitle: 'Независимый дифавтомат',
+      });
+      g.wires.push(w);
+      continue;
+    }
+
+    // 5. Main Input & Backbone (Input Breaker / ATS / RKN / Cross / Master Switch)
+    if (
+      fromIsFeed ||
+      toIsFeed ||
+      (fromMod && backboneIds.has(fromMod.id) && (!toMod || backboneIds.has(toMod.id) || toIsBus)) ||
+      (toMod && backboneIds.has(toMod.id) && (!fromMod || backboneIds.has(fromMod.id) || fromIsBus))
+    ) {
+      const g = ensureBucket({
+        id: 'auto-backbone',
+        name: 'Ввод и магистраль щита',
+        color: '#dc2626',
+        isCustom: false,
+        controlModuleId: inputMod?.id,
+        isControlOn: inputMod ? inputMod.isOn : true,
+        isEnergized: inputMod ? (energizedMap.get(inputMod.id) ?? inputMod.isOn) : true,
+        subtitle: 'Ввод → АВР / РКН / Мастер',
+      });
+      g.wires.push(w);
+      continue;
+    }
+
+    // 6. Direct lines under Master Switch (MCBs without RCD)
+    if (leafMod && resolveDinTemplate(leafMod.templateId)?.kind === 'mcb') {
+      const ctrl = masterMod ?? inputMod;
+      const g = ensureBucket({
+        id: 'auto-direct',
+        name: masterMod ? `Отключаемые (${masterMod.label})` : 'Прямые линии (без УЗО)',
+        color: '#6366f1',
+        isCustom: false,
+        controlModuleId: ctrl?.id,
+        isControlOn: ctrl ? ctrl.isOn : true,
+        isEnergized: ctrl ? (energizedMap.get(ctrl.id) ?? ctrl.isOn) : true,
+        subtitle: masterMod ? 'Отключается Мастер-выкл.' : 'Прямое питание от ввода',
+      });
+      g.wires.push(w);
+      continue;
+    }
+
+    // 7. Common N / PE Busbars & Auxiliary
+    const g = ensureBucket({
+      id: 'auto-bus',
+      name: 'Шины N / PE и прочее',
+      color: '#64748b',
+      isCustom: false,
+      isEnergized: inputMod ? (energizedMap.get(inputMod.id) ?? inputMod.isOn) : true,
+      subtitle: 'Нулевые и защитные проводники',
+    });
+    g.wires.push(w);
+  }
+
+  // Deterministic clean order: Backbone -> Non-disc -> RCDs -> RCBOs -> Direct -> Bus -> Custom groups
+  const orderWeight = (g: ResolvedWireGroup): number => {
+    if (g.isCustom) return 10;
+    if (g.id === 'auto-backbone') return 1;
+    if (g.id === 'auto-nondisc') return 2;
+    if (g.id.startsWith('auto-rcd-')) return 3;
+    if (g.id.startsWith('auto-rcbo-')) return 4;
+    if (g.id === 'auto-direct') return 5;
+    return 6;
+  };
+
+  return Array.from(buckets.values()).sort((a, b) => orderWeight(a) - orderWeight(b));
 }

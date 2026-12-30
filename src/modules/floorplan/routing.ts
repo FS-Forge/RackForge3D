@@ -1,3 +1,9 @@
+import { isLightHexColor } from '../../store/useRackStore';
+import {
+  type CablePaletteKey,
+  type CustomFloorplanDeviceSpec,
+  useWorkspacePrefsStore,
+} from '../../store/useWorkspacePrefsStore';
 import { resolveFloorplanTemplate } from './catalog';
 import {
   FloorplanCableType,
@@ -28,11 +34,89 @@ export const AUTO_LAYER_PRESETS: Record<string, Omit<FloorplanLayer, 'visible' |
   panels: { id: 'layer-panels', name: 'Шкафы и щиты', color: '#f59e0b', autoKey: 'panels' },
   light: { id: 'layer-light', name: 'Освещение (Свет)', color: '#eab308', autoKey: 'light' },
   power: { id: 'layer-power', name: 'Силовые розетки', color: '#ef4444', autoKey: 'power' },
-  sks: { id: 'layer-sks', name: 'СКС (Сетевые розетки)', color: '#0284c7', autoKey: 'sks' },
-  wifi: { id: 'layer-wifi', name: 'Wi-Fi', color: '#06b6d4', autoKey: 'wifi' },
-  cctv: { id: 'layer-cctv', name: 'Видеонаблюдение', color: '#8b5cf6', autoKey: 'cctv' },
-  skud: { id: 'layer-skud', name: 'СКУД / Домофония', color: '#10b981', autoKey: 'skud' },
+  sks: { id: 'layer-sks', name: 'СКС (Розетки RJ-45)', color: '#f8fafc', autoKey: 'sks' },
+  wifi: { id: 'layer-wifi', name: 'Wi-Fi', color: '#16a34a', autoKey: 'wifi' },
+  cctv: { id: 'layer-cctv', name: 'Видеонаблюдение', color: '#2563eb', autoKey: 'cctv' },
+  skud: { id: 'layer-skud', name: 'СКУД', color: '#1e293b', autoKey: 'skud' },
+  intercom: { id: 'layer-intercom', name: 'Домофония', color: '#9333ea', autoKey: 'intercom' },
+  custom: { id: 'layer-custom', name: 'Кастомные устройства', color: '#ec4899', autoKey: 'custom' },
 };
+
+/**
+ * Resolves live cable stroke color from the user's Cable Palette (Settings -> Палитра кабелей)
+ * plus custom device overrides, adding a subtle edge only when the line contrasts poorly with background.
+ */
+export function resolveFloorplanRouteStroke(
+  route: FloorplanRoute,
+  items: FloorplanItem[],
+  isLight: boolean,
+  paletteOverride?: Record<CablePaletteKey, string>,
+  customDevicesOverride?: CustomFloorplanDeviceSpec[]
+): { color: string; outlineColor?: string; dash?: string } {
+  const prefs = useWorkspacePrefsStore.getState();
+  const palette = paletteOverride ?? prefs.cablePalette;
+  const customDevs = customDevicesOverride ?? prefs.customFloorplanDevices;
+
+  const wrapContrast = (hex: string, dash?: string) => {
+    const lineIsLight = isLightHexColor(hex);
+    if (isLight && lineIsLight) {
+      return { color: hex, outlineColor: '#94a3b8', dash };
+    }
+    if (!isLight && !lineIsLight) {
+      // Very dark stroke on dark background (e.g. black SKUD cable): add very thin slate outline
+      const c = hex.replace('#', '');
+      const r = parseInt(c.slice(0, 2), 16) || 0;
+      const g = parseInt(c.slice(2, 4), 16) || 0;
+      const b = parseInt(c.slice(4, 6), 16) || 0;
+      if (r + g + b < 95) {
+        return { color: hex, outlineColor: '#64748b', dash };
+      }
+    }
+    return { color: hex, dash };
+  };
+
+  if (route.cableType === 'power-vvg') {
+    return wrapContrast(palette.power);
+  }
+  if (route.cableType === 'fiber') {
+    return wrapContrast(palette.fiber, '140 70');
+  }
+  const from = items.find((i) => i.id === route.fromItemId);
+  const to = items.find((i) => i.id === route.toItemId);
+  const endItem =
+    from && (from.kind === 'rack-floor' || from.kind === 'rack-wall')
+      ? to
+      : to && (to.kind === 'rack-floor' || to.kind === 'rack-wall')
+        ? from
+        : to ?? from;
+
+  const splitDash = route.splitPairs100M || route.sharedCableGroupId ? '180 55' : undefined;
+
+  if (endItem) {
+    if (endItem.kind === 'custom-device') {
+      const spec = customDevs.find(
+        (d) => d.id === endItem.customDeviceId || d.id === endItem.templateId
+      );
+      return wrapContrast(spec?.color ?? endItem.customColor ?? '#ec4899', splitDash);
+    }
+    if (endItem.kind === 'rj45-1' || endItem.kind === 'rj45-2') {
+      return wrapContrast(palette.lan, splitDash);
+    }
+    if (endItem.kind === 'cam-dome' || endItem.kind === 'cam-bullet') {
+      return wrapContrast(palette.cctv, splitDash);
+    }
+    if (endItem.kind === 'wifi-ceiling' || endItem.kind === 'wifi-wall') {
+      return wrapContrast(palette.wifi, splitDash);
+    }
+    if (endItem.kind === 'intercom-panel' || endItem.kind === 'intercom-monitor') {
+      return wrapContrast(palette.intercom, splitDash);
+    }
+    if (endItem.kind === 'skud-panel') {
+      return wrapContrast(palette.skud, splitDash);
+    }
+  }
+  return wrapContrast(palette.skud, splitDash);
+}
 
 /** Maps a floorplan item kind to its semantic AutoCAD auto-layer preset */
 export function getAutoLayerPresetForKind(
@@ -53,8 +137,14 @@ export function getAutoLayerPresetForKind(
   if (kind === 'cam-dome' || kind === 'cam-bullet') {
     return AUTO_LAYER_PRESETS.cctv;
   }
+  if (kind === 'intercom-panel' || kind === 'intercom-monitor') {
+    return AUTO_LAYER_PRESETS.intercom;
+  }
   if (kind === 'skud-panel') {
     return AUTO_LAYER_PRESETS.skud;
+  }
+  if (kind === 'custom-device') {
+    return AUTO_LAYER_PRESETS.custom;
   }
   return AUTO_LAYER_PRESETS.power;
 }
@@ -277,26 +367,88 @@ export function computeCableSummary(
   ceilingHeightMm: number
 ): CableSpecSummaryRow[] {
   const map = new Map<string, CableSpecSummaryRow>();
+  const countedSharedGroups = new Set<string>();
+
   for (const r of routes) {
     const len = computeRouteLengthMeters(r, items, ceilingHeightMm);
     const over90 = r.cableType === 'utp-cat6' && len > 90;
-    const key = `${r.cableType}::${r.cableSpec}`;
+
+    // For Variant B shared physical cable pairs (Channel A + B), count physical cable length ONCE (max of pair)
+    if (r.sharedCableGroupId) {
+      if (countedSharedGroups.has(r.sharedCableGroupId)) continue;
+      countedSharedGroups.add(r.sharedCableGroupId);
+      const siblings = routes.filter((x) => x.sharedCableGroupId === r.sharedCableGroupId);
+      const physLen = Math.max(
+        ...siblings.map((x) => computeRouteLengthMeters(x, items, ceilingHeightMm))
+      );
+      const specLabel = '1×UTP Cat6 (сплит 2×100М · 4+4ж)';
+      const key = `${r.cableType}::${specLabel}`;
+      const prev = map.get(key);
+      if (prev) {
+        prev.linesCount += 1;
+        prev.totalMeters = Number((prev.totalMeters + physLen).toFixed(1));
+        if (physLen > 90) prev.hasUtpOver90m = true;
+      } else {
+        map.set(key, {
+          cableType: r.cableType,
+          cableSpec: specLabel,
+          linesCount: 1,
+          totalMeters: physLen,
+          hasUtpOver90m: physLen > 90,
+        });
+      }
+      continue;
+    }
+
+    // For Variant A/C 2×RJ-45 outlet: normal = 2 physical UTP cables, splitPairs100M = 1 physical UTP cable!
+    const isDoubleUtp =
+      r.cableType === 'utp-cat6' && !r.splitPairs100M && /^2\s*[×xх]/i.test(r.cableSpec);
+    const physLen = isDoubleUtp ? Number((len * 2).toFixed(1)) : len;
+    const specLabel = r.splitPairs100M ? '1×UTP Cat6 (сплит 2×100М · 4+4ж)' : r.cableSpec;
+    const key = `${r.cableType}::${specLabel}`;
     const prev = map.get(key);
     if (prev) {
-      prev.linesCount += 1;
-      prev.totalMeters = Number((prev.totalMeters + len).toFixed(1));
+      prev.linesCount += isDoubleUtp ? 2 : 1;
+      prev.totalMeters = Number((prev.totalMeters + physLen).toFixed(1));
       if (over90) prev.hasUtpOver90m = true;
     } else {
       map.set(key, {
         cableType: r.cableType,
-        cableSpec: r.cableSpec,
-        linesCount: 1,
-        totalMeters: len,
+        cableSpec: specLabel,
+        linesCount: isDoubleUtp ? 2 : 1,
+        totalMeters: physLen,
         hasUtpOver90m: over90,
       });
     }
   }
   return Array.from(map.values()).sort((a, b) => b.totalMeters - a.totalMeters);
+}
+
+/** Computes how many meters of physical UTP cable are saved by 2×100Mbps 4+4 split routes */
+export function computeEconomySavingsMeters(
+  routes: FloorplanRoute[],
+  items: FloorplanItem[],
+  ceilingHeightMm: number
+): { savedMeters: number; splitCount: number } {
+  let savedMeters = 0;
+  let splitCount = 0;
+  const seenShared = new Set<string>();
+  for (const r of routes) {
+    if (r.sharedCableGroupId) {
+      if (seenShared.has(r.sharedCableGroupId)) continue;
+      seenShared.add(r.sharedCableGroupId);
+      const siblings = routes.filter((x) => x.sharedCableGroupId === r.sharedCableGroupId);
+      if (siblings.length >= 2) {
+        const lens = siblings.map((x) => computeRouteLengthMeters(x, items, ceilingHeightMm));
+        savedMeters += Math.min(...lens);
+        splitCount += 1;
+      }
+    } else if (r.splitPairs100M) {
+      savedMeters += computeRouteLengthMeters(r, items, ceilingHeightMm);
+      splitCount += 1;
+    }
+  }
+  return { savedMeters: Number(savedMeters.toFixed(1)), splitCount };
 }
 
 /**

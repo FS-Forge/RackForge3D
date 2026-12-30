@@ -12,10 +12,13 @@ import {
   DeviceTemplate,
   GostSettings,
   InterRackCable,
+  PatchPanelBundleSide,
   PlacedDevice,
   RackConfig,
+  RackIncomingLine,
   RackProjectFile,
   StickyNoteColor,
+  TrunkLineCategory,
 } from '../types/rack';
 
 export interface PendingPort {
@@ -44,6 +47,7 @@ export interface HistorySnapshot {
   rack: RackConfig;
   devices: PlacedDevice[];
   cables: CableConnection[];
+  incomingLines?: RackIncomingLine[];
 }
 
 
@@ -51,6 +55,7 @@ export interface RackStoreState {
   rack: RackConfig;
   devices: PlacedDevice[];
   cables: CableConnection[];
+  incomingLines: RackIncomingLine[];
   customTemplates: DeviceTemplate[];
 
   historyPast: HistorySnapshot[];
@@ -60,6 +65,9 @@ export interface RackStoreState {
   activeLeftTab: 'catalog' | 'rack' | 'cables';
   selectedDeviceId: string | null;
   selectedCableId: string | null;
+  selectedIncomingLineId: string | null;
+  editingIncomingLineId: string | null;
+  pendingIncomingLineId: string | null;
   placingTemplateId: string | null;
   movingDeviceId: string | null;
   pendingPort: PendingPort | null;
@@ -177,6 +185,8 @@ export interface RackStoreState {
     newStartUnit: number,
     newMountSide?: 'front' | 'rear'
   ) => boolean;
+  duplicateDeviceSmart: (sourceInstanceId: string) => boolean;
+  disconnectDeviceCables: (instanceId: string) => number;
   moveDeviceOnShelf: (
     instanceId: string,
     newOffsetX: number,
@@ -237,6 +247,38 @@ export interface RackStoreState {
     >
   ) => void;
   removeCable: (cableId: string) => void;
+
+  setIncomingLines: (lines: RackIncomingLine[]) => void;
+  addManualIncomingLine: (
+    partial?: Partial<Omit<RackIncomingLine, 'id'>>
+  ) => string;
+  removeIncomingLine: (lineId: string) => void;
+  selectIncomingLine: (lineId: string | null) => void;
+  openIncomingLineDialog: (lineId: string | null) => void;
+  startTerminatingIncomingLine: (lineId: string | null) => void;
+  terminateIncomingLine: (
+    lineId: string,
+    patchPanelId: string,
+    patchPortId: string
+  ) => boolean;
+  moveIncomingLineToPatchPort: (
+    lineId: string,
+    targetPanelId: string,
+    targetPortId?: string
+  ) => boolean;
+  toggleIncomingLineSplit100M: (lineId: string) => void;
+  unterminateIncomingLine: (lineId: string) => void;
+  autoTerminateIncomingLines: (opts?: {
+    category?: TrunkLineCategory;
+    patchPanelId?: string;
+    startPortIndex?: number;
+  }) => number;
+  autoBuildPatchPanelsFromIncoming: () => number;
+  rebuildAllPatchPanels: () => number;
+  setPatchPanelBundleSide: (
+    deviceId: string,
+    side: PatchPanelBundleSide
+  ) => void;
 
   saveCustomTemplate: (tpl: DeviceTemplate) => void;
   removeCustomTemplate: (templateId: string) => void;

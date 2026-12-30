@@ -11,8 +11,10 @@ export interface GlandSlotSpec {
   x: number;
   /** Z offset relative to railZ (meters) */
   zOffset: number;
-  /** Reserved for top-left incoming feeder cable */
+  /** Reserved for incoming feeder cable #1 (Main Grid) */
   reservedForFeed?: boolean;
+  /** Reserved for incoming feeder cable #2 (Reserve / Generator for ATS) */
+  reservedForReserveFeed?: boolean;
 }
 
 const MOD_W = DIN_MODULE_WIDTH_MM / 1000;
@@ -22,7 +24,10 @@ const MOD_W = DIN_MODULE_WIDTH_MM / 1000;
  * on both the top wall and bottom wall of the electrical enclosure.
  * Rear row (row 0) sits closer to the backplate; Front row (row 1) sits staggered by half-pitch forward.
  */
-export function computeEnclosureGlandSlots(enclosure: EnclosureConfig): GlandSlotSpec[] {
+export function computeEnclosureGlandSlots(
+  enclosure: EnclosureConfig,
+  hasReserveFeed = false
+): GlandSlotSpec[] {
   const isNku = enclosure.kind === 'industrial-nku';
   const railSpanW = enclosure.modulesPerRail * MOD_W;
   const sidePad = isNku ? 0.082 : 0.062;
@@ -34,7 +39,7 @@ export function computeEnclosureGlandSlots(enclosure: EnclosureConfig): GlandSlo
 
   // Physical pitch between neighboring glands in the same row (~46 mm so flat ВВГнг cables never touch!)
   const minPitch = 0.046;
-  const rearCount = Math.max(4, Math.min(10, Math.floor(usableSpan / minPitch) + 1));
+  const rearCount = Math.max(4, Math.min(14, Math.floor(usableSpan / minPitch) + 1));
   const pitch = usableSpan / Math.max(1, rearCount - 1);
   const frontCount = Math.max(3, rearCount - 1);
 
@@ -42,6 +47,7 @@ export function computeEnclosureGlandSlots(enclosure: EnclosureConfig): GlandSlo
   const zRear = -0.028; // ~7mm off backplate (Z ≈ 0.020)
   const zFront = -0.012; // ~12mm behind DIN rail (Z ≈ 0.036, staggered 16mm forward of rear row)
 
+  const inEntrySide = enclosure.incomingEntrySide ?? 'top';
   const slots: GlandSlotSpec[] = [];
 
   for (const side of ['top', 'bottom'] as const) {
@@ -55,7 +61,8 @@ export function computeEnclosureGlandSlots(enclosure: EnclosureConfig): GlandSlo
         indexInRow: i,
         x,
         zOffset: zRear,
-        reservedForFeed: side === 'top' && i === 0,
+        reservedForFeed: side === inEntrySide && i === 0,
+        reservedForReserveFeed: hasReserveFeed && side === inEntrySide && i === 1,
       });
     }
     // Front staggered row (row 1, shifted by +0.5 * pitch)
@@ -81,7 +88,8 @@ export function computeEnclosureGlandSlots(enclosure: EnclosureConfig): GlandSlo
  */
 export function mapOutgoingCablesToGlands(
   enclosure: EnclosureConfig,
-  cables: OutgoingCable[]
+  cables: OutgoingCable[],
+  hasReserveFeed = false
 ): {
   slots: GlandSlotSpec[];
   cableToSlot: Map<string, GlandSlotSpec>;
@@ -89,14 +97,14 @@ export function mapOutgoingCablesToGlands(
   freeTopSlots: GlandSlotSpec[];
   freeBottomSlots: GlandSlotSpec[];
 } {
-  const slots = computeEnclosureGlandSlots(enclosure);
+  const slots = computeEnclosureGlandSlots(enclosure, hasReserveFeed);
   const slotById = new Map(slots.map((s) => [s.id, s]));
   const occupiedSlotIds = new Set<string>();
   const cableToSlot = new Map<string, GlandSlotSpec>();
 
-  // Reserve incoming feeder slot
+  // Reserve incoming feeder slot(s)
   for (const s of slots) {
-    if (s.reservedForFeed) occupiedSlotIds.add(s.id);
+    if (s.reservedForFeed || s.reservedForReserveFeed) occupiedSlotIds.add(s.id);
   }
 
   // First pass: honor explicit glandSlotId if valid and free

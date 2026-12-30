@@ -1,4 +1,12 @@
 import { resolveDeviceTemplate } from '../data/catalog';
+import { resolveDinTemplate } from '../modules/electrical/catalog';
+import { resolveFloorplanTemplate } from '../modules/floorplan/catalog';
+import {
+  CABLE_TYPE_META,
+  computeCableSummary,
+  computeRouteLengthMeters,
+} from '../modules/floorplan/routing';
+import type { FloorplanProjectData } from '../modules/floorplan/types';
 import {
   CableConnection,
   DatacenterConfig,
@@ -7,6 +15,8 @@ import {
   PlacedDevice,
   RackConfig,
 } from '../types/rack';
+import { resolveRoomNameForPoint } from './floorplanBridge';
+import { resolveFloorplanLineRackStatus } from './patchPanelLogic';
 import { runProjectAudit } from './audit';
 import { computeDatacenterLayout, estimateInterRackLengthMeters } from './datacenterGeometry';
 import {
@@ -972,6 +982,390 @@ export function exportDatacenterXlsx(
   });
   const date = new Date().toISOString().slice(0, 10);
   const filename = `${date}_${safeFileSlug(dcConfig.name)}_DC_Smeta.xlsx`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return filename;
+}
+
+/**
+ * Generates a 3-sheet .xlsx estimate & cable schedule for a 2D Floorplan project:
+ * - Sheet 1: Equipment BOM + Cable lengths & reels (UTP 305m, Power 100m)
+ * - Sheet 2: Full Cable Schedule (rooms, lengths +15%, rack/panel termination status)
+ * - Sheet 3: Nested 19" Cabinets & DIN Electrical Panels breakdown
+ */
+export function exportFloorplanXlsx(plan: FloorplanProjectData): string {
+  const { items, routes, rooms, ceilingHeightMm } = plan;
+  const cableSummary = computeCableSummary(routes, items, ceilingHeightMm);
+
+  const sheet1Rows: CellSpec[][] = [
+    [{ type: 'str', v: `Смета и ведомость по 2D-плану: ${plan.name}`, style: 2 }],
+    [
+      {
+        type: 'str',
+        v: `Потолок: ${ceilingHeightMm} мм · Точек: ${items.length} · Трасс: ${routes.length} · Сформировано: ${new Date().toLocaleDateString('ru-RU')}`,
+      },
+    ],
+    [],
+    [
+      { type: 'str', v: '№', style: 1 },
+      { type: 'str', v: 'Раздел', style: 1 },
+      { type: 'str', v: 'Наименование / Марка', style: 1 },
+      { type: 'str', v: 'Ед.', style: 1 },
+      { type: 'str', v: 'Кол-во', style: 1 },
+      { type: 'str', v: 'Бухт / Примечание', style: 1 },
+    ],
+  ];
+
+  const groupedItems = new Map<
+    string,
+    { section: string; name: string; qty: number; note: string }
+  >();
+  for (const it of items) {
+    const tpl = resolveFloorplanTemplate(it.templateId);
+    const section =
+      tpl?.isContainer === 'rack'
+        ? 'Шкафы 19"'
+        : tpl?.isContainer === 'electrical'
+          ? 'Электрощиты DIN'
+          : tpl?.category === 'network'
+            ? 'Слаботочка / СКС'
+            : 'Электрика';
+    const name = tpl ? tpl.name : it.kind;
+    const key = `${section}::${it.templateId}`;
+    const prev = groupedItems.get(key);
+    if (prev) {
+      prev.qty += 1;
+    } else {
+      groupedItems.set(key, {
+        section,
+        name,
+        qty: 1,
+        note: tpl?.wifiSpec
+          ? `${tpl.wifiSpec.vendor} ${tpl.wifiSpec.model}`
+          : it.poeW > 0
+            ? `PoE ${it.poeW} Вт`
+            : it.powerW > 0
+              ? `${it.powerW} Вт`
+              : '',
+      });
+    }
+  }
+
+  let rowIdx = 1;
+  for (const row of groupedItems.values()) {
+    sheet1Rows.push([
+      { type: 'num', v: rowIdx++ },
+      { type: 'str', v: row.section },
+      { type: 'str', v: row.name },
+      { type: 'str', v: 'шт.' },
+      { type: 'num', v: row.qty },
+      { type: 'str', v: row.note },
+    ]);
+  }
+
+  const cableStartExcelRow = sheet1Rows.length + 1;
+  for (const cs of cableSummary) {
+    const reelSize = cs.cableType === 'utp-cat6' ? 305 : cs.cableType === 'power-vvg' ? 100 : 0;
+    const reels = reelSize > 0 ? Math.ceil(cs.totalMeters / reelSize) : 0;
+    const note =
+      reelSize > 0
+        ? `${reels} бухт(ы) по ${reelSize} м · ${cs.linesCount} лин.${cs.hasUtpOver90m ? ' · ВНИМАНИЕ >90м!' : ''}`
+        : `${cs.linesCount} трасс(ы)`;
+    sheet1Rows.push([
+      { type: 'num', v: rowIdx++ },
+      { type: 'str', v: `Кабель (${CABLE_TYPE_META[cs.cableType].label})` },
+      { type: 'str', v: cs.cableSpec },
+      { type: 'str', v: 'м' },
+      { type: 'num', v: Number(cs.totalMeters.toFixed(1)) },
+      { type: 'str', v: note },
+    ]);
+  }
+  const cableEndExcelRow = sheet1Rows.length;
+  if (cableSummary.length > 0) {
+    sheet1Rows.push([
+      { type: 'str', v: '' },
+      { type: 'str', v: 'ИТОГО КАБЕЛЯ:', style: 2 },
+      { type: 'str', v: 'Суммарный метраж (с опусками +15%)' },
+      { type: 'str', v: 'м' },
+      {
+        type: 'formula',
+        f: `SUM(E${cableStartExcelRow}:E${cableEndExcelRow})`,
+        style: 4,
+      },
+      { type: 'str', v: '' },
+    ]);
+  }
+
+  const sheet2Rows: CellSpec[][] = [
+    [{ type: 'str', v: `Кабельный журнал 2D-плана: ${plan.name}`, style: 2 }],
+    [],
+    [
+      { type: 'str', v: '№', style: 1 },
+      { type: 'str', v: 'Система', style: 1 },
+      { type: 'str', v: 'Линия', style: 1 },
+      { type: 'str', v: 'Откуда', style: 1 },
+      { type: 'str', v: 'Куда', style: 1 },
+      { type: 'str', v: 'Помещение', style: 1 },
+      { type: 'str', v: 'Марка кабеля', style: 1 },
+      { type: 'str', v: 'Длина, м', style: 1 },
+      { type: 'str', v: 'Статус расшивки (Шкаф / Щит)', style: 1 },
+    ],
+  ];
+
+  routes.forEach((rt, idx) => {
+    const a = items.find((i) => i.id === rt.fromItemId);
+    const b = items.find((i) => i.id === rt.toItemId);
+    const lenM = computeRouteLengthMeters(rt, items, ceilingHeightMm);
+    const rackPeer =
+      a && (a.kind === 'rack-floor' || a.kind === 'rack-wall')
+        ? a
+        : b && (b.kind === 'rack-floor' || b.kind === 'rack-wall')
+          ? b
+          : null;
+    const panelPeer =
+      a && a.kind === 'elec-panel' ? a : b && b.kind === 'elec-panel' ? b : null;
+    const endItem =
+      rackPeer?.id === a?.id || panelPeer?.id === a?.id ? b : a;
+    const roomName = endItem ? resolveRoomNameForPoint({ x: endItem.x, y: endItem.y }, rooms) ?? '' : '';
+
+    let termStatus = '—';
+    if (rt.cableType !== 'power-vvg' && rackPeer && endItem) {
+      termStatus = resolveFloorplanLineRackStatus(
+        rt.id,
+        endItem.id,
+        rackPeer.nestedRack?.devices ?? [],
+        rackPeer.nestedRack?.cables ?? [],
+        rackPeer.nestedRack?.incomingLines ?? []
+      ).summary;
+    } else if (rt.cableType === 'power-vvg' && panelPeer) {
+      const cab = panelPeer.nestedElectrical?.outgoingCables?.find(
+        (c) => c.id === `fp-ecab-${rt.id}`
+      );
+      if (cab?.linkedModuleId) {
+        const mod = panelPeer.nestedElectrical?.modules?.find((m) => m.id === cab.linkedModuleId);
+        termStatus = mod
+          ? `${panelPeer.label}: ${mod.sysCode ? `${mod.sysCode} ` : ''}${mod.label}`
+          : `${panelPeer.label}: подключён`;
+      } else if (cab) {
+        termStatus = `${panelPeer.label}: в сальнике (не привязан к автомату)`;
+      } else {
+        termStatus = `${panelPeer.label}: ожидает открытия 3D-щита`;
+      }
+    }
+
+    sheet2Rows.push([
+      { type: 'num', v: idx + 1 },
+      { type: 'str', v: rt.cableType === 'power-vvg' ? 'Электрика' : 'Слаботочка' },
+      { type: 'str', v: rt.label },
+      { type: 'str', v: a?.label ?? rt.fromItemId },
+      { type: 'str', v: b?.label ?? rt.toItemId },
+      { type: 'str', v: roomName },
+      { type: 'str', v: rt.cableSpec },
+      { type: 'num', v: lenM },
+      { type: 'str', v: termStatus },
+    ]);
+  });
+
+  const sheet3Rows: CellSpec[][] = [
+    [{ type: 'str', v: `Состав вложенных шкафов 19" и электрощитов DIN`, style: 2 }],
+    [],
+    [
+      { type: 'str', v: 'Узел на плане', style: 1 },
+      { type: 'str', v: 'Тип узла', style: 1 },
+      { type: 'str', v: 'Компонент / Модель', style: 1 },
+      { type: 'str', v: 'Позиция / Номинал', style: 1 },
+      { type: 'str', v: 'Кол-во', style: 1 },
+      { type: 'str', v: 'Примечание', style: 1 },
+    ],
+  ];
+
+  const containers = items.filter(
+    (i) => i.kind === 'rack-floor' || i.kind === 'rack-wall' || i.kind === 'elec-panel'
+  );
+  for (const cont of containers) {
+    if (cont.kind === 'elec-panel') {
+      const ed = cont.nestedElectrical;
+      if (!ed) {
+        sheet3Rows.push([
+          { type: 'str', v: cont.label },
+          { type: 'str', v: 'Электрощит DIN' },
+          { type: 'str', v: 'Щит не открывался (конфигурация по умолчанию)' },
+          { type: 'str', v: '—' },
+          { type: 'num', v: 1 },
+          { type: 'str', v: '' },
+        ]);
+        continue;
+      }
+      sheet3Rows.push([
+        { type: 'str', v: cont.label },
+        { type: 'str', v: 'Электрощит DIN' },
+        {
+          type: 'str',
+          v: `Корпус ${ed.enclosure.totalModules}М (${ed.enclosure.railsCount}×${ed.enclosure.modulesPerRail}, ${ed.enclosure.ipRating})`,
+        },
+        {
+          type: 'str',
+          v: `${ed.enclosure.supplyType === '3p-400' ? '380В' : '230В'} · Ввод ${ed.enclosure.incomingBreakerA}А`,
+        },
+        { type: 'num', v: 1 },
+        { type: 'str', v: `Отходящих линий: ${(ed.outgoingCables ?? []).length}` },
+      ]);
+      const modCount = new Map<string, { name: string; pos: string; qty: number }>();
+      for (const m of ed.modules ?? []) {
+        const tpl = resolveDinTemplate(m.templateId);
+        const key = m.templateId;
+        const prev = modCount.get(key);
+        if (prev) prev.qty += 1;
+        else
+          modCount.set(key, {
+            name: tpl ? `${tpl.vendor} ${tpl.name}` : m.templateId,
+            pos: tpl ? `${tpl.widthM}М · ${tpl.shortName}` : '1М',
+            qty: 1,
+          });
+      }
+      for (const mc of modCount.values()) {
+        sheet3Rows.push([
+          { type: 'str', v: cont.label },
+          { type: 'str', v: 'Модуль DIN' },
+          { type: 'str', v: mc.name },
+          { type: 'str', v: mc.pos },
+          { type: 'num', v: mc.qty },
+          { type: 'str', v: '' },
+        ]);
+      }
+    } else {
+      const nr = cont.nestedRack;
+      if (!nr) {
+        sheet3Rows.push([
+          { type: 'str', v: cont.label },
+          { type: 'str', v: 'Шкаф 19"' },
+          { type: 'str', v: 'Шкаф не открывался (конфигурация по умолчанию)' },
+          { type: 'str', v: `${cont.widthMm}×${cont.depthMm} мм` },
+          { type: 'num', v: 1 },
+          { type: 'str', v: '' },
+        ]);
+        continue;
+      }
+      const incTotal = (nr.incomingLines ?? []).length;
+      const incTerm = (nr.incomingLines ?? []).filter((l) => Boolean(l.patchPanelId)).length;
+      sheet3Rows.push([
+        { type: 'str', v: cont.label },
+        { type: 'str', v: 'Шкаф 19"' },
+        { type: 'str', v: `${nr.rack.name} (${nr.rack.units}U, ${nr.rack.widthMm}×${nr.rack.depthMm} мм)` },
+        { type: 'str', v: `${nr.rack.units}U` },
+        { type: 'num', v: 1 },
+        { type: 'str', v: `Устр.: ${nr.devices.length} · Коса расшита: ${incTerm}/${incTotal}` },
+      ]);
+      for (const d of nr.devices) {
+        const tpl = resolveDeviceTemplate(d);
+        sheet3Rows.push([
+          { type: 'str', v: cont.label },
+          { type: 'str', v: 'Оборудование 19"' },
+          { type: 'str', v: `${d.label}${tpl ? ` (${tpl.name})` : ''}` },
+          { type: 'str', v: `${d.startUnit}U · ${tpl?.uHeight ?? 1}U` },
+          { type: 'num', v: 1 },
+          { type: 'str', v: tpl ? `${tpl.powerW} Вт` : '' },
+        ]);
+      }
+    }
+  }
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.0"/></numFmts>
+  <fonts count="3">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFD0D7DE"/></left>
+      <right style="thin"><color rgb="FFD0D7DE"/></right>
+      <top style="thin"><color rgb="FFD0D7DE"/></top>
+      <bottom style="thin"><color rgb="FFD0D7DE"/></bottom>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="5">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1"/>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="164" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Спецификация и бухты" sheetId="1" r:id="rId1"/>
+    <sheet name="Кабельный журнал" sheetId="2" r:id="rId2"/>
+    <sheet name="Шкафы и щиты" sheetId="3" r:id="rId3"/>
+  </sheets>
+</workbook>`;
+
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const zipBytes = buildZipStore([
+    { name: '[Content_Types].xml', content: contentTypesXml },
+    { name: '_rels/.rels', content: rootRelsXml },
+    { name: 'xl/workbook.xml', content: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', content: workbookRelsXml },
+    { name: 'xl/styles.xml', content: stylesXml },
+    {
+      name: 'xl/worksheets/sheet1.xml',
+      content: buildSheetXml(sheet1Rows, [5, 24, 44, 7, 10, 32]),
+    },
+    {
+      name: 'xl/worksheets/sheet2.xml',
+      content: buildSheetXml(sheet2Rows, [5, 14, 24, 18, 18, 18, 28, 11, 36]),
+    },
+    {
+      name: 'xl/worksheets/sheet3.xml',
+      content: buildSheetXml(sheet3Rows, [16, 18, 42, 20, 8, 30]),
+    },
+  ]);
+
+  const blob = new Blob([zipBytes as unknown as BlobPart], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const date = new Date().toISOString().slice(0, 10);
+  const filename = `${date}_${safeFileSlug(plan.name)}_Plan_Smeta.xlsx`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

@@ -14,7 +14,12 @@ import {
   SHELF_REAR_MARGIN,
   useRackStore,
 } from '../store/useRackStore';
+import { useWorkspacePrefsStore } from '../store/useWorkspacePrefsStore';
 import { PlacedDevice, PortSpec } from '../types/rack';
+import {
+  isPatchPanelTemplate,
+  isPortCompatibleWithIncomingLine,
+} from '../utils/patchPanelLogic';
 import { InstancedPorts } from './InstancedPorts';
 import {
   CHASSIS_WIDTH,
@@ -118,14 +123,21 @@ const HotSwapPsuBay: React.FC<{
 export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onStartLongPressDrag }) => {
   const [shelfHoverPos, setShelfHoverPos] = useState<{ x: number; z: number } | null>(null);
   const rmbDownRef = useRef<{ x: number; y: number } | null>(null);
+  const lmbDownRef = useRef<{ x: number; y: number } | null>(null);
+  const select3dTrigger = useWorkspacePrefsStore((s) => s.mouseConfig.select3dTrigger);
+  const isMultiSelected = useWorkspacePrefsStore((s) =>
+    s.rackMultiSelectedIds.includes(device.instanceId)
+  );
   const rack = useRackStore((s) => s.rack);
   const mode = useRackStore((s) => s.mode);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const incomingLines = useRackStore((s) => s.incomingLines);
   const selectedDeviceId = useRackStore((s) => s.selectedDeviceId);
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
   const movingDeviceId = useRackStore((s) => s.movingDeviceId);
   const pendingPort = useRackStore((s) => s.pendingPort);
+  const pendingIncomingLineId = useRackStore((s) => s.pendingIncomingLineId);
   const selectDevice = useRackStore((s) => s.selectDevice);
   const openDeviceContextMenu = useRackStore((s) => s.openDeviceContextMenu);
   const placeDeviceOnShelf = useRackStore((s) => s.placeDeviceOnShelf);
@@ -154,16 +166,41 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
     return set;
   }, [cables, device.instanceId]);
 
+  const terminatedByPort = useMemo(() => {
+    const map = new Map<string, (typeof incomingLines)[number]>();
+    for (const ln of incomingLines) {
+      if (ln.patchPanelId === device.instanceId && ln.patchPortId) {
+        map.set(ln.patchPortId, ln);
+      }
+    }
+    return map;
+  }, [incomingLines, device.instanceId]);
+
+  const pendingIncomingLine = useMemo(
+    () =>
+      pendingIncomingLineId
+        ? incomingLines.find((ln) => ln.id === pendingIncomingLineId) ?? null
+        : null,
+    [pendingIncomingLineId, incomingLines]
+  );
+
+  const template = resolveDeviceTemplate(device);
+
   const isPortCompatible = useCallback(
     (kind: PortSpec['kind'], portId: string) => {
+      if (pendingIncomingLine) {
+        if (!isPatchPanelTemplate(template)) return false;
+        if (terminatedByPort.has(portId)) return false;
+        const pSpec = template?.ports.find((p) => p.id === portId);
+        return Boolean(pSpec && isPortCompatibleWithIncomingLine(pSpec, pendingIncomingLine));
+      }
       if (!pendingPortKind) return true;
       if (connectedPortIds.has(portId)) return false;
       return checkPortCompatibility(pendingPortKind, kind).ok;
     },
-    [pendingPortKind, connectedPortIds]
+    [pendingIncomingLine, template, terminatedByPort, pendingPortKind, connectedPortIds]
   );
 
-  const template = resolveDeviceTemplate(device);
   const blankAlphaMap = useMemo(() => {
     if (!template || template.visualStyle !== 'blank') return null;
     return createBlankPerforationTexture(template.uHeight);
@@ -177,7 +214,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
 
   if (!template) return null;
 
-  const isSelected = selectedDeviceId === device.instanceId;
+  const isSelected = selectedDeviceId === device.instanceId || isMultiSelected;
   const isMoving = movingDeviceId === device.instanceId;
   const overDepth =
     template.formFactor !== 'shelf' &&
@@ -224,8 +261,25 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
   const isShelfInteractive =
     template.visualStyle === 'shelf' && activeShelfTargetTpl !== null;
 
+  const handleSingleClick = (e: {
+    stopPropagation: () => void;
+    nativeEvent?: MouseEvent;
+    clientX?: number;
+    clientY?: number;
+  }) => {
+    if (select3dTrigger !== 'click') return;
+    const start = lmbDownRef.current;
+    const cx = e.nativeEvent?.clientX ?? e.clientX ?? 0;
+    const cy = e.nativeEvent?.clientY ?? e.clientY ?? 0;
+    if (start && Math.hypot(cx - start.x, cy - start.y) > 6) return;
+    e.stopPropagation();
+    useWorkspacePrefsStore.getState().setRackMultiSelected([]);
+    selectDevice(device.instanceId);
+  };
+
   const handleDoubleClick = (e: { stopPropagation: () => void }) => {
     e.stopPropagation();
+    useWorkspacePrefsStore.getState().setRackMultiSelected([]);
     selectDevice(device.instanceId);
   };
 
@@ -233,14 +287,21 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
     button: number;
     clientX: number;
     clientY: number;
+    shiftKey?: boolean;
+    altKey?: boolean;
     stopPropagation?: () => void;
   }) => {
     if (e.button === 2) {
       rmbDownRef.current = { x: e.clientX, y: e.clientY };
       return;
     }
+    if (e.button === 0) {
+      lmbDownRef.current = { x: e.clientX, y: e.clientY };
+    }
     if (
       e.button === 0 &&
+      !e.shiftKey &&
+      !e.altKey &&
       onStartLongPressDrag &&
       mode === 'build' &&
       template.formFactor !== 'tower' &&
@@ -280,6 +341,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
     return (
       <group position={[center.x, center.y, center.z]} rotation={[0, rotationY, 0]}>
         <group
+          onClick={handleSingleClick}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -429,6 +491,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
     return (
       <group position={[center.x, center.y, center.z]} rotation={[0, rotationY, 0]}>
         <group
+          onClick={handleSingleClick}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -623,6 +686,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
         <mesh
           castShadow={!isXray}
           receiveShadow
+          onClick={handleSingleClick}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -774,6 +838,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
         <mesh
           castShadow={!isXray}
           receiveShadow
+          onClick={handleSingleClick}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -794,6 +859,7 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
         {/* Front bezel panel */}
         <mesh
           position={[0, 0, halfDepth - 0.001]}
+          onClick={handleSingleClick}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
           onContextMenu={handleContextMenu}
@@ -995,15 +1061,19 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
     (p) => p.face === 'rear' && (p.kind === 'power-c14' || p.kind === 'power-c13')
   );
 
+  const isPatchPanel = template.visualStyle === 'patch-panel';
+
   return (
     <group position={[center.x, center.y, center.z]} rotation={[0, rotationY, 0]}>
-      {/* Main Sheet-Metal Chassis Body */}
+      {/* Main Sheet-Metal Chassis Body (Patch panels use slim front frame + open rear PCB & IDC!) */}
       <mesh
+        position={isPatchPanel ? [0, 0, halfDepth - 0.015] : [0, 0, 0]}
         castShadow={!isXray}
         receiveShadow
+        onClick={handleSingleClick}
         onDoubleClick={handleDoubleClick}
       >
-        <boxGeometry args={[CHASSIS_WIDTH, heightM, depthM]} />
+        <boxGeometry args={[CHASSIS_WIDTH, heightM, isPatchPanel ? 0.03 : depthM]} />
         <meshStandardMaterial
           color={template.chassisColor}
           roughness={0.48}
@@ -1054,7 +1124,8 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
       <mesh
         position={[0, 0, halfDepth - 0.0018]}
         castShadow={!isXray}
-        onDoubleClick={handleDoubleClick}
+        onClick={handleSingleClick}
+          onDoubleClick={handleDoubleClick}
         onPointerDown={handlePointerDown}
         onContextMenu={handleContextMenu}
       >
@@ -1371,42 +1442,158 @@ export const DeviceMesh: React.FC<DeviceMeshProps> = React.memo(({ device, onSta
         </group>
       )}
 
-      {/* === Front & Rear Detailing: Patch Panel 24p (Label Strips + Rear Cable Support Bar) === */}
-      {template.visualStyle === 'patch-panel' && !isXray && (
-        <group>
-          {/* 4 white printable port numbering strips (1-6, 7-12, 13-18, 19-24) */}
-          {[-0.154, -0.052, 0.051, 0.153].map((lx, idx) => (
-            <group key={`pp-lbl-${idx}`} position={[lx, 0.0125, halfDepth + 0.0014]}>
-              <mesh>
-                <boxGeometry args={[0.091, 0.0062, 0.001]} />
-                <meshStandardMaterial color="#f1f5f9" roughness={0.65} />
-              </mesh>
-              <Text
-                position={[0, 0, 0.0008]}
-                fontSize={0.0042}
-                color="#0f172a"
-                anchorX="center"
-                anchorY="middle"
-              >
-                {`${idx * 6 + 1}  ${idx * 6 + 2}  ${idx * 6 + 3}  ${idx * 6 + 4}  ${idx * 6 + 5}  ${idx * 6 + 6}`}
-              </Text>
-            </group>
-          ))}
-          {/* Rear wire management support bar */}
-          <group position={[0, -0.004, -halfDepth - 0.026]}>
-            <mesh>
-              <boxGeometry args={[CHASSIS_WIDTH - 0.02, 0.005, 0.006]} />
-              <meshStandardMaterial color="#334155" roughness={0.42} metalness={0.6} />
+      {/* === Front & Rear Detailing: Patch Panel 24p / 48p / Keystone (Labels + Open PCB + IDC-110 + Rear Support Bar) === */}
+      {template.visualStyle === 'patch-panel' && (() => {
+        const is48 = template.uHeight >= 2;
+        const rowSpecs = is48
+          ? [
+              { yLabel: 0.0325, yPcb: 0.02, offset: 0 },
+              { yLabel: -0.0075, yPcb: -0.02, offset: 24 },
+            ]
+          : [{ yLabel: 0.0125, yPcb: 0, offset: 0 }];
+        const pcbZ = halfDepth - 0.032;
+        const idcZ = halfDepth - 0.043;
+        const supportBarZ = -halfDepth + 0.006;
+        const armLen = Math.max(0.04, halfDepth * 2 - 0.032);
+        const armCenterZ = (halfDepth - 0.028 + supportBarZ) / 2;
+
+        return (
+          <group>
+            {/* Front printable port numbering strips + live category color pips for rear-terminated lines */}
+            {!isXray &&
+              rowSpecs.map((rs, rIdx) => (
+                <group key={`pp-row-${rIdx}`}>
+                  {[-0.154, -0.052, 0.051, 0.153].map((lx, idx) => {
+                    const startN = rs.offset + idx * 6 + 1;
+                    return (
+                      <group key={`pp-lbl-${rIdx}-${idx}`} position={[lx, rs.yLabel, halfDepth + 0.0014]}>
+                        <mesh>
+                          <boxGeometry args={[0.091, 0.0062, 0.001]} />
+                          <meshStandardMaterial color="#f1f5f9" roughness={0.65} />
+                        </mesh>
+                        <Text
+                          position={[0, 0, 0.0008]}
+                          fontSize={0.004}
+                          color="#0f172a"
+                          anchorX="center"
+                          anchorY="middle"
+                        >
+                          {`${startN}  ${startN + 1}  ${startN + 2}  ${startN + 3}  ${startN + 4}  ${startN + 5}`}
+                        </Text>
+                      </group>
+                    );
+                  })}
+                </group>
+              ))}
+
+            {/* Small colored termination indicator dot above each port with an incoming rear cable */}
+            {template.ports.map((p) => {
+              const ln = terminatedByPort.get(p.id);
+              if (!ln) return null;
+              return (
+                <mesh
+                  key={`pp-term-pip-${p.id}`}
+                  position={[p.x, p.y + 0.0085, halfDepth + 0.0022]}
+                >
+                  <boxGeometry args={[0.009, 0.0024, 0.001]} />
+                  <meshBasicMaterial color={ln.color} />
+                </mesh>
+              );
+            })}
+
+            {/* Rear Open Green PCB Board */}
+            <mesh position={[0, 0, pcbZ]}>
+              <boxGeometry args={[CHASSIS_WIDTH - 0.024, heightM - 0.006, 0.0026]} />
+              <meshStandardMaterial
+                color="#14532d"
+                roughness={0.45}
+                metalness={0.18}
+                transparent={isXray}
+                opacity={isXray ? 0.52 : 1}
+              />
             </mesh>
-            {[-CHASSIS_WIDTH / 2 + 0.014, CHASSIS_WIDTH / 2 - 0.014].map((bx, i) => (
-              <mesh key={i} position={[bx, 0, 0.014]}>
-                <boxGeometry args={[0.005, 0.006, 0.028]} />
-                <meshStandardMaterial color="#334155" roughness={0.42} metalness={0.6} />
-              </mesh>
+
+            {/* Rear 110 / Krone IDC Punch-Down Terminal Blocks (4 blocks × 6 ports per row) */}
+            {rowSpecs.map((rs, rIdx) => (
+              <group key={`idc-row-${rIdx}`}>
+                {[-0.154, -0.052, 0.051, 0.153].map((bx, bIdx) => (
+                  <group key={`idc-blk-${rIdx}-${bIdx}`} position={[bx, rs.yPcb, idcZ]}>
+                    {/* Dark IDC body */}
+                    <mesh>
+                      <boxGeometry args={[0.09, 0.022, 0.018]} />
+                      <meshStandardMaterial
+                        color="#1e293b"
+                        roughness={0.5}
+                        metalness={0.22}
+                        transparent={isXray}
+                        opacity={isXray ? 0.6 : 1}
+                      />
+                    </mesh>
+                    {/* T568B color-code reference stripe along IDC top/bottom edge */}
+                    <mesh position={[0, 0.0095, -0.0092]}>
+                      <boxGeometry args={[0.086, 0.0026, 0.0008]} />
+                      <meshBasicMaterial color="#f97316" />
+                    </mesh>
+                    <mesh position={[0, -0.0095, -0.0092]}>
+                      <boxGeometry args={[0.086, 0.0026, 0.0008]} />
+                      <meshBasicMaterial color="#22c55e" />
+                    </mesh>
+                    {/* Individual metallic IDC contact teeth fins */}
+                    {Array.from({ length: 6 }, (_, pi) => {
+                      const tx = -0.0375 + pi * 0.015;
+                      return (
+                        <mesh key={`fin-${pi}`} position={[tx, 0, -0.0092]}>
+                          <boxGeometry args={[0.004, 0.014, 0.002]} />
+                          <meshStandardMaterial color="#cbd5e1" roughness={0.3} metalness={0.82} />
+                        </mesh>
+                      );
+                    })}
+                  </group>
+                ))}
+              </group>
             ))}
+
+            {/* Rear Steel Cable Management Support Bar (Удочка / скоба организатора с проушинами Velcro) */}
+            <group name="patch-rear-support-bar">
+              {/* Side cantilever arms from front flange to rear bar */}
+              {[-CHASSIS_WIDTH / 2 + 0.01, CHASSIS_WIDTH / 2 - 0.01].map((ax, i) => (
+                <mesh key={`arm-${i}`} position={[ax, 0, armCenterZ]}>
+                  <boxGeometry args={[0.005, Math.min(heightM * 0.65, 0.022), armLen]} />
+                  <meshStandardMaterial
+                    color="#334155"
+                    roughness={0.42}
+                    metalness={0.62}
+                    transparent={isXray}
+                    opacity={isXray ? 0.55 : 1}
+                  />
+                </mesh>
+              ))}
+              {/* Main rear transverse support bar(s) */}
+              {rowSpecs.map((rs, rIdx) => (
+                <group key={`bar-${rIdx}`} position={[0, rs.yPcb - 0.006, supportBarZ]}>
+                  <mesh>
+                    <boxGeometry args={[CHASSIS_WIDTH - 0.016, 0.006, 0.012]} />
+                    <meshStandardMaterial
+                      color="#475569"
+                      roughness={0.38}
+                      metalness={0.68}
+                      transparent={isXray}
+                      opacity={isXray ? 0.65 : 1}
+                    />
+                  </mesh>
+                  {/* Velcro / cable tie retention loops along the bar */}
+                  {[-0.18, -0.11, -0.04, 0.04, 0.11, 0.18].map((lx, li) => (
+                    <mesh key={`loop-${li}`} position={[lx, 0.0045, 0]}>
+                      <boxGeometry args={[0.008, 0.005, 0.014]} />
+                      <meshStandardMaterial color="#64748b" roughness={0.4} metalness={0.7} />
+                    </mesh>
+                  ))}
+                </group>
+              ))}
+            </group>
           </group>
-        </group>
-      )}
+        );
+      })()}
 
       {/* === Front & Rear Detailing: Optical ODF 1U (Knurled Thumbscrews, Laser Warning, PG Glands) === */}
       {template.visualStyle === 'odf' && !isXray && (

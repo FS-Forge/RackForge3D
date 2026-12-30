@@ -1,5 +1,11 @@
 import type { ElectricalProjectData } from '../electrical/types';
-import type { CableConnection, GostSettings, PlacedDevice, RackConfig } from '../../types/rack';
+import type {
+  CableConnection,
+  GostSettings,
+  PlacedDevice,
+  RackConfig,
+  RackIncomingLine,
+} from '../../types/rack';
 
 export type FloorplanDisplayMode = 'ugo' | '2d';
 
@@ -19,14 +25,32 @@ export type FloorplanTool =
   | 'select'
   | 'wall'
   | 'arc-wall'
+  | 'column'
   | 'door'
   | 'glass-door'
   | 'window'
+  | 'arch'
   | 'room'
   | 'place'
   | 'route';
 
 export type WallMaterial = 'concrete' | 'brick' | 'drywall' | 'glass';
+
+export type ColumnShape = 'rect' | 'round';
+export type ColumnMaterial = 'concrete' | 'brick';
+
+export interface FloorplanColumn {
+  id: string;
+  shape: ColumnShape;
+  x: number; // center X in mm
+  y: number; // center Y in mm
+  widthMm: number; // width along local X (or diameter when shape === 'round')
+  depthMm: number; // depth along local Y (matches widthMm when shape === 'round')
+  rotationDeg: number;
+  material: ColumnMaterial;
+  /** Metal rebar mesh shielding (defaults to true for concrete, false for brick) */
+  reinforced?: boolean;
+}
 
 export interface FloorplanWall {
   id: string;
@@ -42,15 +66,26 @@ export interface FloorplanWall {
   curveOffsetMm?: number;
 }
 
+export type DoorMaterial = 'wood' | 'metal' | 'fire-steel' | 'glass' | 'pvc';
+export type DoorHingeSide = 'left' | 'right';
+
 export interface FloorplanOpening {
   id: string;
   wallId: string;
-  kind: 'door' | 'glass-door' | 'window';
+  kind: 'door' | 'glass-door' | 'window' | 'arch';
   /** Distance from wall start (x1,y1) to opening center along the wall, in mm */
   offsetMm: number;
   widthMm: number;
+  /** Opening height in mm (defaults: 2100 for doors, 1500 for windows) */
+  heightMm?: number;
   /** Door swing side relative to wall normal: 1 or -1 */
   swingSide: 1 | -1;
+  /** Hinge side along wall tangent: 'left' (default) or 'right' */
+  hingeSide?: DoorHingeSide;
+  /** Double-leaf (two opposing leaves) door */
+  doubleLeaf?: boolean;
+  /** Door material for visual coding, Wi-Fi RF attenuation and camera visibility */
+  doorMaterial?: DoorMaterial;
 }
 
 export interface FloorplanRoomLabel {
@@ -83,7 +118,10 @@ export type FloorplanItemKind =
   | 'wifi-wall'
   | 'cam-dome'
   | 'cam-bullet'
-  | 'skud-panel';
+  | 'skud-panel'
+  | 'intercom-panel'
+  | 'intercom-monitor'
+  | 'custom-device';
 
 export type FloorplanCableType = 'power-vvg' | 'utp-cat6' | 'fiber';
 
@@ -109,6 +147,7 @@ export interface NestedRackPayload {
   rack: RackConfig;
   devices: PlacedDevice[];
   cables: CableConnection[];
+  incomingLines?: RackIncomingLine[];
   gost?: GostSettings;
 }
 
@@ -169,6 +208,12 @@ export interface FloorplanItem {
   snappedWallId?: string;
   /** Shared socket block group ID when snapped side-by-side into a multi-gang block */
   blockGroupId?: string;
+  /** Economy 100Mbps split mode (1 physical 8-core UTP feeds both ports of a 2×RJ-45 outlet: 4+4 wires) */
+  splitPairs100M?: boolean;
+  /** Reference to CustomFloorplanDeviceSpec.id when kind === 'custom-device' */
+  customDeviceId?: string;
+  /** Persisted fallback color for custom device */
+  customColor?: string;
   /** Nested full 2D/3D rack state opened via 2xLMB on rack-floor / rack-wall */
   nestedRack?: NestedRackPayload;
   /** Nested full 2D/3D electrical panel state opened via 2xLMB on elec-panel */
@@ -194,6 +239,12 @@ export interface FloorplanRoute {
   layerId?: string;
   /** Direct point-to-point line (only when allowDirectRoutes is enabled) */
   isDirect?: boolean;
+  /** Economy 100Mbps split mode on this UTP run (2×100M over 1 physical cable: 4+4 wires) */
+  splitPairs100M?: boolean;
+  /** Variant B: shared physical UTP cable group ID linking 2 separate endpoints (Channel A + Channel B) */
+  sharedCableGroupId?: string;
+  /** Channel inside a shared 8-core UTP cable: A = Or+Gr (1-2, 3-6), B = Bl+Br (1-2, 3-6) */
+  sharedCableChannel?: 'A' | 'B';
 }
 
 export interface FloorplanUnderlay {
@@ -214,6 +265,8 @@ export interface FloorplanProjectData {
   gridMm: number;
   displayMode: FloorplanDisplayMode;
   allowDirectRoutes?: boolean;
+  /** Global economy toggle: split 2×RJ-45 outlets over 1 physical 8-core UTP (2×100 Mbps) */
+  economySplit100M?: boolean;
   /** Visual cable route stroke weight in plan mm (default 14 — thin CAD weight) */
   routeStrokeMm?: number;
   autoLayersEnabled?: boolean;
@@ -225,6 +278,7 @@ export interface FloorplanProjectData {
   showCamFov: boolean;
   showDimensions: boolean;
   walls: FloorplanWall[];
+  columns?: FloorplanColumn[];
   openings: FloorplanOpening[];
   rooms: FloorplanRoomLabel[];
   items: FloorplanItem[];

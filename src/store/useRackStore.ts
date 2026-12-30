@@ -44,6 +44,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
   rack: { ...DEMO_RACK },
   devices: DEMO_DEVICES.map((d) => ({ ...d })),
   cables: DEMO_CABLES.map((c) => ({ ...c })),
+  incomingLines: [],
   customTemplates: getCustomTemplates(),
 
   historyPast: [],
@@ -53,6 +54,9 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
   activeLeftTab: 'catalog',
   selectedDeviceId: null,
   selectedCableId: null,
+  selectedIncomingLineId: null,
+  editingIncomingLineId: null,
+  pendingIncomingLineId: null,
   placingTemplateId: null,
   movingDeviceId: null,
   pendingPort: null,
@@ -173,7 +177,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       if (state.historyPast.length === 0) return state;
       const previous = state.historyPast[state.historyPast.length - 1];
       const nextPast = state.historyPast.slice(0, -1);
-      const current = cloneSnapshot(state.rack, state.devices, state.cables);
+      const current = cloneSnapshot(state.rack, state.devices, state.cables, state.incomingLines);
       const nextFuture = [current, ...state.historyFuture].slice(0, MAX_HISTORY);
 
       const validIds = new Set(previous.devices.map((d) => d.instanceId));
@@ -182,6 +186,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
         rack: previous.rack,
         devices: previous.devices,
         cables: previous.cables,
+        incomingLines: previous.incomingLines ?? state.incomingLines,
         historyPast: nextPast,
         historyFuture: nextFuture,
         selectedDeviceId:
@@ -193,6 +198,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
             ? state.selectedCableId
             : null,
         pendingPort: null,
+        pendingIncomingLineId: null,
         placingTemplateId: null,
         statusToast: 'Отменено (Ctrl+Z)',
       };
@@ -203,7 +209,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       if (state.historyFuture.length === 0) return state;
       const next = state.historyFuture[0];
       const nextFuture = state.historyFuture.slice(1);
-      const current = cloneSnapshot(state.rack, state.devices, state.cables);
+      const current = cloneSnapshot(state.rack, state.devices, state.cables, state.incomingLines);
       const nextPast = [...state.historyPast, current].slice(-MAX_HISTORY);
 
       const validIds = new Set(next.devices.map((d) => d.instanceId));
@@ -212,6 +218,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
         rack: next.rack,
         devices: next.devices,
         cables: next.cables,
+        incomingLines: next.incomingLines ?? state.incomingLines,
         historyPast: nextPast,
         historyFuture: nextFuture,
         selectedDeviceId:
@@ -223,6 +230,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
             ? state.selectedCableId
             : null,
         pendingPort: null,
+        pendingIncomingLineId: null,
         placingTemplateId: null,
         statusToast: 'Возвращено (Ctrl+Y)',
       };
@@ -429,9 +437,16 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       ...pushHistory(state),
       devices: [],
       cables: [],
+      incomingLines: state.incomingLines.map((ln) => ({
+        ...ln,
+        patchPanelId: undefined,
+        patchPortId: undefined,
+      })),
       selectedDeviceId: null,
       selectedCableId: null,
+      selectedIncomingLineId: null,
       pendingPort: null,
+      pendingIncomingLineId: null,
       placingTemplateId: null,
       statusToast: 'Стойка очищена',
     })),
@@ -524,6 +539,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
         gost: data.gost ? { ...DEFAULT_GOST, ...data.gost } : DEFAULT_GOST,
         devices: Array.isArray(data.devices) ? data.devices : [],
         cables: Array.isArray(data.cables) ? data.cables : [],
+        incomingLines: Array.isArray(data.incomingLines) ? data.incomingLines : [],
         customTemplates: mergedCustom,
         ...(hasDc && data.datacenter
           ? {
@@ -542,7 +558,9 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
             }),
         selectedDeviceId: null,
         selectedCableId: null,
+        selectedIncomingLineId: null,
         pendingPort: null,
+        pendingIncomingLineId: null,
         placingTemplateId: null,
         statusToast: `Проект загружен: ${data.rack?.name ?? 'Без названия'}`,
       };
@@ -597,6 +615,7 @@ export const useRackStore = create<RackStoreState>((set, get) => ({
       rack: state.rack,
       devices: state.devices,
       cables: state.cables,
+      ...(state.incomingLines.length > 0 ? { incomingLines: state.incomingLines } : {}),
       gost: state.gost,
       ...(usedCustom.length > 0 ? { customTemplates: usedCustom } : {}),
       ...(isMultiRackHall

@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Layers,
   Plus,
-  RotateCcw,
   Search,
   Sliders,
   Sparkles,
@@ -22,8 +21,16 @@ import {
   VENDOR_ORDER,
 } from '../data/catalog';
 import { useRackStore } from '../store/useRackStore';
-import { CableType, DeviceCategory, FrontDoorType, RearDoorType } from '../types/rack';
+import { useWorkspacePrefsStore } from '../store/useWorkspacePrefsStore';
+import {
+  CableType,
+  DeviceCategory,
+  FrontDoorType,
+  RearDoorType,
+  TrunkLineCategory,
+} from '../types/rack';
 import { getUsableDepthMm } from '../utils/geometry';
+import { resolveLiveTrunkLineColor, TRUNK_CATEGORY_META } from '../utils/patchPanelLogic';
 import { BatchPatchModal } from './BatchPatchModal';
 import { CustomDeviceModal } from './CustomDeviceModal';
 import { DeviceThumbnail } from './DeviceThumbnail';
@@ -70,6 +77,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({ forcedTab }) => {
   const [search, setSearch] = useState('');
   const [poeFilter, setPoeFilter] = useState<PoeFilter>('all');
   const [layerFilter, setLayerFilter] = useState<LayerFilter>('all');
+  const [trunkCatFilter, setTrunkCatFilter] = useState<'all' | TrunkLineCategory>('all');
   const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [openCategories, setOpenCategories] = useState<Record<DeviceCategory, boolean>>({
@@ -92,9 +100,11 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({ forcedTab }) => {
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const incomingLines = useRackStore((s) => s.incomingLines);
   const customTemplates = useRackStore((s) => s.customTemplates);
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
   const selectedCableId = useRackStore((s) => s.selectedCableId);
+  const selectedIncomingLineId = useRackStore((s) => s.selectedIncomingLineId);
 
   const activeCableType = useRackStore((s) => s.activeCableType);
   const activeCableColor = useRackStore((s) => s.activeCableColor);
@@ -108,11 +118,18 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({ forcedTab }) => {
   const setCableSettings = useRackStore((s) => s.setCableSettings);
   const selectCable = useRackStore((s) => s.selectCable);
   const removeCable = useRackStore((s) => s.removeCable);
+  const addManualIncomingLine = useRackStore((s) => s.addManualIncomingLine);
+  const removeIncomingLine = useRackStore((s) => s.removeIncomingLine);
+  const openIncomingLineDialog = useRackStore((s) => s.openIncomingLineDialog);
+  const autoBuildPatchPanelsFromIncoming = useRackStore(
+    (s) => s.autoBuildPatchPanelsFromIncoming
+  );
+  const rebuildAllPatchPanels = useRackStore((s) => s.rebuildAllPatchPanels);
+  const cablePalette = useWorkspacePrefsStore((s) => s.cablePalette);
+  const customFloorplanDevices = useWorkspacePrefsStore((s) => s.customFloorplanDevices);
+  const openSettingsModal = useWorkspacePrefsStore((s) => s.openSettingsModal);
   const clearRack = useRackStore((s) => s.clearRack);
   const autoArrangeRack = useRackStore((s) => s.autoArrangeRack);
-  const loadDemoRack = useRackStore((s) => s.loadDemoRack);
-  const loadFull47URack = useRackStore((s) => s.loadFull47URack);
-  const loadTowerUpsDemoRack = useRackStore((s) => s.loadTowerUpsDemoRack);
 
   const allCatalog = useMemo(
     () => [...DEVICE_CATALOG, ...customTemplates],
@@ -649,18 +666,6 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({ forcedTab }) => {
                 <Sparkles size={14} />
                 Автокомпоновка шкафа
               </button>
-              <button type="button" className="secondary-btn" onClick={loadDemoRack}>
-                <RotateCcw size={14} />
-                Загрузить демо-проект (24U)
-              </button>
-              <button type="button" className="secondary-btn" onClick={loadFull47URack}>
-                <Layers size={14} />
-                Полная стойка 47U (ЦОД)
-              </button>
-              <button type="button" className="secondary-btn" onClick={loadTowerUpsDemoRack}>
-                <Box size={14} />
-                Шкаф 32U + Башенный ИБП (на колёсах)
-              </button>
               <button type="button" className="danger-btn" onClick={clearRack}>
                 <Trash2 size={14} />
                 Очистить стойку
@@ -773,6 +778,173 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({ forcedTab }) => {
                 value={activeCableSag}
                 onChange={(e) => setCableSettings({ sag: Number(e.target.value) })}
               />
+            </div>
+
+            <div className="field">
+              <div className="field-row">
+                <label>
+                  Входящая коса ({incomingLines.filter((l) => Boolean(l.patchPanelId)).length}/
+                  {incomingLines.length} расшито)
+                </label>
+                <button
+                  type="button"
+                  className="cam-btn"
+                  onClick={() =>
+                    addManualIncomingLine(
+                      trunkCatFilter !== 'all' ? { category: trunkCatFilter } : undefined
+                    )
+                  }
+                  title="Добавить внешнюю линию (розетку, камеру, Wi-Fi или оптику) в косу шкафа"
+                >
+                  <Plus size={12} />
+                  Линия
+                </button>
+              </div>
+
+              <div className="segmented full">
+                <button
+                  type="button"
+                  className={`seg-btn ${(rack.trunkEntrySide ?? 'top') === 'top' ? 'active' : ''}`}
+                  onClick={() => updateRack({ trunkEntrySide: 'top' })}
+                >
+                  Ввод сверху
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rack.trunkEntrySide === 'bottom' ? 'active' : ''}`}
+                  onClick={() => updateRack({ trunkEntrySide: 'bottom' })}
+                >
+                  Ввод снизу
+                </button>
+              </div>
+
+              {incomingLines.length > 0 && (() => {
+                const filteredLines =
+                  trunkCatFilter === 'all'
+                    ? incomingLines
+                    : incomingLines.filter((l) => l.category === trunkCatFilter);
+                const totalUnterm = incomingLines.filter((l) => !l.patchPanelId).length;
+                return (
+                  <>
+                    <div className="filter-pill-row" style={{ marginTop: 2 }}>
+                      {(
+                        ['all', 'lan', 'cctv', 'wifi', 'skud', 'intercom', 'custom', 'fiber'] as const
+                      ).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          className={`filter-pill ${trunkCatFilter === cat ? 'active' : ''}`}
+                          onClick={() => setTrunkCatFilter(cat)}
+                        >
+                          {cat === 'all' ? 'Все' : TRUNK_CATEGORY_META[cat].shortLabel}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 5 }}>
+                      {totalUnterm > 0 ? (
+                        <button
+                          type="button"
+                          className="tool-btn primary"
+                          style={{ flex: 1, justifyContent: 'center' }}
+                          onClick={() => autoBuildPatchPanelsFromIncoming()}
+                        >
+                          <Sparkles size={13} />
+                          Дорасшить ({totalUnterm})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ flex: 1, justifyContent: 'center' }}
+                          onClick={() => rebuildAllPatchPanels()}
+                          title="Заново оптимально распределить патч-панели 24p/48p по подсистемам"
+                        >
+                          <Sparkles size={13} />
+                          Пересобрать панели
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="cam-btn"
+                        onClick={() => openSettingsModal('cables', 'rack')}
+                        title="Настроить палитру цветов кабелей и кастомные устройства"
+                      >
+                        Палитра
+                      </button>
+                    </div>
+
+                    <div className="cable-list" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                      {filteredLines.map((ln) => {
+                        const panel = ln.patchPanelId
+                          ? devices.find((d) => d.instanceId === ln.patchPanelId)
+                          : null;
+                        const portLbl = panel
+                          ? resolveDeviceTemplate(panel)?.ports.find((p) => p.id === ln.patchPortId)
+                              ?.label ?? ln.patchPortId
+                          : null;
+                        const liveCol = resolveLiveTrunkLineColor(
+                          ln,
+                          cablePalette,
+                          customFloorplanDevices
+                        );
+                        return (
+                          <div
+                            key={ln.id}
+                            className={`cable-row ${selectedIncomingLineId === ln.id ? 'selected' : ''}`}
+                            onClick={() => openIncomingLineDialog(ln.id)}
+                            title="Клик — открыть перенос на другую патч-панель и распиновку T568B"
+                          >
+                            <span
+                              className="cable-dot"
+                              style={{
+                                backgroundColor: liveCol,
+                                border: '1px solid rgba(148,163,184,0.55)',
+                              }}
+                            />
+                            <div className="cable-row-info">
+                              <div className="cable-row-label">
+                                {ln.label} · {ln.lengthM}м
+                                {ln.splitPairGroupId ? ' · 100М' : ''}
+                              </div>
+                              <div className="cable-row-sub">
+                                {panel && portLbl
+                                  ? `${panel.label} (${portLbl})`
+                                  : 'В косе (не расшита)'}
+                                {ln.room ? ` · ${ln.room}` : ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="cam-btn"
+                              title="Перенести на другую патч-панель / посмотреть распиновку"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openIncomingLineDialog(ln.id);
+                              }}
+                            >
+                              Порт
+                            </button>
+                            {!ln.floorplanRouteId && (
+                              <button
+                                type="button"
+                                className="icon-btn danger"
+                                title="Удалить ручную линию"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removeIncomingLine(ln.id);
+                                }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             <div className="field">

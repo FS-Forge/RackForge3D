@@ -5,7 +5,12 @@ import {
   DeviceTemplate,
   PlacedDevice,
   RackConfig,
+  RackIncomingLine,
 } from '../types/rack';
+import {
+  isPatchPanelTemplate,
+  tracePatchPortEndToEnd,
+} from './patchPanelLogic';
 import {
   buildCableCurve,
   computeRackStats,
@@ -399,7 +404,8 @@ export function computeAutoArrangeDevices(
 export function runProjectAudit(
   rack: RackConfig,
   devices: PlacedDevice[],
-  cables: CableConnection[]
+  cables: CableConnection[],
+  incomingLines: RackIncomingLine[] = []
 ): ProjectAuditReport {
   const findings: AuditFinding[] = [];
   const stats = computeRackStats(devices, resolveDeviceTemplate);
@@ -746,6 +752,104 @@ export function runProjectAudit(
         title: `PoE-бюджет ${dev.label} загружен на ${loadPct}% (${estimatedPoeW}/${budgetW} Вт)`,
         detail: `Остаётся менее 15% запаса PoE-мощности. При добавлении камер с ИК-подсветкой возможны перезагрузки портов.`,
         deviceId: dev.instanceId,
+      });
+    }
+  }
+
+  // === End-to-End Structured Cabling (SCS) Audit: Incoming Trunk Bundle & Patch Panels ===
+  if (incomingLines.length > 0) {
+    const unterminated = incomingLines.filter((ln) => !ln.patchPanelId || !ln.patchPortId);
+    if (unterminated.length > 0) {
+      findings.push({
+        id: 'scs-unterminated-bundle',
+        severity: 'warning',
+        category: 'cables',
+        title: `Не расшито кабелей из косы: ${unterminated.length} из ${incomingLines.length}`,
+        detail: `Кабели с 2D-плана (${unterminated
+          .slice(0, 4)
+          .map((l) => l.label)
+          .join(', ')}${unterminated.length > 4 ? '…' : ''}) висят в вводе шкафа. Расшейте их в тыл патч-панели / ODF.`,
+      });
+    }
+
+    let unpatchedFrontCount = 0;
+    let emptyRearCount = 0;
+
+    for (const dev of devices) {
+      const tpl = tplMap.get(dev.instanceId);
+      if (!isPatchPanelTemplate(tpl)) continue;
+      for (const port of tpl!.ports) {
+        const trace = tracePatchPortEndToEnd(dev, port, devices, cables, incomingLines);
+        if (trace.status === 'unpatched-front') {
+          unpatchedFrontCount++;
+        } else if (trace.status === 'empty-rear') {
+          emptyRearCount++;
+        }
+        if (trace.poeWarning && trace.incomingLine) {
+          findings.push({
+            id: `scs-poe-${dev.instanceId}-${port.id}`,
+            severity: 'error',
+            category: 'power',
+            title: `Нет PoE для «${trace.incomingLine.label}» (${dev.label} / ${port.label})`,
+            detail: `${trace.poeWarning}. Переключите патч-корд в PoE-коммутатор или добавьте PoE-инжектор.`,
+            deviceId: trace.peerDevice?.instanceId ?? dev.instanceId,
+          });
+        }
+        if (trace.lengthWarning && trace.incomingLine) {
+          findings.push({
+            id: `scs-len-${dev.instanceId}-${port.id}`,
+            severity: (trace.totalChannelM ?? 0) > 100 ? 'error' : 'warning',
+            category: 'cables',
+            title: `Длина линии «${trace.incomingLine.label}»: ${trace.totalChannelM ?? trace.incomingLine.lengthM} м`,
+            detail: `${trace.lengthWarning}. По стандарту TIA-568 максимальная длина медного канала UTP — 100 м (90 м стационарно + 10 м патч-корды).`,
+            deviceId: dev.instanceId,
+          });
+        }
+      }
+    }
+
+    if (unpatchedFrontCount > 0) {
+      findings.push({
+        id: 'scs-unpatched-front',
+        severity: 'warning',
+        category: 'cables',
+        title: `Расшито в патч-панель, но без патч-корда: ${unpatchedFrontCount} шт.`,
+        detail: `Линии заведены в тыл IDC патч-панели, но с лицевой стороны не соединены патч-кордом с коммутатором.`,
+      });
+    }
+    if (emptyRearCount > 0) {
+      findings.push({
+        id: 'scs-empty-rear',
+        severity: 'info',
+        category: 'cables',
+        title: `Патч-корды в пустые порты патч-панели: ${emptyRearCount} шт.`,
+        detail: `На лицевую сторону патч-панели подключены патч-корды, но в тыл этих портов не заведено ни одной линии из косы.`,
+      });
+    }
+
+    // Check economy 2×100Mbps (4+4 wire) split cables for Gigabit / high-PoE limitations
+    const splitWifi = incomingLines.filter(
+      (ln) => ln.splitPairGroupId && ln.category === 'wifi'
+    );
+    if (splitWifi.length > 0) {
+      findings.push({
+        id: 'scs-split-wifi-100m',
+        severity: 'warning',
+        category: 'cables',
+        title: `Wi-Fi точки на сплит-кабеле 100 Мбит/с: ${splitWifi.length} шт.`,
+        detail: `Расщепление UTP (4+4 жилы) ограничивает линк до 100 Мбит/с и отключает 4-парный PoE. Для современных Wi-Fi 6 точек рекомендуется полноценный 8-жильный UTP (1 Гбит/с).`,
+      });
+    }
+    const splitHighPoe = incomingLines.filter(
+      (ln) => ln.splitPairGroupId && (ln.poeW ?? 0) > 15.4
+    );
+    if (splitHighPoe.length > 0) {
+      findings.push({
+        id: 'scs-split-high-poe',
+        severity: 'warning',
+        category: 'power',
+        title: `Высокий PoE (>15.4 Вт) по 4-жильному сплит-кабелю: ${splitHighPoe.length} шт.`,
+        detail: `На расщеплённых линиях 4+4 жилы работает только PoE Mode A (по жилам 1-2/3-6). Убедитесь, что коммутатор поддерживает Mode A, а не только Mode B / 802.3bt.`,
       });
     }
   }

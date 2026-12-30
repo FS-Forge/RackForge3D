@@ -1,10 +1,30 @@
 import { resolveDinTemplate } from './catalog';
 import {
+  CableBrandType,
+  ConductorMaterial,
   EnclosureConfig,
+  OutgoingCable,
   PlacedDinModule,
   PueAuditReport,
   PueIssue,
 } from './types';
+
+export const CABLE_TYPE_LABELS: Record<CableBrandType, string> = {
+  'VVGng-LS': 'ВВГнг(А)-LS (Медь)',
+  NYM: 'NYM (Медь)',
+  PuGV: 'ПуГВ (Медь гибк.)',
+  PVS: 'ПВС (Медь гибк.)',
+  'AVVGng-LS': 'АВВГнг(А)-LS (Алюминий)',
+  'SIP-4': 'СИП-4 (Алюминий, ввод)',
+  APV: 'АПВ (Алюминий)',
+};
+
+export const CABLE_TYPES_BY_MATERIAL: Record<ConductorMaterial, CableBrandType[]> = {
+  cu: ['VVGng-LS', 'NYM', 'PuGV', 'PVS'],
+  al: ['AVVGng-LS', 'SIP-4', 'APV'],
+};
+
+export const STANDARD_CABLE_GAUGES = [1.5, 2.5, 4, 6, 10, 16, 25, 35] as const;
 
 /**
  * Maximum permitted circuit breaker nominal current (A) for copper cable cross-section (mm²)
@@ -17,7 +37,33 @@ export function maxBreakerForCopperCable(cableMm2: number): number {
   if (cableMm2 <= 4.0) return 25;
   if (cableMm2 <= 6.0) return 32;
   if (cableMm2 <= 10.0) return 50;
-  return 63;
+  if (cableMm2 <= 16.0) return 63;
+  if (cableMm2 <= 25.0) return 80;
+  return 100;
+}
+
+/**
+ * Maximum permitted circuit breaker nominal current (A) for aluminum cable cross-section (mm²)
+ * per ПУЭ-7 (табл. 1.3.5). Aluminum has ~1.6× higher resistivity than copper!
+ */
+export function maxBreakerForAluminumCable(cableMm2: number): number {
+  if (cableMm2 <= 1.5) return 6;
+  if (cableMm2 <= 2.5) return 10;
+  if (cableMm2 <= 4.0) return 16;
+  if (cableMm2 <= 6.0) return 25;
+  if (cableMm2 <= 10.0) return 32;
+  if (cableMm2 <= 16.0) return 50;
+  if (cableMm2 <= 25.0) return 63;
+  return 80;
+}
+
+export function maxBreakerForCable(
+  cableMm2: number,
+  material: ConductorMaterial = 'cu'
+): number {
+  return material === 'al'
+    ? maxBreakerForAluminumCable(cableMm2)
+    : maxBreakerForCopperCable(cableMm2);
 }
 
 /**
@@ -31,20 +77,34 @@ export function minInternalWireForBreaker(incomingBreakerA: number): number {
 }
 
 /**
- * Minimum copper cable cross-section (mm²) for a given breaker ratedA.
+ * Minimum cable cross-section (mm²) for a given breaker ratedA & material.
  */
-export function minCableForBreaker(breakerA: number): number {
+export function minCableForBreaker(
+  breakerA: number,
+  material: ConductorMaterial = 'cu'
+): number {
+  if (material === 'al') {
+    if (breakerA <= 10) return 2.5;
+    if (breakerA <= 16) return 4;
+    if (breakerA <= 25) return 6;
+    if (breakerA <= 32) return 10;
+    if (breakerA <= 50) return 16;
+    if (breakerA <= 63) return 25;
+    return 35;
+  }
   if (breakerA <= 10) return 1.5;
   if (breakerA <= 16) return 2.5;
   if (breakerA <= 25) return 4;
   if (breakerA <= 32) return 6;
   if (breakerA <= 50) return 10;
-  return 16;
+  if (breakerA <= 63) return 16;
+  return 25;
 }
 
 export function runPueAudit(
   enclosure: EnclosureConfig,
-  modules: PlacedDinModule[]
+  modules: PlacedDinModule[],
+  outgoingCables: OutgoingCable[] = []
 ): PueAuditReport {
   const issues: PueIssue[] = [];
 
@@ -165,7 +225,108 @@ export function runPueAudit(
     }
   }
 
-  // 2. Internal panel wiring (PuGV) cross-section check
+  // 2. Internal panel wiring (PuGV) & Incoming cable Cu/Al PUE checks
+  const hasBimetallicTerminal = modules.some((m) => m.templateId === 'din-term-alcu-35');
+  const inMat: ConductorMaterial = enclosure.incomingCableMaterial ?? 'cu';
+  const inMm2 = enclosure.incomingCableMm2 || 6;
+  const maxInA = maxBreakerForCable(inMm2, inMat);
+  if (enclosure.incomingBreakerA > maxInA) {
+    const reqIn = minCableForBreaker(enclosure.incomingBreakerA, inMat);
+    issues.push({
+      id: 'incoming-cable-thin',
+      severity: 'error',
+      ruleRef: inMat === 'al' ? 'ПУЭ табл. 1.3.5 (Алюминий)' : 'ПУЭ табл. 1.3.4 (Медь)',
+      title: `Тонкий вводной кабель: ${inMat === 'al' ? 'Алюминий' : 'Медь'} ${inMm2} мм² при вводе ${enclosure.incomingBreakerA}А`,
+      detail: `Вводной кабель (${inMat === 'al' ? 'Al' : 'Cu'} ${inMm2} мм²) допускает вводной автомат не выше ${maxInA}А.`,
+      fixHint: `Увеличьте вводной кабель до ${reqIn} мм² (${inMat === 'al' ? 'Al' : 'Cu'}) или снизьте вводной автомат до ${maxInA}А.`,
+    });
+  }
+
+  // ПУЭ 1.7.131: Minimum PEN conductor cross-section for TN-C-S (Cu >= 10 mm², Al >= 16 mm²)
+  if (enclosure.earthing === 'tn-c-s') {
+    const minPenMm2 = inMat === 'al' ? 16 : 10;
+    if (inMm2 < minPenMm2) {
+      issues.push({
+        id: 'pen-min-section',
+        severity: 'warning',
+        ruleRef: 'ПУЭ 1.7.131 (PEN)',
+        title: `Сечение вводного кабеля (${inMm2} мм² ${inMat === 'al' ? 'Al' : 'Cu'}) меньше нормы для PEN (${minPenMm2} мм²)`,
+        detail:
+          inMat === 'al'
+            ? 'По ПУЭ 1.7.131 алюминиевый совмещённый проводник PEN для разделения в TN-C-S обязан иметь сечение не менее 16 мм² (например, СИП-4 4×16).'
+            : 'По ПУЭ 1.7.131 медный совмещённый проводник PEN обязан иметь сечение не менее 10 мм².',
+        fixHint: `Увеличьте сечение вводного кабеля до ${minPenMm2} мм² или убедитесь, что разделение PEN выполнено в этажном ВРУ.`,
+      });
+    }
+  }
+
+  // Galvanic Cu-Al direct contact check on incoming aluminum feeder (ПУЭ 2.1.21 / ГОСТ 10434)
+  if (inMat === 'al' && !enclosure.incomingHasCuAlAdapter && !hasBimetallicTerminal) {
+    issues.push({
+      id: 'incoming-cual-galvanic',
+      severity: 'error',
+      ruleRef: 'ПУЭ 2.1.21 / Гальваническая пара Cu–Al',
+      title: 'Алюминиевый ввод подключён к медной разводке щита без переходника Al–Cu',
+      detail:
+        'Прямой контакт алюминиевого кабеля (СИП/АВВГ) с медными проводами ПуГВ и латунными шинами вызывает электрохимическую коррозию, рост сопротивления и возгорание контакта.',
+      fixHint:
+        'Добавьте биметаллическую вводную клемму «Клемма Al-Cu» из каталога либо включите опцию «Переходник Al–Cu (ГАМ / паста)» в настройках ввода.',
+    });
+  }
+
+  // 2a. ATS (АВР) / Transfer Switch engineering validation
+  const atsMods = modules.filter((m) => resolveDinTemplate(m.templateId)?.kind === 'ats');
+  const atsCtrlMods = modules.filter(
+    (m) => resolveDinTemplate(m.templateId)?.kind === 'ats-controller'
+  );
+  const transferMods = modules.filter(
+    (m) => resolveDinTemplate(m.templateId)?.kind === 'transfer-switch'
+  );
+  const contactorMods = modules.filter(
+    (m) => resolveDinTemplate(m.templateId)?.kind === 'contactor'
+  );
+
+  for (const ats of [...atsMods, ...transferMods]) {
+    const tpl = resolveDinTemplate(ats.templateId);
+    if (!tpl) continue;
+    if (enclosure.supplyType === '3p-400' && tpl.poles < 4) {
+      issues.push({
+        id: `ats-poles-${ats.id}`,
+        severity: 'error',
+        ruleRef: 'ПУЭ / Схемотехника АВР',
+        title: `Однофазный АВР/рубильник (${tpl.poles}P) в трёхфазном щите 380В: «${ats.label}»`,
+        detail:
+          'Для 3-фазного ввода 380В требуется 4-полюсный АВР (3 фазы + разрыв нуля N), чтобы исключить перетекание токов между нейтралями разных источников.',
+        fixHint: 'Замените аппарат на 4P АВР (ABB / SE / IEK / EKF / DEKraft / CHINT 4P).',
+        moduleId: ats.id,
+      });
+    }
+    if (tpl.ratedA && tpl.ratedA < enclosure.incomingBreakerA) {
+      issues.push({
+        id: `ats-rated-${ats.id}`,
+        severity: 'error',
+        ruleRef: 'ПУЭ 3.1 / Номинал АВР',
+        title: `Номинал АВР «${ats.label}» (${tpl.ratedA}А) ниже вводного автомата (${enclosure.incomingBreakerA}А)`,
+        detail: 'Силовые контакты АВР должны выдерживать не меньше тока вводного автомата.',
+        fixHint: `Выберите АВР на номинал ≥ ${enclosure.incomingBreakerA}А или снизьте вводной автомат.`,
+        moduleId: ats.id,
+      });
+    }
+  }
+
+  if (atsCtrlMods.length > 0 && atsMods.length === 0 && contactorMods.length < 2) {
+    issues.push({
+      id: 'ats-ctrl-no-contactors',
+      severity: 'warning',
+      ruleRef: 'Схемотехника АВР на контакторах',
+      title: 'Контроллер АВР установлен без пары силовых контакторов КМ1 / КМ2',
+      detail:
+        'Для классической схемы АВР с внешним контроллером необходимы 2 реверсивных контактора с механической и электрической блокировкой (КМ1 на Ввод 1 и КМ2 на Ввод 2).',
+      fixHint: 'Добавьте 2 контактора из каталога или замените на моноблочный модульный АВР.',
+      moduleId: atsCtrlMods[0].id,
+    });
+  }
+
   const minInternalWireMm2 = minInternalWireForBreaker(enclosure.incomingBreakerA);
   if (enclosure.internalWireMm2 < minInternalWireMm2) {
     issues.push({
@@ -218,18 +379,51 @@ export function runPueAudit(
       });
     }
 
-    // 4b. Cable fire safety (over-rated MCB / RCBO on thin copper wire)
+    // 4b. Cable fire safety (over-rated MCB / RCBO on thin copper OR aluminum wire) + Al PUE 7.1.34 & Cu-Al check
     if ((tpl.kind === 'mcb' || tpl.kind === 'rcbo') && tpl.ratedA && mod.cableMm2 && mod.cableMm2 > 0) {
-      const maxA = maxBreakerForCopperCable(mod.cableMm2);
+      const linkedCab = outgoingCables.find((c) => c.linkedModuleId === mod.id);
+      const mat: ConductorMaterial = linkedCab?.material ?? mod.cableMaterial ?? 'cu';
+      const hasAdapter = Boolean(linkedCab?.hasCuAlAdapter || mod.hasCuAlAdapter || hasBimetallicTerminal);
+      const maxA = maxBreakerForCable(mod.cableMm2, mat);
       if (tpl.ratedA > maxA) {
-        const reqCable = minCableForBreaker(tpl.ratedA);
+        const reqCable = minCableForBreaker(tpl.ratedA, mat);
         issues.push({
           id: `cable-fire-${mod.id}`,
           severity: 'error',
-          ruleRef: 'ПУЭ 3.1.4 / Пожаробезопасность',
-          title: `ПОЖАРООПАСНО: автомат ${tpl.ratedA}А на кабеле ${mod.cableMm2} мм² («${mod.label}»)`,
-          detail: `Медный кабель ${mod.cableMm2} мм² безопасно держит автомат не выше ${maxA}А. При перегрузке изоляция расплавится раньше, чем сработает автомат ${tpl.ratedA}А.`,
-          fixHint: `Замените автомат на ≤${maxA}А или увеличьте кабель линии до ${reqCable} мм².`,
+          ruleRef: mat === 'al' ? 'ПУЭ 3.1.4 / Алюминий' : 'ПУЭ 3.1.4 / Пожаробезопасность',
+          title: `ПОЖАРООПАСНО: автомат ${tpl.ratedA}А на ${mat === 'al' ? 'алюминиевом' : 'медном'} кабеле ${mod.cableMm2} мм² («${mod.label}»)`,
+          detail: `${mat === 'al' ? 'Алюминиевый' : 'Медный'} кабель ${mod.cableMm2} мм² безопасно держит автомат не выше ${maxA}А. При перегрузке изоляция расплавится раньше, чем сработает автомат ${tpl.ratedA}А.`,
+          fixHint: `Замените автомат на ≤${maxA}А или увеличьте сечение до ${reqCable} мм² (${mat === 'al' ? 'Al — лучше заменить на медь' : 'Cu'}).`,
+          moduleId: mod.id,
+        });
+      }
+
+      if (mat === 'al' && mod.cableMm2 < 16) {
+        issues.push({
+          id: `al-small-section-${mod.id}`,
+          severity: enclosure.earthing === 'tn-c' ? 'warning' : 'error',
+          ruleRef: 'ПУЭ 7.1.34 / СП 256',
+          title: `Алюминиевый кабель ${mod.cableMm2} мм² (< 16 мм²) на групповой линии «${mod.label}»`,
+          detail:
+            'ПУЭ п. 7.1.34 запрещает монтаж новых групповых линий в жилых и общественных зданиях алюминиевым кабелем сечением менее 16 мм² (текучесть алюминия под винтами и хрупкость жил).',
+          fixHint:
+            enclosure.earthing === 'tn-c'
+              ? 'Для старого фонда: ограничьте автомат до ≤10А/16А, протяните клеммы и используйте переходник Al–Cu с пастой.'
+              : 'Замените отходящий кабель на медный ВВГнг(А)-LS или увеличьте алюминиевую магистраль до ≥16 мм².',
+          moduleId: mod.id,
+        });
+      }
+
+      if (mat === 'al' && !hasAdapter) {
+        issues.push({
+          id: `al-cu-contact-${mod.id}`,
+          severity: 'error',
+          ruleRef: 'ПУЭ 2.1.21 / Гальваническая пара Cu–Al',
+          title: `Прямое соединение алюминия с медной/латунной шиной на «${mod.label}»`,
+          detail:
+            'Алюминиевая жила при прямом контакте с медью/латунью (нулевая шина N, гребёнка, клеммы) быстро окисляется и греется.',
+          fixHint:
+            'Отметьте «Переходник Al–Cu (клемма с пастой / ГАМ)» в свойствах кабеля или установите клемму Al–Cu на DIN-рейку.',
           moduleId: mod.id,
         });
       }

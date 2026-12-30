@@ -19,6 +19,10 @@ import {
   snapWaypointOrthogonal,
 } from './routing';
 import {
+  ColumnMaterial,
+  ColumnShape,
+  DoorMaterial,
+  FloorplanColumn,
   FloorplanDisplayMode,
   FloorplanItem,
   FloorplanLayer,
@@ -37,15 +41,18 @@ import {
 
 interface FloorplanHistorySnap {
   walls: FloorplanWall[];
+  columns: FloorplanColumn[];
   openings: FloorplanOpening[];
   rooms: FloorplanRoomLabel[];
   items: FloorplanItem[];
   routes: FloorplanRoute[];
+  underlay: FloorplanUnderlay | null;
 }
 
 function cloneSnap(s: FloorplanHistorySnap): FloorplanHistorySnap {
   return {
     walls: s.walls.map((w) => ({ ...w })),
+    columns: s.columns.map((c) => ({ ...c })),
     openings: s.openings.map((o) => ({ ...o })),
     rooms: s.rooms.map((r) => ({
       ...r,
@@ -56,6 +63,7 @@ function cloneSnap(s: FloorplanHistorySnap): FloorplanHistorySnap {
       ...rt,
       waypoints: rt.waypoints.map((p) => ({ ...p })),
     })),
+    underlay: s.underlay ? { ...s.underlay } : null,
   };
 }
 
@@ -71,6 +79,7 @@ export interface FloorplanStoreState {
   gridMm: number;
   displayMode: FloorplanDisplayMode;
   allowDirectRoutes: boolean;
+  economySplit100M: boolean;
   routeStrokeMm: number;
   autoLayersEnabled: boolean;
   layers: FloorplanLayer[];
@@ -81,6 +90,7 @@ export interface FloorplanStoreState {
   showCamFov: boolean;
   showDimensions: boolean;
   walls: FloorplanWall[];
+  columns: FloorplanColumn[];
   openings: FloorplanOpening[];
   rooms: FloorplanRoomLabel[];
   items: FloorplanItem[];
@@ -91,8 +101,12 @@ export interface FloorplanStoreState {
   placingTemplateId: string | null;
   wallThicknessMm: number;
   wallMaterial: WallMaterial;
+  columnShape: ColumnShape;
+  columnWidthMm: number;
+  columnDepthMm: number;
+  columnMaterial: ColumnMaterial;
   selectedId: string | null;
-  selectedKind: 'wall' | 'opening' | 'room' | 'item' | 'route' | null;
+  selectedKind: 'wall' | 'column' | 'opening' | 'room' | 'item' | 'route' | null;
   pendingRouteFromId: string | null;
   statusToast: string | null;
 
@@ -109,6 +123,11 @@ export interface FloorplanStoreState {
   setGridMm: (mm: number) => void;
   setDisplayMode: (mode: FloorplanDisplayMode) => void;
   setAllowDirectRoutes: (allow: boolean) => void;
+  setEconomySplit100M: (enabled: boolean) => void;
+  toggleItemSplit100M: (itemId: string) => void;
+  toggleRouteSplit100M: (routeId: string) => void;
+  pairRoutesIntoSplitCable: (routeIdA: string, routeIdB: string) => void;
+  unpairSplitCableRoute: (routeId: string) => void;
   setRouteStrokeMm: (mm: number) => void;
   setAutoLayersEnabled: (enabled: boolean) => void;
   setShowWifiCoverage: (v: boolean) => void;
@@ -118,6 +137,12 @@ export interface FloorplanStoreState {
   setShowDimensions: (v: boolean) => void;
   setTool: (tool: FloorplanTool, templateId?: string | null) => void;
   setWallSettings: (thicknessMm: number, material: WallMaterial) => void;
+  setColumnSettings: (
+    shape: ColumnShape,
+    widthMm: number,
+    depthMm: number,
+    material: ColumnMaterial
+  ) => void;
   selectEntity: (kind: FloorplanStoreState['selectedKind'], id: string | null) => void;
   setToast: (msg: string | null) => void;
 
@@ -147,8 +172,26 @@ export interface FloorplanStoreState {
   duplicateWall: (sourceWallId: string, offsetX: number, offsetY: number) => string | null;
   removeWall: (id: string) => void;
 
-  addOpening: (wallId: string, kind: 'door' | 'glass-door' | 'window', offsetMm: number) => string;
+  addColumn: (x: number, y: number, rotationDeg?: number) => string;
+  updateColumn: (id: string, patch: Partial<FloorplanColumn>) => void;
+  moveColumnLive: (id: string, x: number, y: number) => void;
+  rotateColumnLive: (id: string, rotationDeg: number) => void;
+  duplicateColumn: (sourceColumnId: string, offsetX: number, offsetY: number) => string | null;
+  removeColumn: (id: string) => void;
+
+  addOpening: (
+    wallId: string,
+    kind: 'door' | 'glass-door' | 'window' | 'arch',
+    offsetMm: number,
+    opts?: {
+      widthMm?: number;
+      heightMm?: number;
+      doubleLeaf?: boolean;
+      doorMaterial?: DoorMaterial;
+    }
+  ) => string;
   updateOpening: (id: string, patch: Partial<FloorplanOpening>) => void;
+  updateOpeningLive: (id: string, patch: Partial<FloorplanOpening>) => void;
   removeOpening: (id: string) => void;
 
   addRoomLabel: (name: string, x: number, y: number, areaM2?: number) => string;
@@ -195,12 +238,20 @@ export interface FloorplanStoreState {
   autoRouteAll: () => void;
   clearRoutes: () => void;
   updateRoute: (id: string, patch: Partial<FloorplanRoute>) => void;
+  reassignPowerRoutePanel: (routeId: string, targetPanelId: string) => void;
   updateRouteWaypoint: (routeId: string, wpIdx: number, pt: FloorplanPoint) => void;
   addRouteWaypoint: (routeId: string, insertIdx: number, pt: FloorplanPoint) => void;
   removeRoute: (id: string) => void;
 
   setUnderlay: (underlay: FloorplanUnderlay | null) => void;
   updateUnderlay: (patch: Partial<FloorplanUnderlay>) => void;
+  applyImportedPlan: (payload: {
+    walls: FloorplanWall[];
+    rooms: FloorplanRoomLabel[];
+    underlay: FloorplanUnderlay | null;
+    replaceExisting: boolean;
+    fileName?: string;
+  }) => void;
   deleteSelected: () => void;
 }
 
@@ -221,6 +272,7 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
     gridMm: initialEmpty.gridMm,
     displayMode: initialEmpty.displayMode,
     allowDirectRoutes: false,
+    economySplit100M: false,
     routeStrokeMm: 14,
     autoLayersEnabled: true,
     layers: initialEmpty.layers ?? BASE_ARCHITECTURAL_LAYERS.map((l) => ({ ...l })),
@@ -231,6 +283,7 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
     showCamFov: true,
     showDimensions: initialEmpty.showDimensions,
     walls: initialEmpty.walls,
+    columns: initialEmpty.columns ?? [],
     openings: initialEmpty.openings,
     rooms: initialEmpty.rooms,
     items: initialEmpty.items,
@@ -241,6 +294,10 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
     placingTemplateId: null,
     wallThicknessMm: 150,
     wallMaterial: 'concrete',
+    columnShape: 'rect',
+    columnWidthMm: 500,
+    columnDepthMm: 500,
+    columnMaterial: 'concrete',
     selectedId: null,
     selectedKind: null,
     pendingRouteFromId: null,
@@ -290,6 +347,7 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         gridMm: Math.max(1, Math.min(2000, data.gridMm || 100)),
         displayMode: normalizedMode,
         allowDirectRoutes: Boolean(data.allowDirectRoutes),
+        economySplit100M: Boolean(data.economySplit100M),
         routeStrokeMm: Math.max(6, Math.min(40, data.routeStrokeMm ?? 14)),
         autoLayersEnabled: data.autoLayersEnabled ?? true,
         layers,
@@ -300,6 +358,7 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         showCamFov: data.showCamFov ?? true,
         showDimensions: data.showDimensions ?? true,
         walls: loadedWalls,
+        columns: Array.isArray(data.columns) ? data.columns.map((c) => ({ ...c })) : [],
         openings: Array.isArray(data.openings) ? data.openings.map((o) => ({ ...o })) : [],
         rooms: loadedRooms,
         items,
@@ -324,6 +383,7 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         gridMm: s.gridMm,
         displayMode: s.displayMode,
         allowDirectRoutes: s.allowDirectRoutes,
+        economySplit100M: s.economySplit100M,
         routeStrokeMm: s.routeStrokeMm,
         autoLayersEnabled: s.autoLayersEnabled,
         layers: s.layers.map((l) => ({ ...l })),
@@ -334,6 +394,7 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         showCamFov: s.showCamFov,
         showDimensions: s.showDimensions,
         walls: s.walls.map((w) => ({ ...w })),
+        columns: s.columns.map((c) => ({ ...c })),
         openings: s.openings.map((o) => ({ ...o })),
         rooms: s.rooms.map((r) => ({ ...r })),
         items: s.items.map((i) => ({ ...i })),
@@ -368,6 +429,162 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
           ? 'Включены прямые линии трасс (под любым углом)'
           : 'Включена строгая прокладка трасс под 90° (СНиП / ГОСТ)',
       }),
+    setEconomySplit100M: (enabled) =>
+      set((s) => {
+        const rj2Ids = new Set(s.items.filter((i) => i.kind === 'rj45-2').map((i) => i.id));
+        const nextItems = s.items.map((it) =>
+          it.kind === 'rj45-2'
+            ? {
+                ...it,
+                splitPairs100M: enabled,
+                cableSpec: enabled ? '1×UTP Cat6 (2×100М)' : '2×UTP Cat6',
+              }
+            : it
+        );
+        const nextRoutes = s.routes.map((rt) => {
+          if (rt.cableType !== 'utp-cat6') return rt;
+          if (!rj2Ids.has(rt.fromItemId) && !rj2Ids.has(rt.toItemId)) return rt;
+          return {
+            ...rt,
+            splitPairs100M: enabled,
+            cableSpec: enabled ? '1×UTP Cat6 (2×100М)' : '2×UTP Cat6',
+          };
+        });
+        return {
+          ...pushHist(s),
+          economySplit100M: enabled,
+          items: nextItems,
+          routes: nextRoutes,
+          statusToast: enabled
+            ? `Эконом-монтаж 2×100 Мбит/с включён для всех розеток 2×RJ-45 (${rj2Ids.size} шт.)`
+            : 'Возвращён стандартный монтаж 2×UTP (1 Гбит/с) для розеток 2×RJ-45',
+        };
+      }),
+    toggleItemSplit100M: (itemId) =>
+      set((s) => {
+        const it = s.items.find((x) => x.id === itemId);
+        if (!it) return s;
+        const nextVal = !it.splitPairs100M;
+        return {
+          ...pushHist(s),
+          items: s.items.map((x) =>
+            x.id === itemId
+              ? {
+                  ...x,
+                  splitPairs100M: nextVal,
+                  cableSpec: nextVal ? '1×UTP Cat6 (2×100М)' : '2×UTP Cat6',
+                }
+              : x
+          ),
+          routes: s.routes.map((rt) =>
+            rt.cableType === 'utp-cat6' && (rt.fromItemId === itemId || rt.toItemId === itemId)
+              ? {
+                  ...rt,
+                  splitPairs100M: nextVal,
+                  cableSpec: nextVal ? '1×UTP Cat6 (2×100М)' : '2×UTP Cat6',
+                }
+              : rt
+          ),
+          statusToast: nextVal
+            ? `${it.label}: 1 кабель UTP на 2 порта (2×100 Мбит/с · 4+4 жилы)`
+            : `${it.label}: 2 отдельных кабеля UTP (1 Гбит/с)`,
+        };
+      }),
+    toggleRouteSplit100M: (routeId) =>
+      set((s) => {
+        const rt = s.routes.find((r) => r.id === routeId);
+        if (!rt || rt.cableType !== 'utp-cat6') return s;
+        const nextVal = !rt.splitPairs100M;
+        return {
+          ...pushHist(s),
+          routes: s.routes.map((r) =>
+            r.id === routeId
+              ? {
+                  ...r,
+                  splitPairs100M: nextVal,
+                  cableSpec: nextVal ? '1×UTP Cat6 (2×100М)' : '2×UTP Cat6',
+                }
+              : r
+          ),
+          items: s.items.map((it) =>
+            it.kind === 'rj45-2' && (it.id === rt.fromItemId || it.id === rt.toItemId)
+              ? {
+                  ...it,
+                  splitPairs100M: nextVal,
+                  cableSpec: nextVal ? '1×UTP Cat6 (2×100М)' : '2×UTP Cat6',
+                }
+              : it
+          ),
+          statusToast: nextVal
+            ? 'Трасса переведена в сплит 2×100 Мбит/с (1 кабель · 4+4 жилы)'
+            : 'Трасса переведена в стандартный режим (8 жил · 1 Гбит/с)',
+        };
+      }),
+    pairRoutesIntoSplitCable: (routeIdA, routeIdB) =>
+      set((s) => {
+        if (!routeIdA || !routeIdB || routeIdA === routeIdB) return s;
+        const rA = s.routes.find((r) => r.id === routeIdA);
+        const rB = s.routes.find((r) => r.id === routeIdB);
+        if (!rA || !rB || rA.cableType !== 'utp-cat6' || rB.cableType !== 'utp-cat6') return s;
+        const grpId = makeId('spg');
+        return {
+          ...pushHist(s),
+          routes: s.routes.map((r) => {
+            if (r.id === routeIdA) {
+              return {
+                ...r,
+                splitPairs100M: false,
+                sharedCableGroupId: grpId,
+                sharedCableChannel: 'A',
+                cableSpec: '1×UTP (Сплит A: ор+зел · 100М)',
+              };
+            }
+            if (r.id === routeIdB) {
+              return {
+                ...r,
+                splitPairs100M: false,
+                sharedCableGroupId: grpId,
+                sharedCableChannel: 'B',
+                cableSpec: '1×UTP (Сплит B: син+кор · 100М)',
+              };
+            }
+            // Clear any stale links to these two routes
+            if (
+              (rA.sharedCableGroupId && r.sharedCableGroupId === rA.sharedCableGroupId) ||
+              (rB.sharedCableGroupId && r.sharedCableGroupId === rB.sharedCableGroupId)
+            ) {
+              return {
+                ...r,
+                sharedCableGroupId: undefined,
+                sharedCableChannel: undefined,
+                cableSpec: 'UTP Cat6',
+              };
+            }
+            return r;
+          }),
+          statusToast: `Объединены в 1 физический кабель UTP (4+4 жилы): «${rA.label}» (A) + «${rB.label}» (B)`,
+        };
+      }),
+    unpairSplitCableRoute: (routeId) =>
+      set((s) => {
+        const rt = s.routes.find((r) => r.id === routeId);
+        if (!rt?.sharedCableGroupId) return s;
+        const grp = rt.sharedCableGroupId;
+        return {
+          ...pushHist(s),
+          routes: s.routes.map((r) =>
+            r.sharedCableGroupId === grp
+              ? {
+                  ...r,
+                  sharedCableGroupId: undefined,
+                  sharedCableChannel: undefined,
+                  cableSpec: 'UTP Cat6',
+                }
+              : r
+          ),
+          statusToast: 'Линии разъединены обратно на 2 отдельных кабеля UTP (1 Гбит/с)',
+        };
+      }),
     setRouteStrokeMm: (mm) => set({ routeStrokeMm: Math.max(6, Math.min(40, Math.round(mm) || 14)) }),
     setAutoLayersEnabled: (autoLayersEnabled) => set({ autoLayersEnabled }),
     setShowWifiCoverage: (showWifiCoverage) => set({ showWifiCoverage }),
@@ -382,6 +599,13 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         pendingRouteFromId: tool === 'route' ? get().pendingRouteFromId : null,
       }),
     setWallSettings: (wallThicknessMm, wallMaterial) => set({ wallThicknessMm, wallMaterial }),
+    setColumnSettings: (columnShape, columnWidthMm, columnDepthMm, columnMaterial) =>
+      set({
+        columnShape,
+        columnWidthMm: Math.max(150, Math.min(3000, Math.round(columnWidthMm) || 500)),
+        columnDepthMm: Math.max(150, Math.min(3000, Math.round(columnDepthMm) || 500)),
+        columnMaterial,
+      }),
     selectEntity: (selectedKind, selectedId) => set({ selectedKind, selectedId }),
     setToast: (statusToast) => set({ statusToast }),
 
@@ -565,8 +789,108 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         selectedKind: s.selectedId === id ? null : s.selectedKind,
       })),
 
-    addOpening: (wallId, kind, offsetMm) => {
+    addColumn: (x, y, rotationDeg = 0) => {
+      const id = makeId('col');
+      const s = get();
+      const w = Math.max(150, Math.min(3000, Math.round(s.columnWidthMm) || 500));
+      const d =
+        s.columnShape === 'round'
+          ? w
+          : Math.max(150, Math.min(3000, Math.round(s.columnDepthMm) || 500));
+      set((st) => ({
+        ...pushHist(st),
+        columns: [
+          ...st.columns,
+          {
+            id,
+            shape: st.columnShape,
+            x: Math.round(x),
+            y: Math.round(y),
+            widthMm: w,
+            depthMm: d,
+            rotationDeg: Math.round(((rotationDeg % 360) + 360) % 360),
+            material: st.columnMaterial,
+            reinforced: st.columnMaterial === 'concrete',
+          },
+        ],
+        selectedId: id,
+        selectedKind: 'column',
+      }));
+      return id;
+    },
+
+    updateColumn: (id, patch) =>
+      set((s) => ({
+        ...pushHist(s),
+        columns: s.columns.map((c) => {
+          if (c.id !== id) return c;
+          const next: FloorplanColumn = { ...c, ...patch };
+          next.widthMm = Math.max(150, Math.min(3000, Math.round(next.widthMm) || 500));
+          next.depthMm =
+            next.shape === 'round'
+              ? next.widthMm
+              : Math.max(150, Math.min(3000, Math.round(next.depthMm) || 500));
+          next.rotationDeg = Math.round(((next.rotationDeg % 360) + 360) % 360);
+          return next;
+        }),
+      })),
+
+    moveColumnLive: (id, x, y) =>
+      set((s) => ({
+        columns: s.columns.map((c) =>
+          c.id === id ? { ...c, x: Math.round(x), y: Math.round(y) } : c
+        ),
+      })),
+
+    rotateColumnLive: (id, rotationDeg) =>
+      set((s) => ({
+        columns: s.columns.map((c) =>
+          c.id === id
+            ? { ...c, rotationDeg: Math.round(((rotationDeg % 360) + 360) % 360) }
+            : c
+        ),
+      })),
+
+    duplicateColumn: (sourceColumnId, offsetX, offsetY) => {
+      const s = get();
+      const src = s.columns.find((c) => c.id === sourceColumnId);
+      if (!src) return null;
+      const id = makeId('col');
+      set((st) => ({
+        ...pushHist(st),
+        columns: [
+          ...st.columns,
+          {
+            ...src,
+            id,
+            x: Math.round(src.x + offsetX),
+            y: Math.round(src.y + offsetY),
+          },
+        ],
+        selectedId: id,
+        selectedKind: 'column',
+      }));
+      return id;
+    },
+
+    removeColumn: (id) =>
+      set((s) => ({
+        ...pushHist(s),
+        columns: s.columns.filter((c) => c.id !== id),
+        selectedId: s.selectedId === id ? null : s.selectedId,
+        selectedKind: s.selectedId === id ? null : s.selectedKind,
+      })),
+
+    addOpening: (wallId, kind, offsetMm, opts) => {
       const id = makeId('op');
+      const isDoor = kind === 'door' || kind === 'glass-door';
+      const doubleLeaf = isDoor ? Boolean(opts?.doubleLeaf) : false;
+      const defaultW =
+        kind === 'window' ? 1500 : kind === 'arch' ? 1200 : doubleLeaf ? 1400 : 900;
+      const defaultH = kind === 'window' ? 1500 : kind === 'arch' ? 2200 : 2100;
+      const doorMat: DoorMaterial | undefined = isDoor
+        ? opts?.doorMaterial ?? (kind === 'glass-door' ? 'glass' : 'wood')
+        : undefined;
       set((s) => ({
         ...pushHist(s),
         openings: [
@@ -574,10 +898,18 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
           {
             id,
             wallId,
-            kind,
+            kind: doorMat === 'glass' ? 'glass-door' : kind,
             offsetMm: Math.round(offsetMm),
-            widthMm: kind === 'door' ? 900 : 1500,
+            widthMm: Math.max(500, Math.min(4000, Math.round(opts?.widthMm ?? defaultW))),
+            heightMm: Math.max(600, Math.min(3800, Math.round(opts?.heightMm ?? defaultH))),
             swingSide: 1,
+            ...(isDoor
+              ? {
+                  hingeSide: 'left' as const,
+                  doubleLeaf,
+                  doorMaterial: doorMat,
+                }
+              : {}),
           },
         ],
         selectedKind: 'opening',
@@ -589,7 +921,38 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
     updateOpening: (id, patch) =>
       set((s) => ({
         ...pushHist(s),
-        openings: s.openings.map((o) => (o.id === id ? { ...o, ...patch } : o)),
+        openings: s.openings.map((o) => {
+          if (o.id !== id) return o;
+          const next: FloorplanOpening = { ...o, ...patch };
+          if (patch.widthMm !== undefined) {
+            next.widthMm = Math.max(500, Math.min(4000, Math.round(patch.widthMm) || 900));
+          }
+          if (patch.heightMm !== undefined) {
+            next.heightMm = Math.max(600, Math.min(3800, Math.round(patch.heightMm) || 2100));
+          }
+          if (patch.offsetMm !== undefined) {
+            next.offsetMm = Math.round(patch.offsetMm);
+          }
+          if (patch.doorMaterial !== undefined && next.kind !== 'window' && next.kind !== 'arch') {
+            next.kind = patch.doorMaterial === 'glass' ? 'glass-door' : 'door';
+          }
+          return next;
+        }),
+      })),
+
+    updateOpeningLive: (id, patch) =>
+      set((s) => ({
+        openings: s.openings.map((o) => {
+          if (o.id !== id) return o;
+          const next: FloorplanOpening = { ...o, ...patch };
+          if (patch.widthMm !== undefined) {
+            next.widthMm = Math.max(500, Math.min(4000, Math.round(patch.widthMm) || 900));
+          }
+          if (patch.offsetMm !== undefined) {
+            next.offsetMm = Math.round(patch.offsetMm);
+          }
+          return next;
+        }),
       })),
 
     removeOpening: (id) =>
@@ -741,11 +1104,20 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         };
       } else if (tpl.isContainer === 'electrical') {
         const generated = generatePanelFromWizard(DEFAULT_WIZARD_INPUT);
+        // New electrical panel placed on a 2D floorplan starts EMPTY so incoming plan cables can be auto-built on demand
         nestedElectrical = {
           version: 1,
           savedAt: new Date().toISOString(),
-          enclosure: { ...generated.enclosure, name: label },
-          modules: generated.modules,
+          enclosure: {
+            ...generated.enclosure,
+            name: label,
+            railsCount: 3,
+            modulesPerRail: 12,
+            totalModules: 36,
+          },
+          modules: [],
+          wires: [],
+          outgoingCables: [],
           wizardInput: DEFAULT_WIZARD_INPUT,
         };
       }
@@ -771,6 +1143,9 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         layerId: assignedLayerId,
         snappedWallId,
         blockGroupId,
+        splitPairs100M: tpl.kind === 'rj45-2' && st.economySplit100M ? true : undefined,
+        customDeviceId: tpl.kind === 'custom-device' ? tpl.id : undefined,
+        customColor: tpl.kind === 'custom-device' ? tpl.accentColor : undefined,
         nestedRack,
         nestedElectrical,
       };
@@ -1076,6 +1451,104 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         routes: s.routes.map((r) => (r.id === id ? { ...r, ...patch } : r)),
       })),
 
+    reassignPowerRoutePanel: (routeId, targetPanelId) =>
+      set((s) => {
+        const route = s.routes.find((r) => r.id === routeId);
+        const targetPanel = s.items.find(
+          (i) => i.id === targetPanelId && i.kind === 'elec-panel'
+        );
+        if (!route || !targetPanel) return s;
+
+        const fromItem = s.items.find((i) => i.id === route.fromItemId);
+        const toItem = s.items.find((i) => i.id === route.toItemId);
+        const oldPanel =
+          fromItem?.kind === 'elec-panel'
+            ? fromItem
+            : toItem?.kind === 'elec-panel'
+              ? toItem
+              : null;
+        if (!oldPanel || oldPanel.id === targetPanel.id) return s;
+
+        const endItem = oldPanel.id === route.fromItemId ? toItem : fromItem;
+        if (!endItem) return s;
+
+        const nextFromId = oldPanel.id === route.fromItemId ? targetPanel.id : route.fromItemId;
+        const nextToId = oldPanel.id === route.toItemId ? targetPanel.id : route.toItemId;
+        const fromPos = nextFromId === targetPanel.id ? targetPanel : endItem;
+        const toPos = nextToId === targetPanel.id ? targetPanel : endItem;
+        const nextWaypoints =
+          s.allowDirectRoutes || route.isDirect
+            ? []
+            : buildOrthogonalBetween(fromPos, toPos, false);
+        const nextLabel = `${targetPanel.label} → ${endItem.label}`;
+
+        const fpCableId = `fp-ecab-${route.id}`;
+        let movedCable:
+          | NonNullable<ElectricalProjectData['outgoingCables']>[number]
+          | undefined;
+
+        const nextItems = s.items.map((it) => {
+          if (it.id === oldPanel.id && it.nestedElectrical) {
+            const existing = it.nestedElectrical.outgoingCables ?? [];
+            const found = existing.find((c) => c.id === fpCableId);
+            if (found) {
+              movedCable = {
+                ...found,
+                linkedModuleId: undefined,
+                glandSlotId: undefined,
+              };
+            }
+            const cabModRef = `__out_cable_${fpCableId}__`;
+            return {
+              ...it,
+              nestedElectrical: {
+                ...it.nestedElectrical,
+                outgoingCables: existing.filter((c) => c.id !== fpCableId),
+                wires: (it.nestedElectrical.wires ?? []).filter(
+                  (w) => w.from.moduleId !== cabModRef && w.to.moduleId !== cabModRef
+                ),
+              },
+            };
+          }
+          return it;
+        });
+
+        const finalItems = movedCable
+          ? nextItems.map((it) => {
+              if (it.id !== targetPanel.id || !it.nestedElectrical) return it;
+              const prevCabs = it.nestedElectrical.outgoingCables ?? [];
+              return {
+                ...it,
+                nestedElectrical: {
+                  ...it.nestedElectrical,
+                  outgoingCables: [
+                    ...prevCabs.filter((c) => c.id !== fpCableId),
+                    movedCable!,
+                  ],
+                },
+              };
+            })
+          : nextItems;
+
+        return {
+          ...pushHist(s),
+          items: finalItems,
+          routes: s.routes.map((r) =>
+            r.id === routeId
+              ? {
+                  ...r,
+                  fromItemId: nextFromId,
+                  toItemId: nextToId,
+                  label: nextLabel,
+                  waypoints: nextWaypoints,
+                  autoGenerated: false,
+                }
+              : r
+          ),
+          statusToast: `Линия «${endItem.label}» перенесена из ${oldPanel.label} в ${targetPanel.label}`,
+        };
+      }),
+
     updateRouteWaypoint: (routeId, wpIdx, pt) =>
       set((s) => ({
         routes: s.routes.map((r) => {
@@ -1124,10 +1597,55 @@ export const useFloorplanStore = create<FloorplanStoreState>((set, get) => {
         underlay: s.underlay ? { ...s.underlay, ...patch } : null,
       })),
 
+    applyImportedPlan: ({ walls: newWalls, rooms: rawRooms, underlay, replaceExisting, fileName }) =>
+      set((s) => {
+        const nextWalls = replaceExisting ? newWalls : [...s.walls, ...newWalls];
+        const enrichedRooms: FloorplanRoomLabel[] = rawRooms.map((rm) => {
+          const poly = autoDetectRoomPolygon(rm.x, rm.y, nextWalls);
+          if (poly && poly.length >= 3) {
+            return {
+              ...rm,
+              polygon: poly,
+              areaM2: Number(computePolygonAreaM2(poly).toFixed(1)),
+            };
+          }
+          return rm;
+        });
+
+        const nextRooms = replaceExisting ? enrichedRooms : [...s.rooms, ...enrichedRooms];
+        const nextUnderlay = replaceExisting
+          ? underlay
+          : underlay !== null
+            ? underlay
+            : s.underlay;
+
+        const shortTitle = fileName ? fileName.replace(/\.[^.]+$/, '') : '';
+        const toastParts = [`стен: ${newWalls.length}`];
+        if (enrichedRooms.length > 0) toastParts.push(`помещений: ${enrichedRooms.length}`);
+        if (underlay) toastParts.push('подложка прикреплена');
+
+        return {
+          ...pushHist(s),
+          walls: nextWalls,
+          columns: replaceExisting ? [] : s.columns,
+          openings: replaceExisting ? [] : s.openings,
+          rooms: nextRooms,
+          items: replaceExisting ? [] : s.items,
+          routes: replaceExisting ? [] : s.routes,
+          underlay: nextUnderlay,
+          selectedId: null,
+          selectedKind: null,
+          pendingRouteFromId: null,
+          activeTool: 'select',
+          statusToast: `Импорт${shortTitle ? ` «${shortTitle}»` : ''} выполнен (${toastParts.join(', ')}) · отмена: Ctrl+Z`,
+        };
+      }),
+
     deleteSelected: () => {
       const s = get();
       if (!s.selectedId || !s.selectedKind) return;
       if (s.selectedKind === 'wall') s.removeWall(s.selectedId);
+      else if (s.selectedKind === 'column') s.removeColumn(s.selectedId);
       else if (s.selectedKind === 'opening') s.removeOpening(s.selectedId);
       else if (s.selectedKind === 'room') s.removeRoomLabel(s.selectedId);
       else if (s.selectedKind === 'item') s.removeItem(s.selectedId);

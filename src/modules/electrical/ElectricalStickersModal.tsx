@@ -219,6 +219,7 @@ interface StripCell {
   label: string;
   rating: string;
   sub: string;
+  sysCode?: string;
   color: string;
   icon: StickerIconKind;
   isReserve: boolean;
@@ -293,7 +294,7 @@ export const ElectricalStickersModal: React.FC<ElectricalStickersModalProps> = (
                     ? ''
                     : tpl.shortName;
           const cableSub = mod.cableMm2
-            ? `${mod.phase === '3P' ? '5' : enc.earthing === 'tn-c' && enc.cableCoresMode === '2-wire' ? '2' : '3'}×${mod.cableMm2}`
+            ? `${mod.cableMaterial === 'al' ? 'Al ' : ''}${mod.phase === '3P' ? '5' : enc.earthing === 'tn-c' && enc.cableCoresMode === '2-wire' ? '2' : '3'}×${mod.cableMm2}`
             : mod.neutralBusId ?? '';
           const color = isBlank
             ? '#cbd5e1'
@@ -303,9 +304,13 @@ export const ElectricalStickersModal: React.FC<ElectricalStickersModalProps> = (
                 ? '#0d9488'
                 : tpl.kind === 'voltage-relay'
                   ? '#ea580c'
-                  : mod.zone === 'Ввод' || mod.label.toLowerCase().includes('ввод')
-                    ? '#dc2626'
-                    : PHASE_STRIPE[mod.phase];
+                  : tpl.kind === 'ats' || tpl.kind === 'ats-controller' || tpl.kind === 'transfer-switch'
+                    ? '#0f766e'
+                    : tpl.kind === 'smart-controller' || tpl.kind === 'smart-relay'
+                      ? '#15803d'
+                      : mod.zone === 'Ввод' || mod.label.toLowerCase().includes('ввод')
+                        ? '#dc2626'
+                        : PHASE_STRIPE[mod.phase];
 
           fullCells.push({
             slotStart: mod.slotM,
@@ -313,6 +318,7 @@ export const ElectricalStickersModal: React.FC<ElectricalStickersModalProps> = (
             label: isBlank ? 'Заглушка' : mod.label,
             rating,
             sub: cableSub,
+            sysCode: mod.sysCode,
             color,
             icon: detectStickerIcon(mod, tpl.kind),
             isReserve: isBlank,
@@ -637,6 +643,28 @@ ${xml}
                         />
                         {/* Top Phase / Category Color Bar */}
                         <rect x={cx + 0.15} y={y0 + 0.15} width={cw - 0.3} height={3.2} fill={stripeColor} />
+                        {cell.sysCode && !cell.isReserve && (
+                          <g>
+                            <rect
+                              x={cx + 0.4}
+                              y={y0 + 3.7}
+                              width={Math.min(cw - 0.8, 7.6)}
+                              height={2.6}
+                              rx={0.4}
+                              fill={bwMode ? '#e2e8f0' : '#facc15'}
+                            />
+                            <text
+                              x={cx + 0.4 + Math.min(cw - 0.8, 7.6) / 2}
+                              y={y0 + 5.65}
+                              textAnchor="middle"
+                              fontSize={1.85}
+                              fontWeight="bold"
+                              fill="#0f172a"
+                            >
+                              {cell.sysCode}
+                            </text>
+                          </g>
+                        )}
                         {cell.rating && (
                           <text
                             x={cx + cw / 2}

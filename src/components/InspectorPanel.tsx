@@ -20,6 +20,8 @@ import {
 } from '../data/catalog';
 import { canStackOnHostDevice } from '../store/rackPlacement';
 import { useRackStore } from '../store/useRackStore';
+import { useWorkspacePrefsStore } from '../store/useWorkspacePrefsStore';
+import type { PatchPanelBundleSide } from '../types/rack';
 import {
   buildCableCurve,
   estimateCableLengthMeters,
@@ -27,15 +29,22 @@ import {
   getPortWorldTransform,
   isDeviceOverDepth,
 } from '../utils/geometry';
+import {
+  isPatchPanelTemplate,
+  resolveLiveTrunkLineColor,
+  tracePatchPortEndToEnd,
+} from '../utils/patchPanelLogic';
 
 export const InspectorPanel: React.FC = () => {
   const [bulkDriveGb, setBulkDriveGb] = useState<number>(4000);
   const rack = useRackStore((s) => s.rack);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const incomingLines = useRackStore((s) => s.incomingLines);
   const selectedDeviceId = useRackStore((s) => s.selectedDeviceId);
   const selectedCableId = useRackStore((s) => s.selectedCableId);
   const pendingPort = useRackStore((s) => s.pendingPort);
+  const pendingIncomingLineId = useRackStore((s) => s.pendingIncomingLineId);
 
   const selectDevice = useRackStore((s) => s.selectDevice);
   const openDeviceSpecs = useRackStore((s) => s.openDeviceSpecs);
@@ -53,6 +62,11 @@ export const InspectorPanel: React.FC = () => {
   const clickPort = useRackStore((s) => s.clickPort);
   const updateCable = useRackStore((s) => s.updateCable);
   const removeCable = useRackStore((s) => s.removeCable);
+  const setPatchPanelBundleSide = useRackStore((s) => s.setPatchPanelBundleSide);
+  const autoTerminateIncomingLines = useRackStore((s) => s.autoTerminateIncomingLines);
+  const openIncomingLineDialog = useRackStore((s) => s.openIncomingLineDialog);
+  const cablePalette = useWorkspacePrefsStore((s) => s.cablePalette);
+  const customFloorplanDevices = useWorkspacePrefsStore((s) => s.customFloorplanDevices);
 
   const selectedDevice = devices.find((d) => d.instanceId === selectedDeviceId) ?? null;
   const selectedTemplate = selectedDevice ? resolveDeviceTemplate(selectedDevice) : null;
@@ -778,6 +792,171 @@ export const InspectorPanel: React.FC = () => {
             </div>
           </div>
 
+          {isPatchPanelTemplate(selectedTemplate) && (() => {
+            const bundleSide: PatchPanelBundleSide = selectedDevice.patchBundleSide ?? 'split';
+            const panelTraces = selectedTemplate.ports.map((p) =>
+              tracePatchPortEndToEnd(selectedDevice, p, devices, cables, incomingLines)
+            );
+            const termCount = panelTraces.filter((t) => Boolean(t.incomingLine)).length;
+            const completeCount = panelTraces.filter((t) => t.status === 'complete').length;
+            const freeBundleCount = incomingLines.filter((ln) => !ln.patchPanelId).length;
+            const activeTraces = panelTraces.filter((t) => t.status !== 'free');
+            return (
+              <div className="passport-box" style={{ gap: 8 }}>
+                <div className="passport-box-title">
+                  Сквозная патч-панель (Тыл IDC ↔ Фронт) · {termCount}/{selectedTemplate.ports.length}
+                </div>
+
+                {selectedTemplate.visualStyle === 'patch-panel' && (
+                  <div className="field">
+                    <label>Укладка тыльной косы</label>
+                    <div className="segmented full">
+                      {(
+                        [
+                          ['split', '12+12 (Ёлочка)'],
+                          ['left', 'Слева'],
+                          ['right', 'Справа'],
+                        ] as [PatchPanelBundleSide, string][]
+                      ).map(([side, lbl]) => (
+                        <button
+                          key={side}
+                          type="button"
+                          className={`seg-btn ${bundleSide === side ? 'active' : ''}`}
+                          onClick={() => setPatchPanelBundleSide(selectedDevice.instanceId, side)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {freeBundleCount > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-btn full"
+                    onClick={() =>
+                      autoTerminateIncomingLines({ patchPanelId: selectedDevice.instanceId })
+                    }
+                  >
+                    Расшить косу в эту панель ({freeBundleCount} своб.)
+                  </button>
+                )}
+
+                {pendingIncomingLineId && (
+                  <div className="hint-line" style={{ color: '#f59e0b' }}>
+                    Выберите любой свободный порт ниже (или в 3D), чтобы расшить кабель в тыл IDC.
+                  </div>
+                )}
+
+                {activeTraces.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      Сквозных цепей: {completeCount} · Занято портов: {activeTraces.length}
+                    </div>
+                    {activeTraces.map((tr) => {
+                      const liveCol = tr.incomingLine
+                        ? resolveLiveTrunkLineColor(
+                            tr.incomingLine,
+                            cablePalette,
+                            customFloorplanDevices
+                          )
+                        : undefined;
+                      return (
+                      <div
+                        key={`pptr-${tr.patchPortId}`}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          padding: '5px 7px',
+                          borderRadius: 6,
+                          border: `1px solid ${
+                            tr.poeWarning || tr.lengthWarning
+                              ? 'rgba(239,68,68,0.5)'
+                              : tr.status === 'complete'
+                                ? 'rgba(34,197,94,0.35)'
+                                : 'var(--border)'
+                          }`,
+                          background: 'rgba(15,23,42,0.22)',
+                          fontSize: 11,
+                          cursor: tr.incomingLine ? 'pointer' : 'default',
+                        }}
+                        onClick={() => {
+                          if (tr.incomingLine) openIncomingLineDialog(tr.incomingLine.id);
+                        }}
+                        title={
+                          tr.incomingLine
+                            ? 'Клик — перенести кабель на другую патч-панель / распиновка T568B'
+                            : undefined
+                        }
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <span className="mono-badge">{tr.patchPortLabel}</span>
+                            {tr.incomingLine ? (
+                              <strong
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: 8,
+                                    height: 8,
+                                    borderRadius: '50%',
+                                    backgroundColor: liveCol,
+                                    border: '1px solid rgba(148,163,184,0.55)',
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                {tr.incomingLine.label} ({tr.incomingLine.lengthM}м)
+                                {tr.incomingLine.splitPairGroupId ? ' [100М]' : ''}
+                              </strong>
+                            ) : (
+                              <span style={{ color: 'var(--text-muted)' }}>Тыл пуст</span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+                            {tr.peerDevice
+                              ? `Фронт → ${tr.peerDevice.label} (${tr.peerPort?.label ?? '?'})`
+                              : 'Фронт: нет патч-корда'}
+                            {tr.incomingLine?.room ? ` · ${tr.incomingLine.room}` : ''}
+                          </div>
+                          {(tr.poeWarning || tr.lengthWarning) && (
+                            <div style={{ fontSize: 10, color: '#ef4444' }}>
+                              {tr.poeWarning ?? tr.lengthWarning}
+                            </div>
+                          )}
+                        </div>
+                        {tr.incomingLine && (
+                          <button
+                            type="button"
+                            className="cam-btn"
+                            title="Перенести кабель на другую патч-панель / посмотреть распиновку"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openIncomingLineDialog(tr.incomingLine!.id);
+                            }}
+                          >
+                            Перенос
+                          </button>
+                        )}
+                      </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {selectedTemplate.ports.length > 0 && (
             <div className="field">
               <label>Порты (клик для кабеля)</label>
@@ -947,6 +1126,34 @@ export const InspectorPanel: React.FC = () => {
               </strong>
             </div>
           </div>
+
+          {(() => {
+            const ppTrace =
+              fromDev && fromPort && isPatchPanelTemplate(fromTpl)
+                ? tracePatchPortEndToEnd(fromDev, fromPort, devices, cables, incomingLines)
+                : toDev && toPort && isPatchPanelTemplate(toTpl)
+                  ? tracePatchPortEndToEnd(toDev, toPort, devices, cables, incomingLines)
+                  : null;
+            if (!ppTrace?.incomingLine) return null;
+            return (
+              <div className="passport-box" style={{ gap: 4 }}>
+                <div className="passport-box-title">Сквозная трасса СКС (2D-План)</div>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: ppTrace.incomingLine.color }}>
+                  {ppTrace.incomingLine.label}
+                  {ppTrace.incomingLine.room ? ` · ${ppTrace.incomingLine.room}` : ''}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  {ppTrace.incomingLine.cableSpec} · {ppTrace.incomingLine.lengthM} м (канал ~{ppTrace.totalChannelM} м)
+                  {(ppTrace.incomingLine.poeW ?? 0) > 0 ? ` · PoE ${ppTrace.incomingLine.poeW} Вт` : ''}
+                </div>
+                {(ppTrace.poeWarning || ppTrace.lengthWarning) && (
+                  <div style={{ fontSize: 10.5, color: '#ef4444' }}>
+                    {ppTrace.poeWarning ?? ppTrace.lengthWarning}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="field">
             <label>Маршрут укладки</label>

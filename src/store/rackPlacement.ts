@@ -1,5 +1,5 @@
 import { resolveDeviceTemplate } from '../data/catalog';
-import { CableConnection, PlacedDevice, RackConfig } from '../types/rack';
+import { CableConnection, PlacedDevice, RackConfig, RackIncomingLine } from '../types/rack';
 import {
   getDeviceFootprintMeters,
   getDeviceWorldCenter,
@@ -14,7 +14,8 @@ export const MAX_HISTORY = 50;
 export function cloneSnapshot(
   rack: RackConfig,
   devices: PlacedDevice[],
-  cables: CableConnection[]
+  cables: CableConnection[],
+  incomingLines: RackIncomingLine[] = []
 ): HistorySnapshot {
   return {
     rack: { ...rack },
@@ -25,6 +26,7 @@ export function cloneSnapshot(
         : {}),
     })),
     cables: cables.map((c) => ({ ...c })),
+    incomingLines: incomingLines.map((ln) => ({ ...ln })),
   };
 }
 
@@ -32,11 +34,12 @@ export function pushHistory(state: {
   rack: RackConfig;
   devices: PlacedDevice[];
   cables: CableConnection[];
+  incomingLines?: RackIncomingLine[];
   historyPast: HistorySnapshot[];
 }): { historyPast: HistorySnapshot[]; historyFuture: HistorySnapshot[] } {
   const nextPast = [
     ...state.historyPast,
-    cloneSnapshot(state.rack, state.devices, state.cables),
+    cloneSnapshot(state.rack, state.devices, state.cables, state.incomingLines ?? []),
   ];
   if (nextPast.length > MAX_HISTORY) {
     nextPast.shift();

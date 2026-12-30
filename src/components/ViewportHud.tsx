@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Fan, Flame, X } from 'lucide-react';
+import { Fan, Flame, Sparkles, X } from 'lucide-react';
 import { DEVICE_CATALOG_MAP, resolveDeviceTemplate } from '../data/catalog';
 import { useRackStore } from '../store/useRackStore';
+import { buildViewportMouseHint, useWorkspacePrefsStore } from '../store/useWorkspacePrefsStore';
 import { CameraPreset } from '../types/rack';
 import { computeRackStats } from '../utils/geometry';
 import { computeRackThermalAnalysis } from '../utils/thermal';
@@ -98,6 +99,7 @@ export const ViewportHud: React.FC = () => {
   const readOnly = useRackStore((s) => s.readOnly);
   const devices = useRackStore((s) => s.devices);
   const cables = useRackStore((s) => s.cables);
+  const incomingLines = useRackStore((s) => s.incomingLines);
   const placingTemplateId = useRackStore((s) => s.placingTemplateId);
   const movingDeviceId = useRackStore((s) => s.movingDeviceId);
   const pendingPort = useRackStore((s) => s.pendingPort);
@@ -116,10 +118,16 @@ export const ViewportHud: React.FC = () => {
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const cancelPendingPort = useRackStore((s) => s.cancelPendingPort);
   const commitBatchPorts = useRackStore((s) => s.commitBatchPorts);
+  const autoBuildPatchPanelsFromIncoming = useRackStore(
+    (s) => s.autoBuildPatchPanelsFromIncoming
+  );
   const setToast = useRackStore((s) => s.setToast);
   const setThermalMode = useRackStore((s) => s.setThermalMode);
   const setAmbientTempC = useRackStore((s) => s.setAmbientTempC);
   const setRoofFansEnabled = useRackStore((s) => s.setRoofFansEnabled);
+
+  const mouseConfig = useWorkspacePrefsStore((s) => s.mouseConfig);
+  const hotkeyOverrides = useWorkspacePrefsStore((s) => s.hotkeyOverrides);
 
   const thermalAnalysis = useMemo(() => {
     if (!thermalMode) return null;
@@ -150,9 +158,37 @@ export const ViewportHud: React.FC = () => {
     return dev && port ? `${dev.label} / ${port.label}` : null;
   }, [pendingPort, devices]);
 
+  const unterminatedIncomingCount = useMemo(
+    () => incomingLines.filter((l) => !l.patchPanelId).length,
+    [incomingLines]
+  );
+
   return (
     <div className="viewport-hud">
       {/* Top-center active workflow banner */}
+      {!readOnly &&
+        unterminatedIncomingCount > 0 &&
+        !placingTemplate &&
+        !movingDevice &&
+        !pendingLabel &&
+        batchPorts.length === 0 &&
+        mode !== 'cable' && (
+          <div className="action-banner build">
+            <span>
+              В косе шкафа: <strong>{unterminatedIncomingCount}</strong> нерасшитых линий с
+              2D-плана (всего {incomingLines.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => autoBuildPatchPanelsFromIncoming()}
+              title="Автоматически установить патч-панели 24p/48p (и ODF) по подсистемам и расшить все кабели"
+            >
+              <Sparkles size={13} />
+              Собрать патч-панели по кабелям
+            </button>
+          </div>
+        )}
+
       {placingTemplate && (
         <div className="action-banner build">
           <span>
@@ -381,8 +417,8 @@ export const ViewportHud: React.FC = () => {
       {/* Bottom controls hint */}
       <div className="hud-bottom-left">
         {readOnly
-          ? 'ЛКМ — вращение / Клик — паспорт и подключения / ПКМ — панорама или меню ТТХ / Колесо — зум к курсору'
-          : 'ЛКМ — вращение / 2×ЛКМ — перенос / ПКМ — ТТХ и стикеры / Ctrl+Z — отмена / Ctrl+S — сохр. / Del — удалить / Esc — отмена'}
+          ? `Просмотр · ${buildViewportMouseHint('3d-rack', mouseConfig, hotkeyOverrides)}`
+          : buildViewportMouseHint('3d-rack', mouseConfig, hotkeyOverrides)}
       </div>
 
       {/* Bottom-right telemetry strip */}

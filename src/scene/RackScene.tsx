@@ -23,6 +23,7 @@ import {
   MAX_HISTORY,
 } from '../store/rackPlacement';
 import { isLightHexColor, resolveCanvasBgColor, useRackStore } from '../store/useRackStore';
+import { matchesHotkey, useWorkspacePrefsStore } from '../store/useWorkspacePrefsStore';
 import {
   getDeviceFootprintMeters,
   getDeviceWorldCenter,
@@ -36,8 +37,10 @@ import {
   PANEL_WIDTH,
   U_HEIGHT,
 } from '../utils/geometry';
+import { shouldStartMarquee3D, useOrbitMouseButtons } from '../utils/mouseControls';
 import { CableBundle } from './CableBundle';
 import { DeviceMesh } from './DeviceMesh';
+import { IncomingTrunkBundle } from './IncomingTrunkBundle';
 import { RackFrame } from './RackFrame';
 import { ThermalOverlay } from './ThermalOverlay';
 
@@ -88,6 +91,8 @@ interface SurfaceDropHint {
   rotYRad?: number;
 }
 
+type MarqueeSelect3DFn = (rect: { left: number; top: number; right: number; bottom: number }) => string[];
+
 interface CameraRigProps {
   onRegisterScreenshot: (fn: ScreenshotCaptureFn) => void;
   onRegisterDragDrop: (handlers: DragDropHandlers) => void;
@@ -96,6 +101,7 @@ interface CameraRigProps {
   surfaceMoveProjectRef?: React.MutableRefObject<SurfaceMoveProjectFn | null>;
   horizPlaneProjectRef?: React.MutableRefObject<HorizPlaneProjectFn | null>;
   rackToSurfaceHitRef?: React.MutableRefObject<RackToSurfaceHitFn | null>;
+  marqueeSelectRef?: React.MutableRefObject<MarqueeSelect3DFn | null>;
   onSurfaceDropHint?: (hint: SurfaceDropHint | null) => void;
 }
 
@@ -107,14 +113,47 @@ const CameraRig: React.FC<CameraRigProps> = ({
   surfaceMoveProjectRef,
   horizPlaneProjectRef,
   rackToSurfaceHitRef,
+  marqueeSelectRef,
   onSurfaceDropHint,
 }) => {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const { camera, gl, scene, invalidate } = useThree();
+  const mouseConfig = useWorkspacePrefsStore((s) => s.mouseConfig);
+  const orbitButtons = useOrbitMouseButtons(mouseConfig);
   const rackUnits = useRackStore((s) => s.rack.units);
   const rackDepthMm = useRackStore((s) => s.rack.depthMm);
   const cameraPreset = useRackStore((s) => s.cameraPreset);
   const cameraTrigger = useRackStore((s) => s.cameraTrigger);
+
+  useEffect(() => {
+    if (controlsRef.current) {
+      controlsRef.current.mouseButtons = orbitButtons as unknown as OrbitControlsImpl['mouseButtons'];
+    }
+  }, [orbitButtons]);
+
+  useEffect(() => {
+    if (!marqueeSelectRef) return;
+    marqueeSelectRef.current = (box) => {
+      const rect = gl.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return [];
+      const st = useRackStore.getState();
+      const hits: string[] = [];
+      const v = new THREE.Vector3();
+      for (const dev of st.devices) {
+        const tpl = resolveDeviceTemplate(dev);
+        if (!tpl) continue;
+        const center = getDeviceWorldCenter(dev, tpl, st.rack, st.devices);
+        v.copy(center).project(camera);
+        if (v.z < -1 || v.z > 1) continue;
+        const sx = rect.left + ((v.x + 1) / 2) * rect.width;
+        const sy = rect.top + ((-v.y + 1) / 2) * rect.height;
+        if (sx >= box.left && sx <= box.right && sy >= box.top && sy <= box.bottom) {
+          hits.push(dev.instanceId);
+        }
+      }
+      return hits;
+    };
+  }, [marqueeSelectRef, gl, camera]);
 
   // Trigger on-demand render whenever store state visible in 3D changes
   useEffect(() => {
@@ -951,6 +990,7 @@ const CameraRig: React.FC<CameraRigProps> = ({
       ref={controlsRef}
       makeDefault
       enabled={!controlsDisabled}
+      mouseButtons={orbitButtons as unknown as OrbitControlsImpl['mouseButtons']}
       enableDamping
       dampingFactor={0.08}
       zoomToCursor
@@ -1152,10 +1192,21 @@ export const RackScene: React.FC<RackSceneProps> = ({
   const surfaceMoveProjectRef = useRef<SurfaceMoveProjectFn | null>(null);
   const horizPlaneProjectRef = useRef<HorizPlaneProjectFn | null>(null);
   const rackToSurfaceHitRef = useRef<RackToSurfaceHitFn | null>(null);
+  const marqueeSelectRef = useRef<MarqueeSelect3DFn | null>(null);
   const pendingRackSurfaceRef = useRef<ReturnType<RackToSurfaceHitFn>>(null);
   const [surfaceDropHint, setSurfaceDropHint] = useState<SurfaceDropHint | null>(null);
   const [grabLock, setGrabLock] = useState(false);
   const [holdRing, setHoldRing] = useState<{ x: number; y: number; label: string } | null>(null);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const marqueeDragRef = useRef<{ startX: number; startY: number; curX: number; curY: number; active: boolean } | null>(null);
+  const rackMultiSelectedIds = useWorkspacePrefsStore((s) => s.rackMultiSelectedIds);
+  const setRackMultiSelected = useWorkspacePrefsStore((s) => s.setRackMultiSelected);
+  const setRackClipboard = useWorkspacePrefsStore((s) => s.setRackClipboard);
   const holdTimerRef = useRef<number | null>(null);
   const grabRef = useRef<{
     deviceId: string;
@@ -1193,6 +1244,27 @@ export const RackScene: React.FC<RackSceneProps> = ({
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
+      // 0. Active 3D Marquee box selection drag
+      const mq = marqueeDragRef.current;
+      if (mq) {
+        mq.curX = e.clientX;
+        mq.curY = e.clientY;
+        if (!mq.active && Math.hypot(mq.curX - mq.startX, mq.curY - mq.startY) > 7) {
+          mq.active = true;
+          cancelHold();
+          grabRef.current = null;
+        }
+        if (mq.active) {
+          setMarqueeBox({
+            left: Math.min(mq.startX, mq.curX),
+            top: Math.min(mq.startY, mq.curY),
+            width: Math.abs(mq.curX - mq.startX),
+            height: Math.abs(mq.curY - mq.startY),
+          });
+        }
+        return;
+      }
+
       // 1. Active 3D yaw rotation handle drag (15° step, Shift = smooth 1°)
       const rd = rotateDragRef.current;
       if (rd && horizPlaneProjectRef.current) {
@@ -1277,6 +1349,26 @@ export const RackScene: React.FC<RackSceneProps> = ({
     };
 
     const onUp = () => {
+      const mq = marqueeDragRef.current;
+      if (mq) {
+        marqueeDragRef.current = null;
+        setMarqueeBox(null);
+        if (mq.active && marqueeSelectRef.current) {
+          const box = {
+            left: Math.min(mq.startX, mq.curX),
+            top: Math.min(mq.startY, mq.curY),
+            right: Math.max(mq.startX, mq.curX),
+            bottom: Math.max(mq.startY, mq.curY),
+          };
+          const hits = marqueeSelectRef.current(box);
+          useWorkspacePrefsStore.getState().setRackMultiSelected(hits);
+          const st = useRackStore.getState();
+          st.selectDevice(hits[0] ?? null);
+          if (hits.length > 0) {
+            st.setToast(`Выделено рамкой устройств: ${hits.length}`);
+          }
+        }
+      }
       if (rotateDragRef.current) {
         rotateDragRef.current = null;
         setGrabLock(false);
@@ -1332,8 +1424,8 @@ export const RackScene: React.FC<RackSceneProps> = ({
         st.startMovingDevice(null);
         return;
       }
-      // Hotkey R: rotate selected or dragged free-surface device by +90° (like on 2D Floorplan)
-      if (e.code === 'KeyR' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Customizable Rotate Hotkey (default R): rotate selected or dragged free-surface device by +90°
+      if (matchesHotkey(e, 'rotate90')) {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         const st = useRackStore.getState();
@@ -1440,7 +1532,25 @@ export const RackScene: React.FC<RackSceneProps> = ({
   };
 
   return (
-    <>
+    <div
+      style={{ position: 'relative', width: '100%', height: '100%' }}
+      onPointerDown={(e) => {
+        if ((e.target as HTMLElement | null)?.tagName !== 'CANVAS') return;
+        const mCfg = useWorkspacePrefsStore.getState().mouseConfig;
+        if (
+          !rotateDragRef.current &&
+          shouldStartMarquee3D(e, mCfg)
+        ) {
+          marqueeDragRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            curX: e.clientX,
+            curY: e.clientY,
+            active: false,
+          };
+        }
+      }}
+    >
     <Canvas
       frameloop={thermalMode ? 'always' : 'demand'}
       shadows
@@ -1455,6 +1565,8 @@ export const RackScene: React.FC<RackSceneProps> = ({
       }}
       camera={{ position: [1.5, 1.1, 1.8], fov: 38, near: 0.05, far: 30 }}
       onPointerMissed={() => {
+        if (marqueeDragRef.current?.active) return;
+        setRackMultiSelected([]);
         selectDevice(null);
         selectCable(null);
       }}
@@ -1546,6 +1658,8 @@ export const RackScene: React.FC<RackSceneProps> = ({
 
       <CableBundle />
 
+      <IncomingTrunkBundle />
+
       <ThermalOverlay />
 
       <DeviceStickyNotesOverlay />
@@ -1621,6 +1735,7 @@ export const RackScene: React.FC<RackSceneProps> = ({
         surfaceMoveProjectRef={surfaceMoveProjectRef}
         horizPlaneProjectRef={horizPlaneProjectRef}
         rackToSurfaceHitRef={rackToSurfaceHitRef}
+        marqueeSelectRef={marqueeSelectRef}
         onSurfaceDropHint={setSurfaceDropHint}
       />
 
@@ -1632,7 +1747,52 @@ export const RackScene: React.FC<RackSceneProps> = ({
         />
       </GizmoHelper>
     </Canvas>
+    {marqueeBox && (
+      <div
+        className="marquee-select-box"
+        style={{
+          left: marqueeBox.left,
+          top: marqueeBox.top,
+          width: marqueeBox.width,
+          height: marqueeBox.height,
+        }}
+      />
+    )}
+    {rackMultiSelectedIds.length > 1 && (
+      <div className="marquee-count-pill">
+        <span>Выделено: {rackMultiSelectedIds.length}</span>
+        <button
+          type="button"
+          className="ws-ctx-promote-btn active"
+          onClick={() => {
+            setRackClipboard(rackMultiSelectedIds);
+            useRackStore.getState().setToast(`Скопировано устройств: ${rackMultiSelectedIds.length}`);
+          }}
+        >
+          Копировать
+        </button>
+        <button
+          type="button"
+          className="ws-ctx-promote-btn"
+          style={{ color: '#f87171', borderColor: 'rgba(239,68,68,0.5)' }}
+          onClick={() => {
+            const st = useRackStore.getState();
+            for (const id of rackMultiSelectedIds) st.removeDevice(id);
+            setRackMultiSelected([]);
+          }}
+        >
+          Удалить
+        </button>
+        <button
+          type="button"
+          className="ws-ctx-promote-btn"
+          onClick={() => setRackMultiSelected([])}
+        >
+          ×
+        </button>
+      </div>
+    )}
     {holdRing && <LongPressRing x={holdRing.x} y={holdRing.y} label={holdRing.label} />}
-    </>
+    </div>
   );
 };

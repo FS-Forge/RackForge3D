@@ -1,5 +1,7 @@
 import { resolveFloorplanTemplate } from './catalog';
 import {
+  DoorMaterial,
+  FloorplanColumn,
   FloorplanItem,
   FloorplanOpening,
   FloorplanPoint,
@@ -33,6 +35,9 @@ export interface RfWallBox {
   minY: number;
   maxX: number;
   maxY: number;
+  /** Optional circle mode for round columns (exact chord intersection) */
+  isCircle?: boolean;
+  radius?: number;
   /** Surface reflection + structural/rebar/cavity loss (dB) */
   base24Db: number;
   base5Db: number;
@@ -73,9 +78,176 @@ export const WALL_RF_PHYSICS: Record<
 
 export const REBAR_SHIELD_DB = { g24: 6.0, g5: 10.0 };
 
+export const DOOR_MATERIAL_META: Record<
+  DoorMaterial,
+  { label: string; shortLabel: string; color: string; g24: number; g5: number; transparent: boolean }
+> = {
+  wood: {
+    label: 'Дерево / МДФ',
+    shortLabel: 'Дерево',
+    color: '#f59e0b',
+    g24: 2.5,
+    g5: 3.5,
+    transparent: false,
+  },
+  metal: {
+    label: 'Металл / Сталь (входная / серверная)',
+    shortLabel: 'Металл',
+    color: '#94a3b8',
+    g24: 10.0,
+    g5: 14.0,
+    transparent: false,
+  },
+  'fire-steel': {
+    label: 'Противопожарная (EI-60, сталь)',
+    shortLabel: 'EI-60',
+    color: '#ef4444',
+    g24: 12.0,
+    g5: 16.0,
+    transparent: false,
+  },
+  glass: {
+    label: 'Стекло / Алюминий+стекло',
+    shortLabel: 'Стекло',
+    color: '#06b6d4',
+    g24: 1.5,
+    g5: 2.2,
+    transparent: true,
+  },
+  pvc: {
+    label: 'ПВХ / Офисная',
+    shortLabel: 'ПВХ',
+    color: '#a3e635',
+    g24: 2.0,
+    g5: 3.0,
+    transparent: false,
+  },
+};
+
+export function resolveOpeningDoorMaterial(op: Pick<FloorplanOpening, 'kind' | 'doorMaterial'>): DoorMaterial {
+  if (op.doorMaterial) return op.doorMaterial;
+  return op.kind === 'glass-door' ? 'glass' : 'wood';
+}
+
+export function isOpeningCameraTransparent(op: Pick<FloorplanOpening, 'kind' | 'doorMaterial'>): boolean {
+  if (op.kind === 'window' || op.kind === 'arch') return true;
+  const mat = resolveOpeningDoorMaterial(op);
+  return DOOR_MATERIAL_META[mat].transparent;
+}
+
 export function isWallReinforced(w: Pick<FloorplanWall, 'material' | 'reinforced'>): boolean {
   if (w.reinforced !== undefined) return w.reinforced;
   return w.material === 'concrete';
+}
+
+export function isColumnReinforced(c: Pick<FloorplanColumn, 'material' | 'reinforced'>): boolean {
+  if (c.reinforced !== undefined) return c.reinforced;
+  return c.material === 'concrete';
+}
+
+/** Returns the 4 world-space corner vertices of a rectangular column */
+export function getColumnRectCorners(
+  c: FloorplanColumn
+): [FloorplanPoint, FloorplanPoint, FloorplanPoint, FloorplanPoint] {
+  const rad = ((c.rotationDeg || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const hw = c.widthMm * 0.5;
+  const hd = c.depthMm * 0.5;
+  const local: Array<[number, number]> = [
+    [-hw, -hd],
+    [hw, -hd],
+    [hw, hd],
+    [-hw, hd],
+  ];
+  return local.map(([lx, ly]) => ({
+    x: c.x + lx * cos - ly * sin,
+    y: c.y + lx * sin + ly * cos,
+  })) as [FloorplanPoint, FloorplanPoint, FloorplanPoint, FloorplanPoint];
+}
+
+/**
+ * Projects an arbitrary point onto the outer face of a rectangular or round column.
+ * Returns exact point on the column face, outward normal (nx, ny), distance to face,
+ * and UGO faceRotationDeg so wall-mounted devices sit flush against the column.
+ */
+export function projectPointOnColumn(
+  px: number,
+  py: number,
+  c: FloorplanColumn
+): {
+  dist: number;
+  x: number;
+  y: number;
+  nx: number;
+  ny: number;
+  faceRotationDeg: number;
+} {
+  if (c.shape === 'round') {
+    const r = Math.max(75, c.widthMm * 0.5);
+    const dx = px - c.x;
+    const dy = py - c.y;
+    const centerDist = Math.hypot(dx, dy);
+    const nx = centerDist > 1e-4 ? dx / centerDist : 0;
+    const ny = centerDist > 1e-4 ? dy / centerDist : 1;
+    const fx = c.x + nx * r;
+    const fy = c.y + ny * r;
+    const faceAngleRad = Math.atan2(ny, nx) - Math.PI / 2;
+    const faceRotationDeg = ((Math.round((faceAngleRad * 180) / Math.PI) % 360) + 360) % 360;
+    return {
+      dist: Math.abs(centerDist - r),
+      x: fx,
+      y: fy,
+      nx,
+      ny,
+      faceRotationDeg,
+    };
+  }
+
+  const corners = getColumnRectCorners(c);
+  let bestDist = Infinity;
+  let bestX = corners[0].x;
+  let bestY = corners[0].y;
+  let bestNx = 0;
+  let bestNy = 1;
+
+  for (let i = 0; i < 4; i++) {
+    const a = corners[i];
+    const b = corners[(i + 1) % 4];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const elen = Math.hypot(ex, ey) || 1;
+    const t = Math.max(0, Math.min(1, ((px - a.x) * ex + (py - a.y) * ey) / (elen * elen)));
+    const fx = a.x + t * ex;
+    const fy = a.y + t * ey;
+    const d = Math.hypot(px - fx, py - fy);
+    if (d < bestDist) {
+      bestDist = d;
+      bestX = fx;
+      bestY = fy;
+      let nx = ey / elen;
+      let ny = -ex / elen;
+      const midX = (a.x + b.x) * 0.5;
+      const midY = (a.y + b.y) * 0.5;
+      if ((midX - c.x) * nx + (midY - c.y) * ny < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      bestNx = nx;
+      bestNy = ny;
+    }
+  }
+
+  const faceAngleRad = Math.atan2(bestNy, bestNx) - Math.PI / 2;
+  const faceRotationDeg = ((Math.round((faceAngleRad * 180) / Math.PI) % 360) + 360) % 360;
+  return {
+    dist: bestDist,
+    x: bestX,
+    y: bestY,
+    nx: bestNx,
+    ny: bestNy,
+    faceRotationDeg,
+  };
 }
 
 /** Computes normal-incidence RF attenuation (dB) for a wall of given material, thickness (mm), and reinforcement */
@@ -150,10 +322,15 @@ export function sampleWallCenterline(w: FloorplanWall, segments = 18): Floorplan
       { x: w.x2, y: w.y2 },
     ];
   }
+  const chord = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+  const adaptiveSteps = Math.max(
+    segments,
+    Math.min(64, Math.ceil((chord + Math.abs(bulge) * 2) / 600))
+  );
   const ctrl = getWallControlPoint(w);
   const pts: FloorplanPoint[] = [];
-  for (let i = 0; i <= segments; i++) {
-    const t = i / segments;
+  for (let i = 0; i <= adaptiveSteps; i++) {
+    const t = i / adaptiveSteps;
     const mt = 1 - t;
     pts.push({
       x: mt * mt * w.x1 + 2 * mt * t * ctrl.x + t * t * w.x2,
@@ -222,6 +399,13 @@ function findHostWallAtPoint(
 
   for (const host of allWalls) {
     if (excludeIds.has(host.id)) continue;
+    const pad = host.thicknessMm * 0.6 + 24 + Math.abs(host.curveOffsetMm ?? 0);
+    const hMinX = host.x1 < host.x2 ? host.x1 : host.x2;
+    const hMaxX = host.x1 > host.x2 ? host.x1 : host.x2;
+    if (pt.x < hMinX - pad || pt.x > hMaxX + pad) continue;
+    const hMinY = host.y1 < host.y2 ? host.y1 : host.y2;
+    const hMaxY = host.y1 > host.y2 ? host.y1 : host.y2;
+    if (pt.y < hMinY - pad || pt.y > hMaxY + pad) continue;
     const pr = projectPointOnWall(pt.x, pt.y, host);
     if (pr.dist > host.thicknessMm * 0.55 + 12) continue;
 
@@ -278,6 +462,13 @@ function isPointInsideHostWall(
 ): boolean {
   for (const host of allWalls) {
     if (excludeIds.has(host.id)) continue;
+    const pad = host.thicknessMm * 0.6 + 24 + Math.abs(host.curveOffsetMm ?? 0);
+    const hMinX = host.x1 < host.x2 ? host.x1 : host.x2;
+    const hMaxX = host.x1 > host.x2 ? host.x1 : host.x2;
+    if (pt.x < hMinX - pad || pt.x > hMaxX + pad) continue;
+    const hMinY = host.y1 < host.y2 ? host.y1 : host.y2;
+    const hMaxY = host.y1 > host.y2 ? host.y1 : host.y2;
+    if (pt.y < hMinY - pad || pt.y > hMaxY + pad) continue;
     const pr = projectPointOnWall(pt.x, pt.y, host);
     if (pr.dist <= host.thicknessMm * 0.55 + 12 && pr.offsetMm > 20 && pr.offsetMm < pr.lengthMm - 20) {
       return true;
@@ -311,13 +502,16 @@ function computeStraightMiterAtEndpoint(
   for (const nb of allWalls) {
     if (nb.id === w.id) continue;
     if (Math.abs(nb.curveOffsetMm ?? 0) >= 2) continue;
+    const nearStart = Math.abs(nb.x1 - vertex.x) <= 18 && Math.abs(nb.y1 - vertex.y) <= 18;
+    const nearEnd = !nearStart && Math.abs(nb.x2 - vertex.x) <= 18 && Math.abs(nb.y2 - vertex.y) <= 18;
+    if (!nearStart && !nearEnd) continue;
     const nbLen = Math.hypot(nb.x2 - nb.x1, nb.y2 - nb.y1);
     if (nbLen < 10) continue;
 
     let uB: FloorplanPoint | null = null;
-    if (Math.hypot(nb.x1 - vertex.x, nb.y1 - vertex.y) <= 18) {
+    if (nearStart && Math.hypot(nb.x1 - vertex.x, nb.y1 - vertex.y) <= 18) {
       uB = { x: (nb.x2 - nb.x1) / nbLen, y: (nb.y2 - nb.y1) / nbLen };
-    } else if (Math.hypot(nb.x2 - vertex.x, nb.y2 - vertex.y) <= 18) {
+    } else if (nearEnd && Math.hypot(nb.x2 - vertex.x, nb.y2 - vertex.y) <= 18) {
       uB = { x: (nb.x1 - nb.x2) / nbLen, y: (nb.y1 - nb.y2) / nbLen };
     }
     if (!uB) continue;
@@ -639,6 +833,261 @@ export function buildWallOutlineStrokePath(w: FloorplanWall, allWalls: Floorplan
   return cmds.join(' ');
 }
 
+export interface WallRenderEntry {
+  wall: FloorplanWall;
+  polygonPath: string;
+  chordLen: number;
+  arcLenMm: number;
+  mid: FloorplanPoint;
+  normAng: number;
+  isCurved: boolean;
+}
+
+export interface AllWallsRenderCache {
+  outlineByMat: Record<WallMaterial, string>;
+  fillByMat: Record<WallMaterial, string>;
+  seamNormalD: string;
+  seamGlassD: string;
+  entries: WallRenderEntry[];
+  byId: Map<string, WallRenderEntry>;
+}
+
+/** Merges overlapping openings on a wall and returns solid remaining wall intervals within [0, wallLen] */
+function computeSolidWallIntervals(
+  wallLen: number,
+  wallOpenings: FloorplanOpening[]
+): Array<[number, number]> {
+  if (wallOpenings.length === 0) return [[0, wallLen]];
+  const rawCuts = wallOpenings
+    .map((o) => ({
+      a: Math.max(0, o.offsetMm - o.widthMm * 0.5),
+      b: Math.min(wallLen, o.offsetMm + o.widthMm * 0.5),
+    }))
+    .filter((c) => c.b > c.a + 10)
+    .sort((x, y) => x.a - y.a);
+
+  if (rawCuts.length === 0) return [[0, wallLen]];
+  const merged: Array<{ a: number; b: number }> = [rawCuts[0]];
+  for (let i = 1; i < rawCuts.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = rawCuts[i];
+    if (cur.a <= prev.b + 10) {
+      prev.b = Math.max(prev.b, cur.b);
+    } else {
+      merged.push({ ...cur });
+    }
+  }
+
+  const solid: Array<[number, number]> = [];
+  let cursor = 0;
+  for (const cut of merged) {
+    if (cut.a > cursor + 15) {
+      solid.push([cursor, cut.a]);
+    }
+    cursor = Math.max(cursor, cut.b);
+  }
+  if (wallLen > cursor + 15) {
+    solid.push([cursor, wallLen]);
+  }
+  return solid;
+}
+
+function buildCurvedWallSlicePolygonPath(w: FloorplanWall, aOff: number, bOff: number): string {
+  const halfT = w.thicknessMm * 0.5;
+  const span = Math.max(1, bOff - aOff);
+  const steps = Math.max(4, Math.min(36, Math.ceil(span / 450)));
+  const leftSide: FloorplanPoint[] = [];
+  const rightSide: FloorplanPoint[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const off = aOff + (span * i) / steps;
+    const s = sampleWallAtOffset(w, off);
+    leftSide.push({ x: s.x + s.nx * halfT, y: s.y + s.ny * halfT });
+    rightSide.push({ x: s.x - s.nx * halfT, y: s.y - s.ny * halfT });
+  }
+  const all = [...leftSide, ...rightSide.reverse()];
+  return (
+    all
+      .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+      .join(' ') + ' Z'
+  );
+}
+
+/**
+ * Single-pass monolithic wall geometry cache & SVG path batcher:
+ * Computes straight miter / T-junction geometry ONCE per wall (instead of 4×),
+ * truly cuts wall geometry at door/window/arch openings (no opaque background mask!),
+ * and merges all wall outlines & hatches per material into single batched SVG <path> strings.
+ */
+export function buildAllWallsRenderCache(
+  allWalls: FloorplanWall[],
+  openings: FloorplanOpening[] = []
+): AllWallsRenderCache {
+  const outlineParts: Record<WallMaterial, string[]> = {
+    glass: [],
+    drywall: [],
+    brick: [],
+    concrete: [],
+  };
+  const fillParts: Record<WallMaterial, string[]> = {
+    glass: [],
+    drywall: [],
+    brick: [],
+    concrete: [],
+  };
+  const seamNormalParts: string[] = [];
+  const seamGlassParts: string[] = [];
+  const entries: WallRenderEntry[] = [];
+  const byId = new Map<string, WallRenderEntry>();
+
+  const openingsByWall = new Map<string, FloorplanOpening[]>();
+  for (const op of openings) {
+    const arr = openingsByWall.get(op.wallId);
+    if (arr) arr.push(op);
+    else openingsByWall.set(op.wallId, [op]);
+  }
+
+  for (const w of allWalls) {
+    const dx = w.x2 - w.x1;
+    const dy = w.y2 - w.y1;
+    const chordLen = Math.hypot(dx, dy) || 1;
+    const isCurved = Math.abs(w.curveOffsetMm ?? 0) >= 2;
+    const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+    const normAng = ang > 90 || ang < -90 ? ang + 180 : ang;
+    const mid = getWallMidpoint(w);
+    const wOpenings = openingsByWall.get(w.id) ?? [];
+
+    let polygonPath: string;
+    let arcLenMm: number;
+    const mat = w.material;
+
+    if (isCurved) {
+      polygonPath = buildWallPolygonPath(w);
+      arcLenMm = getWallLengthMm(w);
+      if (wOpenings.length === 0) {
+        outlineParts[mat].push(polygonPath);
+        fillParts[mat].push(polygonPath);
+      } else {
+        const solidIntervals = computeSolidWallIntervals(arcLenMm, wOpenings);
+        for (const [sa, sb] of solidIntervals) {
+          const slicePoly = buildCurvedWallSlicePolygonPath(w, sa, sb);
+          outlineParts[mat].push(slicePoly);
+          fillParts[mat].push(slicePoly);
+        }
+      }
+    } else {
+      const g = computeStraightWallGeom(w, allWalls);
+      arcLenMm = chordLen;
+      polygonPath = `M ${g.l0.x.toFixed(1)} ${g.l0.y.toFixed(1)} L ${g.l1.x.toFixed(1)} ${g.l1.y.toFixed(1)} L ${g.r1.x.toFixed(1)} ${g.r1.y.toFixed(1)} L ${g.r0.x.toFixed(1)} ${g.r0.y.toFixed(1)} Z`;
+
+      const solidIntervals = computeSolidWallIntervals(chordLen, wOpenings);
+      const halfT = w.thicknessMm * 0.5;
+      const nx = -g.ty;
+      const ny = g.tx;
+      const cmds: string[] = [];
+
+      for (const [sa, sb] of solidIntervals) {
+        const atStart = sa <= 1;
+        const atEnd = sb >= chordLen - 1;
+        const sl0 = atStart
+          ? g.l0
+          : { x: w.x1 + g.tx * sa + nx * halfT, y: w.y1 + g.ty * sa + ny * halfT };
+        const sr0 = atStart
+          ? g.r0
+          : { x: w.x1 + g.tx * sa - nx * halfT, y: w.y1 + g.ty * sa - ny * halfT };
+        const sl1 = atEnd
+          ? g.l1
+          : { x: w.x1 + g.tx * sb + nx * halfT, y: w.y1 + g.ty * sb + ny * halfT };
+        const sr1 = atEnd
+          ? g.r1
+          : { x: w.x1 + g.tx * sb - nx * halfT, y: w.y1 + g.ty * sb - ny * halfT };
+
+        const piecePoly = `M ${sl0.x.toFixed(1)} ${sl0.y.toFixed(1)} L ${sl1.x.toFixed(1)} ${sl1.y.toFixed(1)} L ${sr1.x.toFixed(1)} ${sr1.y.toFixed(1)} L ${sr0.x.toFixed(1)} ${sr0.y.toFixed(1)} Z`;
+        fillParts[mat].push(piecePoly);
+
+        // Exposed longitudinal outer walls of this solid slice
+        cmds.push(
+          `M ${sl0.x.toFixed(1)} ${sl0.y.toFixed(1)} L ${sl1.x.toFixed(1)} ${sl1.y.toFixed(1)}`,
+          `M ${sr0.x.toFixed(1)} ${sr0.y.toFixed(1)} L ${sr1.x.toFixed(1)} ${sr1.y.toFixed(1)}`
+        );
+
+        const sliceLen = Math.max(10, sb - sa);
+        const stub = Math.min(120, Math.max(14, sliceLen * 0.35));
+
+        // Cap free wall end OR door/window/arch opening jamb at sa
+        if (!atStart || !g.startConnected) {
+          cmds.push(
+            `M ${(sl0.x + g.tx * stub).toFixed(1)} ${(sl0.y + g.ty * stub).toFixed(1)} L ${sl0.x.toFixed(1)} ${sl0.y.toFixed(1)} L ${sr0.x.toFixed(1)} ${sr0.y.toFixed(1)} L ${(sr0.x + g.tx * stub).toFixed(1)} ${(sr0.y + g.ty * stub).toFixed(1)}`
+          );
+        }
+        // Cap free wall end OR door/window/arch opening jamb at sb
+        if (!atEnd || !g.endConnected) {
+          cmds.push(
+            `M ${(sl1.x - g.tx * stub).toFixed(1)} ${(sl1.y - g.ty * stub).toFixed(1)} L ${sl1.x.toFixed(1)} ${sl1.y.toFixed(1)} L ${sr1.x.toFixed(1)} ${sr1.y.toFixed(1)} L ${(sr1.x - g.tx * stub).toFixed(1)} ${(sr1.y - g.ty * stub).toFixed(1)}`
+          );
+        }
+      }
+
+      const fullStub = Math.min(120, Math.max(20, chordLen * 0.35));
+      if (g.mStart && w.id < g.mStart.partnerId && solidIntervals.some(([sa]) => sa <= 1)) {
+        const uA = { x: g.tx, y: g.ty };
+        const uB = g.mStart.uB;
+        for (const p of [g.mStart.plus, g.mStart.minus]) {
+          cmds.push(
+            `M ${(p.x + uA.x * fullStub).toFixed(1)} ${(p.y + uA.y * fullStub).toFixed(1)} L ${p.x.toFixed(1)} ${p.y.toFixed(1)} L ${(p.x + uB.x * fullStub).toFixed(1)} ${(p.y + uB.y * fullStub).toFixed(1)}`
+          );
+        }
+      }
+      if (g.mEnd && w.id < g.mEnd.partnerId && solidIntervals.some(([, sb]) => sb >= chordLen - 1)) {
+        const uA = { x: -g.tx, y: -g.ty };
+        const uB = g.mEnd.uB;
+        for (const p of [g.mEnd.plus, g.mEnd.minus]) {
+          cmds.push(
+            `M ${(p.x + uA.x * fullStub).toFixed(1)} ${(p.y + uA.y * fullStub).toFixed(1)} L ${p.x.toFixed(1)} ${p.y.toFixed(1)} L ${(p.x + uB.x * fullStub).toFixed(1)} ${(p.y + uB.y * fullStub).toFixed(1)}`
+          );
+        }
+      }
+      if (cmds.length > 0) outlineParts[mat].push(cmds.join(' '));
+
+      for (const s of g.seams) {
+        const segD = `M ${s.a.x.toFixed(1)} ${s.a.y.toFixed(1)} L ${s.b.x.toFixed(1)} ${s.b.y.toFixed(1)}`;
+        if (s.isGlass) seamGlassParts.push(segD);
+        else seamNormalParts.push(segD);
+      }
+    }
+
+    const entry: WallRenderEntry = {
+      wall: w,
+      polygonPath,
+      chordLen,
+      arcLenMm,
+      mid,
+      normAng,
+      isCurved,
+    };
+    entries.push(entry);
+    byId.set(w.id, entry);
+  }
+
+  return {
+    outlineByMat: {
+      glass: outlineParts.glass.join(' '),
+      drywall: outlineParts.drywall.join(' '),
+      brick: outlineParts.brick.join(' '),
+      concrete: outlineParts.concrete.join(' '),
+    },
+    fillByMat: {
+      glass: fillParts.glass.join(' '),
+      drywall: fillParts.drywall.join(' '),
+      brick: fillParts.brick.join(' '),
+      concrete: fillParts.concrete.join(' '),
+    },
+    seamNormalD: seamNormalParts.join(' '),
+    seamGlassD: seamGlassParts.join(' '),
+    entries,
+    byId,
+  };
+}
+
 /** Evaluates position, tangent angle and normal at distance offsetMm along a straight or curved wall */
 export function sampleWallAtOffset(
   w: FloorplanWall,
@@ -821,7 +1270,8 @@ export function extractCabinetObstacleSegmentsForCamera(
  */
 export function extractCameraOpaqueSegments(
   walls: FloorplanWall[],
-  openings: FloorplanOpening[]
+  openings: FloorplanOpening[],
+  columns: FloorplanColumn[] = []
 ): Segment2D[] {
   const segs: Segment2D[] = [];
 
@@ -830,7 +1280,7 @@ export function extractCameraOpaqueSegments(
 
     const wLen = getWallLengthMm(w);
     const transparentOps = openings
-      .filter((o) => o.wallId === w.id && (o.kind === 'window' || o.kind === 'glass-door'))
+      .filter((o) => o.wallId === w.id && isOpeningCameraTransparent(o))
       .map((o) => ({
         start: Math.max(0, o.offsetMm - o.widthMm / 2),
         end: Math.min(wLen, o.offsetMm + o.widthMm / 2),
@@ -857,6 +1307,31 @@ export function extractCameraOpaqueSegments(
       }
     }
   }
+
+  for (const col of columns) {
+    if (col.shape === 'round') {
+      const r = Math.max(75, col.widthMm * 0.5);
+      const sides = 12;
+      for (let i = 0; i < sides; i++) {
+        const a1 = (i / sides) * Math.PI * 2;
+        const a2 = ((i + 1) / sides) * Math.PI * 2;
+        segs.push({
+          x1: col.x + Math.cos(a1) * r,
+          y1: col.y + Math.sin(a1) * r,
+          x2: col.x + Math.cos(a2) * r,
+          y2: col.y + Math.sin(a2) * r,
+        });
+      }
+    } else {
+      const cs = getColumnRectCorners(col);
+      for (let i = 0; i < 4; i++) {
+        const a = cs[i];
+        const b = cs[(i + 1) % 4];
+        segs.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+      }
+    }
+  }
+
   return segs;
 }
 
@@ -978,6 +1453,22 @@ function rayLengthInsideWallBoxMm(
   const rdx = bx - ax;
   const rdy = by - ay;
 
+  // Exact segment-circle chord length for round concrete/brick columns
+  if (box.isCircle && box.radius) {
+    const r = box.radius;
+    const a = rdx * rdx + rdy * rdy;
+    if (a < 1e-9) return 0;
+    const b = 2 * (rx0 * rdx + ry0 * rdy);
+    const c = rx0 * rx0 + ry0 * ry0 - r * r;
+    const disc = b * b - 4 * a * c;
+    if (disc <= 0) return 0;
+    const sqrtD = Math.sqrt(disc);
+    const t1 = Math.max(0, (-b - sqrtD) / (2 * a));
+    const t2 = Math.min(1, (-b + sqrtD) / (2 * a));
+    if (t2 <= t1 + 1e-4) return 0;
+    return (t2 - t1) * rayLenMm;
+  }
+
   const u0 = rx0 * box.tx + ry0 * box.ty;
   const du = rdx * box.tx + rdy * box.ty;
   const v0 = rx0 * box.nx + ry0 * box.ny;
@@ -1081,7 +1572,8 @@ function makeRfWallBox(
 
 export function extractRfWallSegments(
   walls: FloorplanWall[],
-  openings: FloorplanOpening[]
+  openings: FloorplanOpening[],
+  columns: FloorplanColumn[] = []
 ): RfWallBox[] {
   const out: RfWallBox[] = [];
   for (const w of walls) {
@@ -1090,7 +1582,7 @@ export function extractRfWallSegments(
     const ops = openings
       .filter((o) => o.wallId === w.id)
       .map((o) => ({
-        kind: o.kind,
+        op: o,
         start: Math.max(0, o.offsetMm - o.widthMm / 2),
         end: Math.min(wLen, o.offsetMm + o.widthMm / 2),
       }))
@@ -1106,11 +1598,11 @@ export function extractRfWallSegments(
       isOpening: boolean;
     }> = [];
     let cursor = 0;
-    for (const op of ops) {
-      if (op.start > cursor + 15) {
+    for (const item of ops) {
+      if (item.start > cursor + 15) {
         pieces.push({
           a: cursor,
-          b: op.start,
+          b: item.start,
           base24: loss.base24,
           per100_24: loss.per100mm24,
           base5: loss.base5,
@@ -1118,18 +1610,22 @@ export function extractRfWallSegments(
           isOpening: false,
         });
       }
-      const opLoss24 = op.kind === 'door' ? 2.4 : 1.5;
-      const opLoss5 = op.kind === 'door' ? 3.5 : 2.2;
-      pieces.push({
-        a: op.start,
-        b: op.end,
-        base24: opLoss24,
-        per100_24: 0,
-        base5: opLoss5,
-        per100_5: 0,
-        isOpening: true,
-      });
-      cursor = Math.max(cursor, op.end);
+      if (item.op.kind !== 'arch') {
+        const isWin = item.op.kind === 'window';
+        const doorMeta = DOOR_MATERIAL_META[resolveOpeningDoorMaterial(item.op)];
+        const opLoss24 = isWin ? 1.5 : doorMeta.g24;
+        const opLoss5 = isWin ? 2.2 : doorMeta.g5;
+        pieces.push({
+          a: item.start,
+          b: item.end,
+          base24: opLoss24,
+          per100_24: 0,
+          base5: opLoss5,
+          per100_5: 0,
+          isOpening: true,
+        });
+      }
+      cursor = Math.max(cursor, item.end);
     }
     if (wLen > cursor + 15) {
       pieces.push({
@@ -1173,6 +1669,55 @@ export function extractRfWallSegments(
       }
     }
   }
+
+  for (const col of columns) {
+    const refThick = col.shape === 'round' ? col.widthMm : Math.min(col.widthMm, col.depthMm);
+    const loss = computeWallRfLossDb(col.material, refThick, isColumnReinforced(col));
+    if (col.shape === 'round') {
+      const r = Math.max(75, col.widthMm * 0.5);
+      out.push({
+        cx: col.x,
+        cy: col.y,
+        tx: 1,
+        ty: 0,
+        nx: 0,
+        ny: 1,
+        halfLen: r,
+        halfThick: r,
+        minX: col.x - r,
+        maxX: col.x + r,
+        minY: col.y - r,
+        maxY: col.y + r,
+        isCircle: true,
+        radius: r,
+        base24Db: loss.base24,
+        base5Db: loss.base5,
+        per100mm24Db: loss.per100mm24,
+        per100mm5Db: loss.per100mm5,
+      });
+    } else {
+      const rad = ((col.rotationDeg || 0) * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const hw = col.widthMm * 0.5;
+      out.push(
+        makeRfWallBox(
+          col.x - cos * hw,
+          col.y - sin * hw,
+          col.x + cos * hw,
+          col.y + sin * hw,
+          col.depthMm,
+          0,
+          0,
+          loss.base24,
+          loss.per100mm24,
+          loss.base5,
+          loss.per100mm5
+        )
+      );
+    }
+  }
+
   return out;
 }
 
@@ -1289,7 +1834,8 @@ export function renderWifiHeatmapDataUrl(
   items: FloorplanItem[],
   walls: FloorplanWall[],
   openings: FloorplanOpening[],
-  band: WifiBand
+  band: WifiBand,
+  columns: FloorplanColumn[] = []
 ): WifiHeatmapRenderResult | null {
   if (typeof document === 'undefined') return null;
   const radios = extractWifiRadios(items, band);
@@ -1304,6 +1850,13 @@ export function renderWifiHeatmapDataUrl(
     minY = Math.min(minY, w.y1, w.y2);
     maxX = Math.max(maxX, w.x1, w.x2);
     maxY = Math.max(maxY, w.y1, w.y2);
+  }
+  for (const col of columns) {
+    const r = Math.max(col.widthMm, col.depthMm) * 0.5;
+    minX = Math.min(minX, col.x - r);
+    minY = Math.min(minY, col.y - r);
+    maxX = Math.max(maxX, col.x + r);
+    maxY = Math.max(maxY, col.y + r);
   }
   for (const ap of radios) {
     minX = Math.min(minX, ap.x - 9000);
@@ -1329,7 +1882,7 @@ export function renderWifiHeatmapDataUrl(
 
   const imgData = ctx.createImageData(cols, rows);
   const buf = imgData.data;
-  const rfWalls = extractRfWallSegments(walls, openings);
+  const rfWalls = extractRfWallSegments(walls, openings, columns);
 
   for (let r = 0; r < rows; r++) {
     const wy = minY + ((r + 0.5) / rows) * spanH;

@@ -199,6 +199,47 @@ export const FloorplanUgoGlyph: React.FC<SymbolProps> = ({
           <circle cx={0} cy={0} r={18} fill={accentColor} />
         </g>
       );
+
+    case 'intercom-panel':
+      return (
+        <g>
+          {/* Intercom calling panel: vertical housing flush at y = -90, camera dot + call button */}
+          <rect x={-72} y={-90} width={144} height={180} rx={22} fill={fillBg} stroke={accentColor} strokeWidth={sw} />
+          <circle cx={0} cy={-36} r={24} fill={accentColor} fillOpacity={0.35} stroke={accentColor} strokeWidth={sw * 0.85} />
+          <line x1={-36} y1={10} x2={36} y2={10} stroke={sc} strokeWidth={sw * 0.7} />
+          <rect x={-32} y={32} width={64} height={32} rx={10} fill={accentColor} />
+        </g>
+      );
+
+    case 'intercom-monitor':
+      return (
+        <g>
+          {/* Intercom subscriber video monitor: widescreen rectangle + handset bar */}
+          <rect x={-104} y={-84} width={208} height={148} rx={18} fill={fillBg} stroke={accentColor} strokeWidth={sw} />
+          <rect x={-78} y={-60} width={112} height={96} rx={10} fill={accentColor} fillOpacity={0.28} stroke={accentColor} strokeWidth={sw * 0.75} />
+          <circle cx={62} cy={-24} r={15} fill={accentColor} />
+          <circle cx={62} cy={18} r={15} fill={sc} />
+        </g>
+      );
+
+    case 'custom-device':
+      return (
+        <g>
+          {/* Custom user-defined device diamond UGO */}
+          <polygon
+            points="0,-96 96,0 0,96 -96,0"
+            fill={fillBg}
+            stroke={accentColor}
+            strokeWidth={sw}
+          />
+          <polygon
+            points="0,-54 54,0 0,54 -54,0"
+            fill={accentColor}
+            fillOpacity={0.38}
+          />
+          <circle cx={0} cy={0} r={20} fill={accentColor} />
+        </g>
+      );
   }
 };
 

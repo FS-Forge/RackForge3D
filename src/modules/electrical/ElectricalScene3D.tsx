@@ -15,15 +15,19 @@ import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { LONG_PRESS_DRAG_MS, LongPressRing } from '../../components/LongPressRing';
 import { isLightHexColor, resolveCanvasBgColor } from '../../store/presets';
+import { useWorkspacePrefsStore } from '../../store/useWorkspacePrefsStore';
+import { useOrbitMouseButtons } from '../../utils/mouseControls';
 import { DIN_MODULE_WIDTH_MM, resolveDinTemplate } from './catalog';
 import { getDinFaceplateTexture } from './dinTextures';
 import { GlandSlotSpec, mapOutgoingCablesToGlands } from './glandLayout';
-import { SimulationState } from './simulatorEngine';
+import { AtsRuntimeState, SimulationState } from './simulatorEngine';
 import {
+  ConductorMaterial,
   DinTerminalRef,
   DinWire,
   ElectricalPanelEntry,
   EnclosureConfig,
+  LedBacklightColor,
   OutgoingCable,
   PhaseId,
   PlacedDinModule,
@@ -36,8 +40,10 @@ import {
   checkTerminalCompatibility,
   getOutgoingCableId,
   IN_FEED_ID,
+  IN_RESERVE_FEED_ID,
   isOutgoingCableRef,
   makeOutgoingCableModuleId,
+  panelHasReserveFeed,
   resolveTerminalRole,
   WIRE_ROLE_COLORS,
 } from './wireRouting';
@@ -79,6 +85,10 @@ interface ElectricalScene3DProps {
   showPlastron: boolean;
   showInternalWires: boolean;
   showOutgoingCables: boolean;
+  /** Optional set of wire IDs hidden via wire-group eye toggles */
+  hiddenWireIds?: Set<string>;
+  /** Optional set of wire IDs highlighted via wire-group selection */
+  highlightedWireIds?: Set<string>;
   theme: 'dark' | 'light';
   canvasBgColor: string | null;
   cameraPreset: ElecCameraPreset;
@@ -87,14 +97,20 @@ interface ElectricalScene3DProps {
   onSelectPanel: (panelId: string) => void;
   onSelectModule: (id: string | null) => void;
   onSelectWire: (id: string | null) => void;
+  onOpenWireDialog?: (wireId: string) => void;
   onToggleSwitch: (id: string) => void;
   onTestRcd: (id: string) => void;
+  onCycleAtsPosition?: (id: string) => void;
+  onToggleAtsMode?: () => void;
+  onToggleSmartChannel?: (id: string, chIdx: number) => void;
   onClickTerminal: (ref: DinTerminalRef) => void;
   onOpenCableDialog: (cableId: string) => void;
+  onOpenIncomingDialog?: (which: 'main' | 'reserve') => void;
   onAddOutgoingCable: () => void;
   onAddCableAtSlot: (side: 'top' | 'bottom', glandSlotId: string) => void;
   onDropTemplateAt: (templateId: string, railIndex: number, slotM: number) => void;
   onMoveModuleAt: (moduleId: string, railIndex: number, slotM: number) => void;
+  onModuleContextMenu?: (moduleId: string, x: number, y: number) => void;
   onCancelMove?: () => void;
 }
 
@@ -224,8 +240,106 @@ const PHASE_HEX: Record<PhaseId, string> = {
   '3P': '#6366f1',
 };
 
+const LED_BACKLIGHT_HEX: Record<LedBacklightColor, string> = {
+  blue: '#3b82f6',
+  cyan: '#06b6d4',
+  white: '#f8fafc',
+  red: '#ef4444',
+  green: '#22c55e',
+  amber: '#f59e0b',
+};
+
+function resolveEnclosurePalette(enclosure: EnclosureConfig) {
+  const style =
+    enclosure.bodyColorStyle ??
+    (enclosure.kind === 'industrial-nku' ? 'nku-gray' : 'white');
+  if (style === 'black-matte') {
+    return {
+      bodyHex: '#111827',
+      interiorHex: '#0b0f19',
+      flangeHex: '#1e293b',
+      frameHex: '#111827',
+      labelHex: '#e2e8f0',
+      metalness: 0.42,
+      isDarkBody: true,
+    };
+  }
+  if (style === 'graphite') {
+    return {
+      bodyHex: '#27303f',
+      interiorHex: '#161d29',
+      flangeHex: '#334155',
+      frameHex: '#27303f',
+      labelHex: '#e2e8f0',
+      metalness: 0.38,
+      isDarkBody: true,
+    };
+  }
+  if (style === 'nku-gray') {
+    return {
+      bodyHex: '#cbd5e1',
+      interiorHex: '#64748b',
+      flangeHex: '#e2e8f0',
+      frameHex: '#cbd5e1',
+      labelHex: '#1e293b',
+      metalness: 0.42,
+      isDarkBody: false,
+    };
+  }
+  return {
+    bodyHex: '#f1f5f9',
+    interiorHex: '#cbd5e1',
+    flangeHex: '#f8fafc',
+    frameHex: '#f4f6f8',
+    labelHex: '#1e293b',
+    metalness: 0.08,
+    isDarkBody: false,
+  };
+}
+
+let cachedAcrylicHexTex: THREE.CanvasTexture | null = null;
+function getAcrylicHexTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  if (cachedAcrylicHexTex) return cachedAcrylicHexTex;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.32)';
+  ctx.lineWidth = 1.6;
+  const r = 18;
+  const dx = r * 1.5;
+  const dy = r * Math.sqrt(3);
+  for (let row = -1; row < size / dy + 2; row++) {
+    for (let col = -1; col < size / dx + 2; col++) {
+      const cx = col * dx;
+      const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2);
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI / 3) * i;
+        const px = cx + r * Math.cos(a);
+        const py = cy + r * Math.sin(a);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 4);
+  cachedAcrylicHexTex = tex;
+  return tex;
+}
+
 function getPaddleColor(vendor: string, kind: string): string {
-  if (kind === 'load-switch') return '#dc2626';
+  if (kind === 'load-switch' || kind === 'transfer-switch') return '#dc2626';
+  if (vendor === 'ABB') return '#1e3a8a';
   if (kind === 'rcd') return '#0284c7';
   if (kind === 'rcbo') return '#0d9488';
   if (vendor === 'IEK') return '#f59e0b';
@@ -286,7 +400,7 @@ function buildRoundedOrthogonalPath(
   return path;
 }
 
-/** Recessed cylindrical screw terminal well + metallic Phillips screw head + clickable wiring ring */
+/** Recessed cylindrical screw terminal well + metallic Phillips screw head + realistic top/bottom cable entry socket with clamp cage */
 const ScrewTerminal3D: React.FC<{
   position: [number, number, number];
   isTop: boolean;
@@ -297,6 +411,11 @@ const ScrewTerminal3D: React.FC<{
   onClick: () => void;
 }> = ({ position, isTop, wiringMode, isPending, isBlocked, roleColor, onClick }) => {
   const [hovered, setHovered] = useState(false);
+  const edgeY = isTop ? 0.008 : -0.008;
+  const dirY = isTop ? 1 : -1;
+  const faceRotX = isTop ? -Math.PI / 2 : Math.PI / 2;
+  // Local Z of exact wire entry point (wireEntryZ = 0.036, screw sits at backDepth + 0.0005 = 0.0425)
+  const entryZ = -0.0065;
 
   return (
     <group
@@ -319,8 +438,9 @@ const ScrewTerminal3D: React.FC<{
         onClick();
       }}
     >
+      {/* Front recessed screw access well */}
       <mesh rotation={[Math.PI / 2, 0, 0]}>
-        <cylinderGeometry args={[0.0046, 0.0046, 0.0022, 14]} />
+        <cylinderGeometry args={[0.0048, 0.0048, 0.0024, 16]} />
         <meshStandardMaterial color="#0b111b" roughness={0.85} />
       </mesh>
       <mesh position={[0, 0, 0.0008]} rotation={[Math.PI / 2, 0, 0]}>
@@ -335,10 +455,64 @@ const ScrewTerminal3D: React.FC<{
         <boxGeometry args={[0.0009, 0.0042, 0.0006]} />
         <meshBasicMaterial color="#1e293b" />
       </mesh>
-      <mesh position={[0, isTop ? 0.0068 : -0.0068, -0.006]}>
-        <boxGeometry args={[0.0082, 0.002, 0.0085]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.9} />
-      </mesh>
+
+      {/* Top / Bottom Face Cable Entry Hole (упрощённая 2-слойная клемма с polygonOffset — без z-fighting) */}
+      <group position={[0, edgeY, entryZ]}>
+        {/* Metallic clamp bezel frame flush on top/bottom face */}
+        <mesh position={[0, dirY * 0.0004, 0]} rotation={[faceRotX, 0, 0]}>
+          <planeGeometry args={[0.0102, 0.0104]} />
+          <meshStandardMaterial
+            color="#64748b"
+            roughness={0.35}
+            metalness={0.78}
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-1}
+          />
+        </mesh>
+        {/* Clean dark cable entry opening inside the clamp bezel */}
+        <mesh position={[0, dirY * 0.0008, 0]} rotation={[faceRotX, 0, 0]}>
+          <planeGeometry args={[0.0074, 0.0076]} />
+          <meshBasicMaterial
+            color="#05080f"
+            polygonOffset
+            polygonOffsetFactor={-2}
+            polygonOffsetUnits={-2}
+          />
+        </mesh>
+        {/* Dedicated narrow rear slot for PIN comb busbar prong */}
+        <mesh position={[0, dirY * 0.0005, -0.0072]} rotation={[faceRotX, 0, 0]}>
+          <planeGeometry args={[0.0062, 0.0018]} />
+          <meshBasicMaterial
+            color="#0b111b"
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-1}
+          />
+        </mesh>
+        {/* Clickable glowing ring on the terminal socket itself in Wiring Mode */}
+        {(wiringMode || isPending) && (
+          <mesh position={[0, dirY * 0.0014, 0]} rotation={[faceRotX, 0, 0]}>
+            <ringGeometry args={[0.0038, 0.0058, 18]} />
+            <meshBasicMaterial
+              color={
+                isPending
+                  ? '#f59e0b'
+                  : isBlocked
+                    ? '#ef4444'
+                    : hovered
+                      ? '#ffffff'
+                      : roleColor
+              }
+              transparent
+              opacity={isBlocked ? 0.35 : 0.95}
+              polygonOffset
+              polygonOffsetFactor={-3}
+              polygonOffsetUnits={-3}
+            />
+          </mesh>
+        )}
+      </group>
 
       {(wiringMode || isPending) && (
         <mesh position={[0, 0, 0.0036]}>
@@ -577,11 +751,17 @@ const DinModule3D: React.FC<{
   simActive: boolean;
   voltageV: number;
   rknTripped: boolean;
+  atsState?: AtsRuntimeState;
+  atsMode?: 'auto' | 'manual';
   onSelect: () => void;
   onToggle: () => void;
   onTestRcd: () => void;
+  onCycleAtsPosition?: () => void;
+  onToggleAtsMode?: () => void;
+  onToggleSmartChannel?: (chIdx: number) => void;
   onClickTerminal: (ref: DinTerminalRef) => void;
   onStartGrab?: (clientX: number, clientY: number) => void;
+  onContextMenu?: (clientX: number, clientY: number) => void;
 }> = React.memo(
   ({
     mod,
@@ -602,14 +782,23 @@ const DinModule3D: React.FC<{
     simActive,
     voltageV,
     rknTripped,
+    atsState,
+    atsMode,
     onSelect,
     onToggle,
     onTestRcd,
+    onCycleAtsPosition,
+    onToggleAtsMode,
+    onToggleSmartChannel,
     onClickTerminal,
     onStartGrab,
+    onContextMenu,
   }) => {
     const tpl = resolveDinTemplate(mod.templateId);
     const togglePivotRef = useRef<THREE.Group | null>(null);
+    const rmbDownRef = useRef<{ x: number; y: number } | null>(null);
+    const lmbDownRef = useRef<{ x: number; y: number } | null>(null);
+    const select3dTrigger = useWorkspacePrefsStore((s) => s.mouseConfig.select3dTrigger);
     const [toggleHover, setToggleHover] = useState(false);
     const [testBtnHover, setTestBtnHover] = useState(false);
 
@@ -636,11 +825,21 @@ const DinModule3D: React.FC<{
     const isCross = tpl.kind === 'cross-module';
     const isRcdOrRcbo = tpl.kind === 'rcd' || tpl.kind === 'rcbo';
     const isBus = tpl.kind === 'busbar-n' || tpl.kind === 'busbar-pe';
+    const isAts = tpl.kind === 'ats' || tpl.kind === 'transfer-switch';
+    const isAtsCtrl = tpl.kind === 'ats-controller';
+    const isSmartCtrl = tpl.kind === 'smart-controller';
+    const isSmartRelay = tpl.kind === 'smart-relay';
+    const isDinTerminal = tpl.kind === 'din-terminal';
     const hasSwitch =
       !isBlank &&
       !isCross &&
       !isBus &&
       !isRkn &&
+      !isAts &&
+      !isAtsCtrl &&
+      !isSmartCtrl &&
+      !isSmartRelay &&
+      !isDinTerminal &&
       tpl.kind !== 'meter' &&
       tpl.kind !== 'spd' &&
       tpl.kind !== 'din-psu';
@@ -668,9 +867,33 @@ const DinModule3D: React.FC<{
         <group
           position={[x, y, zBase]}
           onPointerDown={(e) => {
-            if (e.button === 0 && !wiringMode && onStartGrab) {
+            if (e.button === 2) {
+              rmbDownRef.current = { x: e.clientX, y: e.clientY };
+              return;
+            }
+            if (e.button === 0) {
+              lmbDownRef.current = { x: e.clientX, y: e.clientY };
+            }
+            if (e.button === 0 && !e.shiftKey && !e.altKey && !wiringMode && onStartGrab) {
               e.stopPropagation();
               onStartGrab(e.clientX, e.clientY);
+            }
+          }}
+          onClick={(e) => {
+            if (select3dTrigger !== 'click' || wiringMode) return;
+            const st = lmbDownRef.current;
+            if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 6) return;
+            e.stopPropagation();
+            onSelect();
+          }}
+          onContextMenu={(e) => {
+            const st = rmbDownRef.current;
+            rmbDownRef.current = null;
+            if (st && Math.hypot(e.nativeEvent.clientX - st.x, e.nativeEvent.clientY - st.y) > 6) return;
+            if (onContextMenu) {
+              e.stopPropagation();
+              e.nativeEvent.preventDefault();
+              onContextMenu(e.nativeEvent.clientX, e.nativeEvent.clientY);
             }
           }}
           onDoubleClick={(e) => {
@@ -722,9 +945,33 @@ const DinModule3D: React.FC<{
       <group
         position={[x, y, zBase]}
         onPointerDown={(e) => {
-          if (e.button === 0 && !wiringMode && onStartGrab) {
+          if (e.button === 2) {
+            rmbDownRef.current = { x: e.clientX, y: e.clientY };
+            return;
+          }
+          if (e.button === 0) {
+            lmbDownRef.current = { x: e.clientX, y: e.clientY };
+          }
+          if (e.button === 0 && !e.shiftKey && !e.altKey && !wiringMode && onStartGrab) {
             e.stopPropagation();
             onStartGrab(e.clientX, e.clientY);
+          }
+        }}
+        onClick={(e) => {
+          if (select3dTrigger !== 'click' || wiringMode) return;
+          const st = lmbDownRef.current;
+          if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 6) return;
+          e.stopPropagation();
+          onSelect();
+        }}
+        onContextMenu={(e) => {
+          const st = rmbDownRef.current;
+          rmbDownRef.current = null;
+          if (st && Math.hypot(e.nativeEvent.clientX - st.x, e.nativeEvent.clientY - st.y) > 6) return;
+          if (onContextMenu) {
+            e.stopPropagation();
+            e.nativeEvent.preventDefault();
+            onContextMenu(e.nativeEvent.clientX, e.nativeEvent.clientY);
           }
         }}
         onDoubleClick={(e) => {
@@ -893,6 +1140,395 @@ const DinModule3D: React.FC<{
               anchorY="middle"
             >
               {rknTripped ? 'OFF!' : `${voltageV}V`}
+            </Text>
+          </group>
+        )}
+
+        {/* Electricity Meter (Меркурий / Энергомера / НЕВА / SE iEM) LCD & Pulse LED */}
+        {tpl.kind === 'meter' && (
+          <group position={[0, -0.009, frontZ - 0.005]}>
+            <mesh>
+              <boxGeometry args={[w * 0.86, 0.022, 0.005]} />
+              <meshStandardMaterial color="#1e293b" roughness={0.3} />
+            </mesh>
+            {/* LCD / Mechanical drum readout window */}
+            <mesh position={[-w * 0.06, 0.002, 0.0028]}>
+              <boxGeometry args={[w * 0.62, 0.0105, 0.001]} />
+              <meshBasicMaterial color={isEnergized ? '#cbd5e1' : '#64748b'} />
+            </mesh>
+            <Text
+              position={[-w * 0.06, 0.002, 0.0038]}
+              fontSize={Math.min(0.0054, w * 0.095)}
+              color="#0f172a"
+              fontWeight="bold"
+              anchorX="center"
+              anchorY="middle"
+            >
+              {liveA > 0 ? `${(liveA * 0.23).toFixed(1)} kW` : '00142.8'}
+            </Text>
+            <Text
+              position={[-w * 0.06, -0.0065, 0.0034]}
+              fontSize={0.0034}
+              color="#94a3b8"
+              anchorX="center"
+              anchorY="middle"
+            >
+              {tpl.poles >= 3 ? '3×230/400В · кВт·ч' : '230В · кВт·ч'}
+            </Text>
+            {/* Red impulse LED on the right side */}
+            <mesh position={[w * 0.33, 0.002, 0.0034]}>
+              <sphereGeometry args={[0.0024, 10, 10]} />
+              <meshBasicMaterial color={isEnergized ? '#ef4444' : '#450a0a'} />
+            </mesh>
+          </group>
+        )}
+
+        {/* ATS (АВР) & Transfer Switch (I-0-II) Live Dual-Source Illuminated LEDs + Rotary Selector */}
+        {(isAts || isAtsCtrl) && (() => {
+          const isManual = tpl.kind === 'transfer-switch' || atsMode === 'manual';
+          const activeSrc = isManual
+            ? (mod.atsManualPosition ?? 1)
+            : (atsState?.activeSource ?? 1);
+          const inputBreaker = allModules.find((m) => {
+            const k = resolveDinTemplate(m.templateId)?.kind;
+            return (
+              (k === 'mcb' || k === 'load-switch') &&
+              (m.zone === 'Ввод' ||
+                m.label.toLowerCase().includes('ввод') ||
+                (m.railIndex === 0 && m.slotM === 0))
+            );
+          });
+          const in1Ok =
+            (atsState?.input1Status ?? 'ok') === 'ok' &&
+            (inputBreaker ? inputBreaker.isOn : true);
+          const in2Ok = (atsState?.input2Status ?? 'ok') === 'ok';
+          const phase = atsState?.phase ?? 'idle';
+          const rotZ = activeSrc === 1 ? 0.68 : activeSrc === 2 ? -0.68 : 0;
+
+          // Bright, clearly readable industrial pilot lamps (visible even through smoked door!)
+          const led1Color = !in1Ok
+            ? '#ef4444'
+            : activeSrc === 1
+              ? '#22c55e'
+              : '#eab308';
+          const led1Bright = !in1Ok || activeSrc === 1;
+          const led2Color = !in2Ok
+            ? '#ef4444'
+            : phase === 'gen-starting' || phase === 'gen-cooldown'
+              ? '#f59e0b'
+              : activeSrc === 2
+                ? '#22c55e'
+                : '#eab308';
+          const led2Bright = !in2Ok || activeSrc === 2 || phase === 'gen-starting';
+
+          const statusShort =
+            phase === 'confirm-loss'
+              ? `АВР ${atsState?.countdownSec.toFixed(1)}с`
+              : phase === 'gen-starting'
+                ? `ГЕН ${atsState?.countdownSec.toFixed(1)}с`
+                : phase === 'switching-zero'
+                  ? 'ПАУЗА 0'
+                  : phase === 'return-wait'
+                    ? `ВОЗВР ${atsState?.countdownSec.toFixed(1)}с`
+                    : activeSrc === 1
+                      ? 'ВВОД I'
+                      : activeSrc === 2
+                        ? 'ВВОД II'
+                        : 'ОТКЛ (0)';
+
+          return (
+            <group position={[0, -0.009, frontZ - 0.001]}>
+              <mesh>
+                <boxGeometry args={[w * 0.92, 0.025, 0.005]} />
+                <meshStandardMaterial color="#0b111b" roughness={0.25} />
+              </mesh>
+
+              {/* Input 1 Pilot Lamp (metallic bezel + glowing lens + soft halo!) */}
+              <group position={[-w * 0.31, 0.0035, 0.0036]}>
+                <mesh rotation={[Math.PI / 2, 0, 0]}>
+                  <cylinderGeometry args={[0.0054, 0.0054, 0.0018, 16]} />
+                  <meshStandardMaterial color="#94a3b8" roughness={0.28} metalness={0.85} />
+                </mesh>
+                <mesh position={[0, 0, 0.0012]}>
+                  <sphereGeometry args={[0.0042, 14, 14]} />
+                  <meshBasicMaterial color={led1Color} />
+                </mesh>
+                {led1Bright && (
+                  <mesh position={[0, 0, 0.0016]}>
+                    <ringGeometry args={[0.0044, 0.0064, 20]} />
+                    <meshBasicMaterial
+                      color={led1Color}
+                      transparent
+                      opacity={0.38}
+                      side={THREE.DoubleSide}
+                      depthWrite={false}
+                    />
+                  </mesh>
+                )}
+              </group>
+              <Text
+                position={[-w * 0.31, -0.0075, 0.0034]}
+                fontSize={0.0042}
+                color={led1Bright ? led1Color : '#94a3b8'}
+                fontWeight="bold"
+                anchorX="center"
+              >
+                ВВОД I
+              </Text>
+
+              {/* Input 2 Pilot Lamp (metallic bezel + glowing lens + soft halo!) */}
+              <group position={[w * 0.31, 0.0035, 0.0036]}>
+                <mesh rotation={[Math.PI / 2, 0, 0]}>
+                  <cylinderGeometry args={[0.0054, 0.0054, 0.0018, 16]} />
+                  <meshStandardMaterial color="#94a3b8" roughness={0.28} metalness={0.85} />
+                </mesh>
+                <mesh position={[0, 0, 0.0012]}>
+                  <sphereGeometry args={[0.0042, 14, 14]} />
+                  <meshBasicMaterial color={led2Color} />
+                </mesh>
+                {led2Bright && (
+                  <mesh position={[0, 0, 0.0016]}>
+                    <ringGeometry args={[0.0044, 0.0064, 20]} />
+                    <meshBasicMaterial
+                      color={led2Color}
+                      transparent
+                      opacity={0.38}
+                      side={THREE.DoubleSide}
+                      depthWrite={false}
+                    />
+                  </mesh>
+                )}
+              </group>
+              <Text
+                position={[w * 0.31, -0.0075, 0.0034]}
+                fontSize={0.0042}
+                color={led2Bright ? led2Color : '#94a3b8'}
+                fontWeight="bold"
+                anchorX="center"
+              >
+                ВВОД II
+              </Text>
+
+              {/* Central Rotary I-0-II Selector Knob (clickable in Manual / Transfer Switch mode!) */}
+              {isAts && (
+                <group
+                  position={[0, 0.002, 0.0055]}
+                  rotation={[0, 0, rotZ]}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    if (wiringMode) return;
+                    e.stopPropagation();
+                    onCycleAtsPosition?.();
+                  }}
+                >
+                  <mesh rotation={[Math.PI / 2, 0, 0]}>
+                    <cylinderGeometry args={[0.0072, 0.0078, 0.006, 16]} />
+                    <meshStandardMaterial color={tpl.accentColor} roughness={0.32} />
+                  </mesh>
+                  <mesh position={[0, 0.003, 0.0034]}>
+                    <boxGeometry args={[0.0026, 0.013, 0.0032]} />
+                    <meshStandardMaterial color="#f8fafc" roughness={0.28} />
+                  </mesh>
+                </group>
+              )}
+
+              {/* Scale marks I - 0 - II around rotary selector knob */}
+              {isAts && (
+                <>
+                  <Text
+                    position={[0, 0.0115, 0.0034]}
+                    fontSize={0.0038}
+                    color={activeSrc === 0 ? '#facc15' : '#cbd5e1'}
+                    fontWeight="bold"
+                    anchorX="center"
+                    anchorY="middle"
+                  >
+                    0
+                  </Text>
+                  <Text
+                    position={[-0.0115, 0.0075, 0.0034]}
+                    fontSize={0.0034}
+                    color={activeSrc === 1 ? '#22c55e' : '#94a3b8'}
+                    fontWeight="bold"
+                    anchorX="center"
+                    anchorY="middle"
+                  >
+                    I
+                  </Text>
+                  <Text
+                    position={[0.0115, 0.0075, 0.0034]}
+                    fontSize={0.0034}
+                    color={activeSrc === 2 ? '#22c55e' : '#94a3b8'}
+                    fontWeight="bold"
+                    anchorX="center"
+                    anchorY="middle"
+                  >
+                    II
+                  </Text>
+                </>
+              )}
+
+              {/* Clickable AUTO / MANUAL mode badge raised cleanly above the selector */}
+              {tpl.kind === 'ats' && (
+                <group
+                  position={[0, 0.022, 0.0045]}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    if (wiringMode) return;
+                    e.stopPropagation();
+                    onToggleAtsMode?.();
+                  }}
+                >
+                  <mesh>
+                    <boxGeometry args={[0.024, 0.0068, 0.002]} />
+                    <meshBasicMaterial color={isManual ? '#d97706' : '#15803d'} />
+                  </mesh>
+                  <Text
+                    position={[0, 0, 0.0014]}
+                    fontSize={0.0036}
+                    color="#ffffff"
+                    fontWeight="bold"
+                    anchorX="center"
+                    anchorY="middle"
+                  >
+                    {isManual ? 'РУЧН' : 'АВТО'}
+                  </Text>
+                </group>
+              )}
+
+              {/* Live Digital Status Readout */}
+              <Text
+                position={[0, isAtsCtrl ? 0.001 : -0.0085, 0.0034]}
+                fontSize={isAtsCtrl ? 0.0048 : 0.0038}
+                color={
+                  activeSrc === 0
+                    ? '#f59e0b'
+                    : activeSrc === 2
+                      ? '#22d3ee'
+                      : '#22c55e'
+                }
+                fontWeight="bold"
+                anchorX="center"
+                anchorY="middle"
+              >
+                {statusShort}
+              </Text>
+
+              {/* Floating live ATS transition banner above module during switch / on reserve */}
+              {(phase !== 'idle' || activeSrc !== 1) && (
+                <Html
+                  position={[0, MOD_H / 2 + 0.028, 0.012]}
+                  center
+                  zIndexRange={[17, 1]}
+                  style={{ pointerEvents: 'none' }}
+                >
+                  <div
+                    className={`elec-3d-live-tag ${activeSrc === 0 ? 'warn' : ''}`}
+                    style={
+                      activeSrc === 2
+                        ? { background: '#0f766e', borderColor: '#2dd4bf', color: '#ffffff' }
+                        : undefined
+                    }
+                  >
+                    {atsState?.statusText ?? statusShort}
+                  </div>
+                </Html>
+              )}
+            </group>
+          );
+        })()}
+
+        {/* Smart Home Controller (Wiren Board 8) & Multi-Channel Relay / Dimmer Live LEDs */}
+        {(isSmartCtrl || isSmartRelay) && (() => {
+          const channels =
+            mod.smartChannelsOn ??
+            (isSmartCtrl ? [true, true, true, false] : [true, true, false, true, false, false]);
+          const chCount = channels.length;
+          const span = Math.min(w * 0.82, chCount * 0.007);
+          return (
+            <group position={[0, -0.009, frontZ - 0.004]}>
+              <mesh>
+                <boxGeometry args={[w * 0.88, 0.019, 0.004]} />
+                <meshStandardMaterial color="#090d14" roughness={0.3} />
+              </mesh>
+              {/* Accent top strip */}
+              <mesh position={[0, 0.008, 0.0022]}>
+                <boxGeometry args={[w * 0.86, 0.0022, 0.001]} />
+                <meshBasicMaterial color={tpl.accentColor} />
+              </mesh>
+              {channels.map((chOn, idx) => {
+                const lx =
+                  chCount > 1 ? -span / 2 + (idx / (chCount - 1)) * span : 0;
+                const ledCol = isEnergized
+                  ? chOn
+                    ? '#22c55e'
+                    : '#ef4444'
+                  : '#334155';
+                return (
+                  <group
+                    key={`wb-led-${idx}`}
+                    position={[lx, -0.001, 0.0026]}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      if (wiringMode) return;
+                      e.stopPropagation();
+                      onToggleSmartChannel?.(idx);
+                    }}
+                  >
+                    <mesh>
+                      <sphereGeometry args={[0.0019, 10, 10]} />
+                      <meshStandardMaterial
+                        color={ledCol}
+                        emissive={ledCol}
+                        emissiveIntensity={isEnergized ? (chOn ? 1.6 : 0.7) : 0}
+                      />
+                    </mesh>
+                    <mesh position={[0, 0, 0.001]}>
+                      <boxGeometry args={[0.0055, 0.012, 0.004]} />
+                      <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+                    </mesh>
+                  </group>
+                );
+              })}
+            </group>
+          );
+        })()}
+
+        {/* DIN Pass-Through Terminal Block visual colored slices (L / N / PE or Al-Cu) */}
+        {isDinTerminal && (
+          <group position={[0, -0.008, frontZ - 0.006]}>
+            {(mod.templateId === 'din-term-alcu-35'
+              ? ['#94a3b8', '#f59e0b', '#94a3b8']
+              : ['#94a3b8', '#94a3b8', '#2563eb', '#84cc16']
+            ).map((col, idx, arr) => {
+              const sw = (w - 0.003) / arr.length;
+              const sx = -(w - 0.003) / 2 + (idx + 0.5) * sw;
+              return (
+                <mesh key={`term-sl-${idx}`} position={[sx, 0, 0]}>
+                  <boxGeometry args={[sw - 0.0006, 0.022, 0.006]} />
+                  <meshStandardMaterial color={col} roughness={0.42} metalness={0.18} />
+                </mesh>
+              );
+            })}
+          </group>
+        )}
+
+        {/* Yellow Systemic Designation Tag under module (QF1, QFD1, KM1, A1, ATS1...) */}
+        {mod.sysCode && (
+          <group position={[0, -MOD_H / 2 - 0.0065, frontZ - 0.014]}>
+            <mesh>
+              <boxGeometry args={[Math.min(w - 0.001, 0.024), 0.0085, 0.002]} />
+              <meshStandardMaterial color="#facc15" roughness={0.35} />
+            </mesh>
+            <Text
+              position={[0, 0, 0.0014]}
+              fontSize={0.0044}
+              color="#0f172a"
+              fontWeight="bold"
+              anchorX="center"
+              anchorY="middle"
+            >
+              {mod.sysCode}
             </Text>
           </group>
         )}
@@ -1187,8 +1823,16 @@ const ElecCameraRig: React.FC<{
 }) => {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const { camera, gl, invalidate } = useThree();
+  const mouseConfig = useWorkspacePrefsStore((s) => s.mouseConfig);
+  const orbitButtons = useOrbitMouseButtons(mouseConfig);
   const targetPosRef = useRef<THREE.Vector3 | null>(null);
   const targetLookRef = useRef<THREE.Vector3 | null>(null);
+
+  useEffect(() => {
+    if (controlsRef.current) {
+      controlsRef.current.mouseButtons = orbitButtons as unknown as OrbitControlsImpl['mouseButtons'];
+    }
+  }, [orbitButtons]);
 
   // Register exact screen-to-DIN-rail slot raycaster for 3D catalog drag-and-drop & module moving
   useEffect(() => {
@@ -1276,6 +1920,7 @@ const ElecCameraRig: React.FC<{
       ref={controlsRef}
       makeDefault
       enabled={!controlsDisabled}
+      mouseButtons={orbitButtons as unknown as OrbitControlsImpl['mouseButtons']}
       enableDamping
       dampingFactor={0.09}
       zoomToCursor
@@ -1300,6 +1945,7 @@ const FlatCableEntry3D: React.FC<{
   side: 'top' | 'bottom';
   moduleId: string;
   cores: { id: string; role: WireRole }[];
+  material?: ConductorMaterial;
   allModules: PlacedDinModule[];
   wiringMode: boolean;
   pendingTerminal: DinTerminalRef | null;
@@ -1316,6 +1962,7 @@ const FlatCableEntry3D: React.FC<{
     side,
     moduleId,
     cores,
+    material = 'cu',
     allModules,
     wiringMode,
     pendingTerminal,
@@ -1459,10 +2106,14 @@ const FlatCableEntry3D: React.FC<{
                     emissiveIntensity={isPend ? 0.9 : isCoreHover ? 0.55 : 0}
                   />
                 </mesh>
-                {/* Shiny bare copper conductor core inside the cut cross-section */}
+                {/* Shiny bare copper (Cu) OR silver-matte aluminum (Al) conductor core inside the cut cross-section */}
                 <mesh position={[0, -dir * 0.0008, 0]}>
                   <cylinderGeometry args={[0.0011, 0.0011, 0.0054, 10]} />
-                  <meshStandardMaterial color="#d97706" roughness={0.2} metalness={0.92} />
+                  <meshStandardMaterial
+                    color={material === 'al' ? '#d1d5db' : '#d97706'}
+                    roughness={material === 'al' ? 0.32 : 0.2}
+                    metalness={material === 'al' ? 0.85 : 0.92}
+                  />
                 </mesh>
 
                 {/* Active clickable terminal point & glowing ring in Wiring Mode */}
@@ -1825,7 +2476,7 @@ const SiblingPanel3D: React.FC<{
   );
 });
 
-/** Hinged 3D transparent or solid front door with metallic hinges (like photo #2) */
+/** Hinged 3D transparent, smoked tinted glass, or solid front door with metallic hinges */
 const HingedDoor3D: React.FC<{
   boxW: number;
   boxH: number;
@@ -1833,7 +2484,8 @@ const HingedDoor3D: React.FC<{
   doorType: EnclosureConfig['doorType'];
   doorOpen: boolean;
   isNku: boolean;
-}> = ({ boxW, boxH, boxD, doorType, doorOpen, isNku }) => {
+  frameColorOverride?: string;
+}> = ({ boxW, boxH, boxD, doorType, doorOpen, isNku, frameColorOverride }) => {
   const hingeRef = useRef<THREE.Group | null>(null);
   useFrame((_, delta) => {
     if (!hingeRef.current) return;
@@ -1848,7 +2500,9 @@ const HingedDoor3D: React.FC<{
   if (doorType === 'none') return null;
 
   const isTransparent = doorType === 'transparent';
-  const frameColor = isNku ? '#cbd5e1' : '#f4f6f8';
+  const isSmoked = doorType === 'smoked-glass';
+  const isGlass = isTransparent || isSmoked;
+  const frameColor = frameColorOverride ?? (isNku ? '#cbd5e1' : '#f4f6f8');
 
   return (
     <group ref={hingeRef} position={[-boxW / 2 + 0.006, 0, boxD + 0.006]}>
@@ -1879,12 +2533,12 @@ const HingedDoor3D: React.FC<{
         <mesh position={[0, 0, 0]}>
           <boxGeometry args={[boxW - 0.056, boxH - 0.056, 0.005]} />
           <meshStandardMaterial
-            color={isTransparent ? '#334155' : frameColor}
-            transparent={isTransparent}
-            opacity={isTransparent ? 0.22 : 0.96}
-            roughness={isTransparent ? 0.08 : 0.38}
-            metalness={isTransparent ? 0.15 : isNku ? 0.32 : 0.05}
-            depthWrite={!isTransparent}
+            color={isSmoked ? '#070b14' : isTransparent ? '#334155' : frameColor}
+            transparent={isGlass}
+            opacity={isSmoked ? 0.44 : isTransparent ? 0.22 : 0.96}
+            roughness={isGlass ? 0.06 : 0.38}
+            metalness={isSmoked ? 0.28 : isTransparent ? 0.15 : isNku ? 0.32 : 0.05}
+            depthWrite={!isGlass}
           />
         </mesh>
         <mesh position={[boxW / 2 - 0.018, 0, 0.01]}>
@@ -1917,6 +2571,8 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   showPlastron,
   showInternalWires,
   showOutgoingCables,
+  hiddenWireIds,
+  highlightedWireIds,
   theme,
   canvasBgColor,
   cameraPreset,
@@ -1925,14 +2581,20 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   onSelectPanel,
   onSelectModule,
   onSelectWire,
+  onOpenWireDialog,
   onToggleSwitch,
   onTestRcd,
+  onCycleAtsPosition,
+  onToggleAtsMode,
+  onToggleSmartChannel,
   onClickTerminal,
   onOpenCableDialog,
+  onOpenIncomingDialog,
   onAddOutgoingCable,
   onAddCableAtSlot,
   onDropTemplateAt,
   onMoveModuleAt,
+  onModuleContextMenu,
   onCancelMove,
 }) => {
   const bgColor = resolveCanvasBgColor(theme, canvasBgColor);
@@ -2228,13 +2890,19 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   }, [panels, activePanelId, enclosure, modules, wires, outgoingCables, dims]);
 
   // 2-row staggered (chessboard) gland matrix on TOP & BOTTOM walls
+  const hasReserveFeed = useMemo(() => panelHasReserveFeed(modules), [modules]);
   const glandLayout = useMemo(
-    () => mapOutgoingCablesToGlands(enclosure, outgoingCables),
-    [enclosure, outgoingCables]
+    () => mapOutgoingCablesToGlands(enclosure, outgoingCables, hasReserveFeed),
+    [enclosure, outgoingCables, hasReserveFeed]
   );
 
   const inFeedSlot = useMemo(
     () => glandLayout.slots.find((s) => s.reservedForFeed) ?? glandLayout.slots[0],
+    [glandLayout]
+  );
+
+  const reserveFeedSlot = useMemo(
+    () => glandLayout.slots.find((s) => s.reservedForReserveFeed) ?? null,
     [glandLayout]
   );
 
@@ -2246,18 +2914,21 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
   const resolveTerminal3D = (
     ref: DinTerminalRef
   ): { pos: THREE.Vector3; dirY: number; railIndex: number; isGland?: boolean; glandRow?: 0 | 1 } | null => {
-    if (ref.moduleId === IN_FEED_ID) {
+    if (ref.moduleId === IN_FEED_ID || ref.moduleId === IN_RESERVE_FEED_ID) {
+      const targetSlot = ref.moduleId === IN_RESERVE_FEED_ID ? reserveFeedSlot : inFeedSlot;
+      if (!targetSlot) return null;
       const cIdx = Math.max(
         0,
         inFeedCores.findIndex((c) => c.id === ref.terminalId)
       );
-      const slotX = inFeedSlot?.x ?? -boxW / 2 + 0.046;
-      const slotZ = railZ + (inFeedSlot?.zOffset ?? -0.028);
+      const slotX = targetSlot.x;
+      const slotZ = railZ + targetSlot.zOffset;
       const x = slotX + (cIdx - (inFeedCores.length - 1) / 2) * FLAT_CORE_PITCH;
+      const isBot = targetSlot.side === 'bottom';
       return {
-        pos: new THREE.Vector3(x, boxH / 2 - 0.0175, slotZ),
-        dirY: -1,
-        railIndex: -1,
+        pos: new THREE.Vector3(x, isBot ? -boxH / 2 + 0.0175 : boxH / 2 - 0.0175, slotZ),
+        dirY: isBot ? 1 : -1,
+        railIndex: isBot ? enclosure.railsCount : -1,
         isGland: true,
         glandRow: 0,
       };
@@ -2339,6 +3010,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     const regularWires: DinWire[] = [];
 
     for (const w of wires) {
+      if (hiddenWireIds?.has(w.id)) continue;
       if (w.kind === 'comb') {
         const a = resolveTerminal3D(w.from);
         const b = resolveTerminal3D(w.to);
@@ -2418,6 +3090,11 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     // Backplate = 0.013 | ВВГнг straight plane = 0.017..0.024 | ПуГВ rear plane = 0.028..0.039 | DIN rail = 0.048
     const backPlateBaseZ = backWallZ + 0.007; // 0.017m
     const pugvRearBaseZ = backWallZ + 0.018;  // 0.028m
+    const leftChannelX = -boxW / 2 + 0.024;
+    const rightChannelX = boxW / 2 - 0.024;
+    const useSideChannelsForPeN = enclosure.wireRoutingStyle === 'side-channels';
+    let peSideLane = 0;
+    let nSideLane = 0;
 
     regularWires.forEach((wire, idx) => {
       if (
@@ -2431,13 +3108,63 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       if (!a || !b) return;
 
       const fromIsCable =
-        wire.from.moduleId === IN_FEED_ID || isOutgoingCableRef(wire.from.moduleId);
+        wire.from.moduleId === IN_FEED_ID ||
+        wire.from.moduleId === IN_RESERVE_FEED_ID ||
+        isOutgoingCableRef(wire.from.moduleId);
       const toIsCable =
-        wire.to.moduleId === IN_FEED_ID || isOutgoingCableRef(wire.to.moduleId);
+        wire.to.moduleId === IN_FEED_ID ||
+        wire.to.moduleId === IN_RESERVE_FEED_ID ||
+        isOutgoingCableRef(wire.to.moduleId);
       const isVvgCable = fromIsCable || toIsCable;
+      const isPeWire =
+        wire.role === 'PE' ||
+        wire.from.moduleId === BUS_PE_ID ||
+        wire.to.moduleId === BUS_PE_ID;
+      const isNWire =
+        !isPeWire &&
+        (wire.role === 'N' ||
+          wire.from.moduleId === BUS_N_ID ||
+          wire.to.moduleId === BUS_N_ID);
 
       const aEntryZ = a.isGland ? a.pos.z : wireEntryZ;
       const bEntryZ = b.isGland ? b.pos.z : wireEntryZ;
+
+      // === STYLE 0 (Optional 'side-channels'): Route PE cleanly in LEFT rear trunk & N in RIGHT rear trunk behind DIN rails! ===
+      if (useSideChannelsForPeN && (isPeWire || isNWire)) {
+        const lane = isPeWire ? peSideLane++ : nSideLane++;
+        const chanX = isPeWire
+          ? leftChannelX + ((lane % 3) - 1) * 0.0038
+          : rightChannelX + ((lane % 3) - 1) * 0.0038;
+        const zChan = (isVvgCable ? backPlateBaseZ : pugvRearBaseZ) + (lane % 4) * 0.0032;
+        const yTurnA = a.isGland
+          ? a.railIndex < 0
+            ? nextGlandY(true)
+            : a.pos.y + 0.016 + (lane % 3) * 0.0035
+          : a.pos.y + a.dirY * (0.016 + (lane % 3) * 0.0035);
+        const yTurnB = b.isGland
+          ? b.railIndex < 0
+            ? nextGlandY(true)
+            : b.pos.y + 0.016 + (lane % 3) * 0.0035
+          : b.pos.y + b.dirY * (0.016 + (lane % 3) * 0.0035);
+
+        const pts: THREE.Vector3[] = [
+          a.pos.clone(),
+          new THREE.Vector3(a.pos.x, yTurnA, aEntryZ),
+          new THREE.Vector3(a.pos.x, yTurnA, zChan),
+          new THREE.Vector3(chanX, yTurnA, zChan),
+          new THREE.Vector3(chanX, yTurnB, zChan),
+          new THREE.Vector3(b.pos.x, yTurnB, zChan),
+          new THREE.Vector3(b.pos.x, yTurnB, bEntryZ),
+          b.pos.clone(),
+        ];
+
+        wirePaths.push({
+          wire,
+          points: pts,
+          cornerRadius: isVvgCable ? 0.005 : 0.0095,
+        });
+        return;
+      }
 
       // === STYLE 1: Solid-Core ВВГнг (Incoming / Outgoing Cables) — Dead-Straight Along Backplate Behind DIN Rails! ===
       if (isVvgCable) {
@@ -2587,6 +3314,8 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     enclosure.railsCount,
     enclosure.earthing,
     enclosure.supplyType,
+    enclosure.wireRoutingStyle,
+    hiddenWireIds,
     railSpanW,
     boxW,
     boxH,
@@ -2639,8 +3368,17 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
     };
   }, [selectedModuleId, wires]);
 
-  const bodyHex = isNku ? '#cbd5e1' : '#f1f5f9';
-  const interiorHex = isNku ? '#64748b' : '#cbd5e1';
+  const palette = useMemo(() => resolveEnclosurePalette(enclosure), [enclosure]);
+  const bodyHex = palette.bodyHex;
+  const interiorHex = palette.interiorHex;
+  const ledHex = LED_BACKLIGHT_HEX[enclosure.ledBacklightColor ?? 'cyan'];
+  const acrylicHexTex = useMemo(
+    () => (enclosure.plastronStyle === 'acrylic-hex' ? getAcrylicHexTexture() : null),
+    [enclosure.plastronStyle]
+  );
+  const effectiveShowPlastron =
+    showPlastron || enclosure.plastronStyle === 'solid' || enclosure.plastronStyle === 'acrylic-hex';
+  const isAcrylicPlastron = enclosure.plastronStyle === 'acrylic-hex';
 
   return (
     <>
@@ -2693,8 +3431,21 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
       <ambientLight intensity={isLight ? 0.78 : 0.56} />
       <directionalLight position={[1.6, 2.5, 2.8]} intensity={isLight ? 1.5 : 1.38} castShadow />
       <directionalLight position={[-1.8, 1.2, 1.5]} intensity={0.78} color="#dbeafe" />
-      {/* Subtle warm top interior cabinet work-light like photo #2 */}
-      <pointLight position={[0, boxH / 2 - 0.03, boxD * 0.65]} intensity={0.35} distance={0.75} color="#fff7ed" />
+      {/* Subtle warm top interior cabinet work-light OR Designer LED Backlight */}
+      <pointLight
+        position={[0, boxH / 2 - 0.03, boxD * 0.65]}
+        intensity={enclosure.ledBacklightEnabled ? 1.1 : 0.35}
+        distance={Math.max(0.9, boxH * 1.4)}
+        color={enclosure.ledBacklightEnabled ? ledHex : '#fff7ed'}
+      />
+      {enclosure.ledBacklightEnabled && (
+        <pointLight
+          position={[0, -boxH * 0.1, boxD * 0.72]}
+          intensity={0.75}
+          distance={Math.max(0.9, boxH * 1.3)}
+          color={ledHex}
+        />
+      )}
 
       <group name="electrical-enclosure-3d" position={[panelLayout.activeOffsetX, 0, 0]}>
         {panelLayout.placed.length > 1 && (
@@ -2732,7 +3483,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           <meshStandardMaterial color={bodyHex} roughness={0.4} metalness={isNku ? 0.4 : 0.08} />
         </mesh>
 
-        {/* Recessed Front Outer Bezel Frame (like the clean white wall flange in photo #2) */}
+        {/* Recessed Front Outer Bezel Frame */}
         {[
           { pos: [0, boxH / 2 + 0.008, boxD - 0.004] as [number, number, number], size: [boxW + 0.032, 0.018, 0.012] as [number, number, number] },
           { pos: [0, -boxH / 2 - 0.008, boxD - 0.004] as [number, number, number], size: [boxW + 0.032, 0.018, 0.012] as [number, number, number] },
@@ -2741,9 +3492,77 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         ].map((fl, i) => (
           <mesh key={`flange-${i}`} position={fl.pos} castShadow>
             <boxGeometry args={fl.size} />
-            <meshStandardMaterial color="#f8fafc" roughness={0.32} metalness={0.05} />
+            <meshStandardMaterial color={palette.flangeHex} roughness={0.34} metalness={palette.metalness} />
           </mesh>
         ))}
+
+        {/* Designer Internal LED Perimeter Strip Lighting */}
+        {enclosure.ledBacklightEnabled && (
+          <group name="cabinet-led-strips">
+            {[-boxW / 2 + 0.016, boxW / 2 - 0.016].map((lx, idx) => (
+              <mesh key={`led-v-${idx}`} position={[lx, 0, boxD - 0.022]}>
+                <boxGeometry args={[0.004, boxH - 0.044, 0.004]} />
+                <meshStandardMaterial
+                  color={ledHex}
+                  emissive={ledHex}
+                  emissiveIntensity={2.2}
+                />
+              </mesh>
+            ))}
+            <mesh position={[0, boxH / 2 - 0.016, boxD - 0.022]}>
+              <boxGeometry args={[boxW - 0.04, 0.004, 0.004]} />
+              <meshStandardMaterial color={ledHex} emissive={ledHex} emissiveIntensity={2.2} />
+            </mesh>
+          </group>
+        )}
+
+        {/* Top Branded Shield Plate + Decorative 3D Hexagons (Smart Home Cabinets) */}
+        {(enclosure.brandPlateText?.trim() || enclosure.showHexDecor) && (
+          <group position={[0, boxH / 2 + 0.008, boxD + 0.003]}>
+            {enclosure.brandPlateText?.trim() && (
+              <>
+                <mesh>
+                  <boxGeometry args={[Math.min(boxW * 0.65, 0.24), 0.016, 0.003]} />
+                  <meshStandardMaterial color="#0f172a" roughness={0.3} metalness={0.6} />
+                </mesh>
+                <Text
+                  position={[0, 0, 0.0022]}
+                  fontSize={0.0076}
+                  color={enclosure.ledBacklightEnabled ? ledHex : '#f8fafc'}
+                  fontWeight="bold"
+                  anchorX="center"
+                  anchorY="middle"
+                  maxWidth={Math.min(boxW * 0.6, 0.22)}
+                >
+                  {enclosure.brandPlateText.trim()}
+                </Text>
+              </>
+            )}
+            {enclosure.showHexDecor &&
+              [-1, 1].map((sideSign) =>
+                [0, 1, 2].map((hIdx) => (
+                  <mesh
+                    key={`hex-${sideSign}-${hIdx}`}
+                    position={[
+                      sideSign * (boxW / 2 - 0.022 - hIdx * 0.016),
+                      hIdx % 2 === 0 ? 0.001 : -0.002,
+                      0.0015,
+                    ]}
+                    rotation={[Math.PI / 2, 0, 0]}
+                  >
+                    <cylinderGeometry args={[0.0055, 0.0055, 0.002, 6]} />
+                    <meshStandardMaterial
+                      color={enclosure.ledBacklightEnabled ? ledHex : '#64748b'}
+                      emissive={enclosure.ledBacklightEnabled ? ledHex : '#000000'}
+                      emissiveIntensity={enclosure.ledBacklightEnabled ? 1.1 : 0}
+                      roughness={0.35}
+                      metalness={0.7}
+                    />
+                  </mesh>
+                ))
+              )}
+          </group>
+        )}
 
         {/* Inner Galvanized Chassis Plate */}
         <mesh position={[0, 0, backWallZ + 0.002]} receiveShadow>
@@ -2769,36 +3588,96 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           </group>
         ))}
 
-        {/* === Top-Left Incoming Feeder Flat Cable in Cross-Section (ВВОД: L1/L2/L3 + N + PE) === */}
-        {inFeedSlot && (
-          <FlatCableEntry3D
-            position={[inFeedSlot.x, boxH / 2, railZ + inFeedSlot.zOffset]}
-            side="top"
-            moduleId={IN_FEED_ID}
-            cores={inFeedCores}
-            allModules={modules}
-            wiringMode={wiringMode}
-            pendingTerminal={pendingTerminal}
-            onClickTerminal={onClickTerminal}
-            labelNode={
-              <Html
-                position={[0, 0.056, 0]}
-                center
-                zIndexRange={[15, 1]}
-                style={{ pointerEvents: 'none' }}
-              >
-                <div className="elec-3d-feed-tag">
-                  ВВОД{' '}
-                  {enclosure.supplyType === '3p-400'
-                    ? '380В (5ж)'
-                    : enclosure.earthing === 'tn-c'
-                      ? '230В (2ж)'
-                      : '230В (3ж)'}
-                </div>
-              </Html>
-            }
-          />
-        )}
+        {/* === Incoming Feeder #1 Flat Cable in Cross-Section (Top OR Bottom Entry, Cu or Al!) === */}
+        {inFeedSlot && (() => {
+          const isBot = inFeedSlot.side === 'bottom';
+          const feedY = isBot ? -boxH / 2 : boxH / 2;
+          const dir = isBot ? -1 : 1;
+          const inMat = enclosure.incomingCableMaterial ?? 'cu';
+          const inType = enclosure.incomingCableType ?? (inMat === 'al' ? 'AVVGng-LS' : 'VVGng-LS');
+          return (
+            <FlatCableEntry3D
+              position={[inFeedSlot.x, feedY, railZ + inFeedSlot.zOffset]}
+              side={inFeedSlot.side}
+              moduleId={IN_FEED_ID}
+              cores={inFeedCores}
+              material={inMat}
+              allModules={modules}
+              wiringMode={wiringMode}
+              pendingTerminal={pendingTerminal}
+              onClickTerminal={onClickTerminal}
+              onClickBody={onOpenIncomingDialog ? () => onOpenIncomingDialog('main') : undefined}
+              labelNode={
+                <Html
+                  position={[0, dir * 0.056, 0]}
+                  center
+                  zIndexRange={[15, 1]}
+                  style={{ pointerEvents: 'auto' }}
+                >
+                  <button
+                    type="button"
+                    className="elec-3d-feed-tag"
+                    style={{ cursor: 'pointer' }}
+                    title="Клик — настроить вводной кабель (Cu/Al, марка, сечение, верх/низ)"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenIncomingDialog?.('main');
+                    }}
+                  >
+                    {hasReserveFeed ? 'ВВОД 1 ' : 'ВВОД '}
+                    {enclosure.supplyType === '3p-400' ? '380В' : '230В'} ·{' '}
+                    {inMat === 'al' ? 'Al' : 'Cu'} {enclosure.incomingCableMm2}мм² ({inType})
+                  </button>
+                </Html>
+              }
+            />
+          );
+        })()}
+
+        {/* === Incoming Reserve Feeder #2 (when ATS / Transfer Switch is installed!) === */}
+        {hasReserveFeed && reserveFeedSlot && (() => {
+          const isBot = reserveFeedSlot.side === 'bottom';
+          const feedY = isBot ? -boxH / 2 : boxH / 2;
+          const dir = isBot ? -1 : 1;
+          const resMat = enclosure.reserveCableMaterial ?? enclosure.incomingCableMaterial ?? 'cu';
+          const resMm2 = enclosure.reserveCableMm2 ?? enclosure.incomingCableMm2;
+          const isGen = enclosure.atsReserveKind === 'generator';
+          return (
+            <FlatCableEntry3D
+              position={[reserveFeedSlot.x, feedY, railZ + reserveFeedSlot.zOffset]}
+              side={reserveFeedSlot.side}
+              moduleId={IN_RESERVE_FEED_ID}
+              cores={inFeedCores}
+              material={resMat}
+              allModules={modules}
+              wiringMode={wiringMode}
+              pendingTerminal={pendingTerminal}
+              onClickTerminal={onClickTerminal}
+              onClickBody={onOpenIncomingDialog ? () => onOpenIncomingDialog('reserve') : undefined}
+              labelNode={
+                <Html
+                  position={[0, dir * 0.082, 0]}
+                  center
+                  zIndexRange={[15, 1]}
+                  style={{ pointerEvents: 'auto' }}
+                >
+                  <button
+                    type="button"
+                    className="elec-3d-feed-tag"
+                    style={{ background: '#0f766e', borderColor: '#2dd4bf', cursor: 'pointer' }}
+                    title="Клик — настроить резервный ввод 2 (АВР)"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenIncomingDialog?.('reserve');
+                    }}
+                  >
+                    ВВОД 2 ({isGen ? 'ГЕН' : 'РЕЗ'}) · {resMat === 'al' ? 'Al' : 'Cu'} {resMm2}мм²
+                  </button>
+                </Html>
+              }
+            />
+          );
+        })()}
 
         {/* === 2-Row Staggered Free Rubber Knockout Gland Plugs (Top & Bottom Walls) === */}
         {showOutgoingCables &&
@@ -2841,6 +3720,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                 side={slot.side}
                 moduleId={cabModId}
                 cores={cores}
+                material={cab.material ?? 'cu'}
                 allModules={modules}
                 wiringMode={wiringMode}
                 pendingTerminal={pendingTerminal}
@@ -2869,7 +3749,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                       <span>
                         {activeW > 0
                           ? `${(activeW / 1000).toFixed(1)} кВт`
-                          : `${cab.gaugeMm2}мм²`}
+                          : `${cab.material === 'al' ? 'Al ' : ''}${cab.gaugeMm2}мм²`}
                       </span>
                     </button>
                   </Html>
@@ -3044,7 +3924,11 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         {/* Solid 3D PIN Comb Busbars (Шины-гребёнки, like photo #1!) */}
         <group name="din-comb-busbars">
           {combBars.map((cb, idx) => {
-            const highlighted = cb.wireIds.some((id) => circuitTrace.wireIds.has(id));
+            const hasGroupHighlight = Boolean(highlightedWireIds && highlightedWireIds.size > 0);
+            const highlighted =
+              cb.wireIds.some((id) => circuitTrace.wireIds.has(id)) ||
+              (hasGroupHighlight && cb.wireIds.some((id) => highlightedWireIds!.has(id)));
+            const dimmed = (circuitTrace.active || hasGroupHighlight) && !highlighted;
             return (
               <CombBusbar3D
                 key={`combbar-${idx}`}
@@ -3056,8 +3940,11 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                 zClamp={wireEntryZ}
                 isSelected={Boolean(selectedWireId && cb.wireIds.includes(selectedWireId))}
                 isTraceHighlighted={highlighted}
-                isDimmed={circuitTrace.active && !highlighted}
-                onSelect={() => onSelectWire(cb.wireIds[0])}
+                isDimmed={dimmed}
+                onSelect={() => {
+                  onSelectWire(cb.wireIds[0]);
+                  onOpenWireDialog?.(cb.wireIds[0]);
+                }}
               />
             );
           })}
@@ -3066,7 +3953,11 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
         {/* Orthogonal ВВГнг (backplate) + Waterfall PuGV (behind DIN rails) Wiring Harnesses */}
         <group name="din-internal-wires">
           {routedPuGVWires.map(({ wire, points, cornerRadius }) => {
-            const highlighted = circuitTrace.wireIds.has(wire.id);
+            const hasGroupHighlight = Boolean(highlightedWireIds && highlightedWireIds.size > 0);
+            const highlighted =
+              circuitTrace.wireIds.has(wire.id) ||
+              (hasGroupHighlight && highlightedWireIds!.has(wire.id));
+            const dimmed = (circuitTrace.active || hasGroupHighlight) && !highlighted;
             return (
               <OrthogonalWire3D
                 key={wire.id}
@@ -3075,8 +3966,11 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                 cornerRadius={cornerRadius}
                 isSelected={selectedWireId === wire.id}
                 isTraceHighlighted={highlighted}
-                isDimmed={circuitTrace.active && !highlighted}
-                onSelect={() => onSelectWire(wire.id)}
+                isDimmed={dimmed}
+                onSelect={() => {
+                  onSelectWire(wire.id);
+                  onOpenWireDialog?.(wire.id);
+                }}
               />
             );
           })}
@@ -3123,10 +4017,26 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               simActive={sim.active}
               voltageV={sim.supplyVoltageV}
               rknTripped={sim.rknTripped}
+              atsState={sim.ats}
+              atsMode={enclosure.atsMode}
               onSelect={() => onSelectModule(mod.id)}
               onToggle={() => onToggleSwitch(mod.id)}
               onTestRcd={() => onTestRcd(mod.id)}
+              onCycleAtsPosition={
+                onCycleAtsPosition ? () => onCycleAtsPosition(mod.id) : undefined
+              }
+              onToggleAtsMode={onToggleAtsMode}
+              onToggleSmartChannel={
+                onToggleSmartChannel
+                  ? (chIdx) => onToggleSmartChannel(mod.id, chIdx)
+                  : undefined
+              }
               onClickTerminal={onClickTerminal}
+              onContextMenu={
+                onModuleContextMenu
+                  ? (cx, cy) => onModuleContextMenu(mod.id, cx, cy)
+                  : undefined
+              }
               onStartGrab={(clientX, clientY) => {
                 if (movingModuleId) return;
                 cancelHoldTimer();
@@ -3228,8 +4138,8 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
           </group>
         )}
 
-        {/* Optional Front Plastron Mask */}
-        {showPlastron && (
+        {/* Optional Front Plastron Mask (Solid OR Transparent Acrylic with Engraved Hexagons) */}
+        {effectiveShowPlastron && (
           <group name="plastron-mask" position={[0, 0, modZBase + 0.044]}>
             <mesh position={[0, (getRailY(0) + 0.024 + boxH / 2 - 0.014) / 2, 0]}>
               <boxGeometry
@@ -3239,7 +4149,14 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                   0.004,
                 ]}
               />
-              <meshStandardMaterial color={bodyHex} roughness={0.36} />
+              <meshStandardMaterial
+                color={isAcrylicPlastron ? '#94a3b8' : bodyHex}
+                map={isAcrylicPlastron ? acrylicHexTex : null}
+                transparent={isAcrylicPlastron}
+                opacity={isAcrylicPlastron ? 0.34 : 1}
+                roughness={isAcrylicPlastron ? 0.12 : 0.36}
+                depthWrite={!isAcrylicPlastron}
+              />
             </mesh>
             {Array.from({ length: enclosure.railsCount }, (_, rIdx) => {
               const curBot = getRailY(rIdx) - 0.024;
@@ -3252,7 +4169,14 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
               return (
                 <mesh key={`pl-strip-${rIdx}`} position={[0, cy, 0]}>
                   <boxGeometry args={[boxW - 0.026, stripH, 0.004]} />
-                  <meshStandardMaterial color={bodyHex} roughness={0.36} />
+                  <meshStandardMaterial
+                    color={isAcrylicPlastron ? '#94a3b8' : bodyHex}
+                    map={isAcrylicPlastron ? acrylicHexTex : null}
+                    transparent={isAcrylicPlastron}
+                    opacity={isAcrylicPlastron ? 0.34 : 1}
+                    roughness={isAcrylicPlastron ? 0.12 : 0.36}
+                    depthWrite={!isAcrylicPlastron}
+                  />
                 </mesh>
               );
             })}
@@ -3262,7 +4186,14 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                 position={[side * (railSpanW / 2 + (sidePad - 0.013) / 2), 0, 0]}
               >
                 <boxGeometry args={[Math.max(0.01, sidePad - 0.013), boxH - 0.028, 0.004]} />
-                <meshStandardMaterial color={bodyHex} roughness={0.36} />
+                <meshStandardMaterial
+                  color={isAcrylicPlastron ? '#94a3b8' : bodyHex}
+                  map={isAcrylicPlastron ? acrylicHexTex : null}
+                  transparent={isAcrylicPlastron}
+                  opacity={isAcrylicPlastron ? 0.34 : 1}
+                  roughness={isAcrylicPlastron ? 0.12 : 0.36}
+                  depthWrite={!isAcrylicPlastron}
+                />
               </mesh>
             ))}
             {modules.map((mod) => {
@@ -3275,7 +4206,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
                   key={`pl-lbl-${mod.id}`}
                   position={[x, y, 0.003]}
                   fontSize={0.0048}
-                  color="#1e293b"
+                  color={palette.labelHex}
                   anchorX="center"
                   anchorY="middle"
                   maxWidth={tpl.widthM * MOD_W - 0.001}
@@ -3296,6 +4227,7 @@ export const ElectricalScene3D: React.FC<ElectricalScene3DProps> = ({
             doorType={enclosure.doorType}
             doorOpen={doorOpen}
             isNku={isNku}
+            frameColorOverride={palette.frameHex}
           />
         )}
       </group>

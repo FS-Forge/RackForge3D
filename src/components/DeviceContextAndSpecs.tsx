@@ -1,18 +1,33 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
+  Box,
+  Cable,
+  ClipboardPaste,
+  Copy,
   FileText,
   FlipHorizontal2,
+  Layers,
   Move,
+  PanelRightOpen,
   Pencil,
+  RotateCw,
   StickyNote,
   Trash2,
+  Unplug,
   X,
 } from 'lucide-react';
 import { resolveDeviceTemplate } from '../data/catalog';
 import { useRackStore } from '../store/useRackStore';
+import { getHotkeyLabel, useWorkspacePrefsStore } from '../store/useWorkspacePrefsStore';
 import { StickyNoteColor } from '../types/rack';
+import { CascadeContextMenu, type ContextMenuNode } from './CascadeContextMenu';
 import { DeviceThumbnail } from './DeviceThumbnail';
+import {
+  buildOpenSettingsAction,
+  buildWorkspacePanelsSubmenu,
+  useDockLayoutStore,
+} from './DockWorkspaceLayout';
 
 const STICKY_COLORS: { id: StickyNoteColor; label: string; hex: string }[] = [
   { id: 'amber', label: 'Жёлтый', hex: '#f59e0b' },
@@ -48,10 +63,22 @@ export const DeviceContextAndSpecs: React.FC = () => {
   const updateDcRackNote = useRackStore((s) => s.updateDcRackNote);
   const startMovingDevice = useRackStore((s) => s.startMovingDevice);
   const flipDeviceMountSide = useRackStore((s) => s.flipDeviceMountSide);
+  const duplicateDeviceSmart = useRackStore((s) => s.duplicateDeviceSmart);
+  const disconnectDeviceCables = useRackStore((s) => s.disconnectDeviceCables);
+  const setDeviceSurface = useRackStore((s) => s.setDeviceSurface);
+  const selectDevice = useRackStore((s) => s.selectDevice);
   const removeDevice = useRackStore((s) => s.removeDevice);
   const enterDcRackEdit = useRackStore((s) => s.enterDcRackEdit);
+  const addDcRack = useRackStore((s) => s.addDcRack);
+  const removeDcRack = useRackStore((s) => s.removeDcRack);
   const moveDcRackRow = useRackStore((s) => s.moveDcRackRow);
   const setToast = useRackStore((s) => s.setToast);
+
+  const rackClipboardDeviceIds = useWorkspacePrefsStore((s) => s.rackClipboardDeviceIds);
+  const dcClipboardRackId = useWorkspacePrefsStore((s) => s.dcClipboardRackId);
+  const hotkeyOverrides = useWorkspacePrefsStore((s) => s.hotkeyOverrides);
+  const setRackClipboard = useWorkspacePrefsStore((s) => s.setRackClipboard);
+  const setDcClipboard = useWorkspacePrefsStore((s) => s.setDcClipboard);
 
   const [draftText, setDraftText] = useState('');
   const [draftColor, setDraftColor] = useState<StickyNoteColor>('amber');
@@ -120,20 +147,6 @@ export const DeviceContextAndSpecs: React.FC = () => {
     : null;
   const specsTemplate = specsDevice ? resolveDeviceTemplate(specsDevice) : null;
 
-  const menuLeft = contextMenu
-    ? Math.min(contextMenu.x, window.innerWidth - 246)
-    : 0;
-  const menuTop = contextMenu
-    ? Math.min(contextMenu.y, window.innerHeight - 236)
-    : 0;
-
-  const dcMenuLeft = dcContextMenu
-    ? Math.min(dcContextMenu.x, window.innerWidth - 246)
-    : 0;
-  const dcMenuTop = dcContextMenu
-    ? Math.min(dcContextMenu.y, window.innerHeight - 196)
-    : 0;
-
   const handleSaveNote = () => {
     if (!noteModalTarget) return;
     const trimmed = draftText.trim();
@@ -172,125 +185,333 @@ export const DeviceContextAndSpecs: React.FC = () => {
 
   return (
     <>
-      {/* Right-click context menu for any 2D / 3D device */}
-      {contextMenu && ctxDevice && ctxTemplate && (
-        <div
-          className="device-context-menu"
-          style={{ left: `${Math.max(8, menuLeft)}px`, top: `${Math.max(8, menuTop)}px` }}
-          onMouseDown={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          <div className="ctx-menu-head">
-            <strong>{ctxDevice.label}</strong>
-            <span>{ctxTemplate.shortName}</span>
-          </div>
-          <button
-            type="button"
-            className="ctx-menu-item primary"
-            onClick={() => openDeviceSpecs(ctxDevice.instanceId)}
-          >
-            <FileText size={14} />
-            Характеристики (паспорт)
-          </button>
-          {!readOnly && (
-            <>
-              <button
-                type="button"
-                className="ctx-menu-item"
-                onClick={() =>
-                  openNoteModal({ kind: 'device', deviceId: ctxDevice.instanceId })
-                }
-              >
-                <StickyNote size={14} />
-                {ctxDevice.notes?.trim() ? 'Редактировать заметку' : 'Добавить заметку (стикер)'}
-              </button>
-              <button
-                type="button"
-                className="ctx-menu-item"
-                onClick={() => {
-                  closeDeviceContextMenu();
-                  startMovingDevice(ctxDevice.instanceId);
-                }}
-              >
-                <Move size={14} />
-                Переместить
-              </button>
-              {!ctxDevice.shelfId && (
-                <button
-                  type="button"
-                  className="ctx-menu-item"
-                  onClick={() => {
-                    closeDeviceContextMenu();
-                    flipDeviceMountSide(ctxDevice.instanceId);
-                  }}
-                >
-                  <FlipHorizontal2 size={14} />
-                  Перевернуть ({ctxDevice.mountSide === 'front' ? 'на тыл' : 'на фронт'})
-                </button>
-              )}
-              <div className="ctx-menu-sep" />
-              <button
-                type="button"
-                className="ctx-menu-item danger"
-                onClick={() => {
-                  closeDeviceContextMenu();
-                  removeDevice(ctxDevice.instanceId);
-                }}
-              >
-                <Trash2 size={14} />
-                Удалить устройство
-              </button>
-            </>
-          )}
-        </div>
-      )}
+      {/* Cascade Right-Click Context Menu for any 2D / 3D device */}
+      {contextMenu && ctxDevice && ctxTemplate && (() => {
+        const isTower =
+          ctxTemplate.formFactor === 'tower' || ctxDevice.surface === 'floor-side';
+        const isFreeSurface =
+          !isTower &&
+          (Boolean(ctxDevice.shelfId) ||
+            (ctxDevice.surface !== undefined && ctxDevice.surface !== 'rack'));
+        const curSurface = isTower
+          ? 'floor-side'
+          : ctxDevice.surface ?? (ctxDevice.shelfId ? 'shelf' : 'rack');
+        const devCableCount = cables.filter(
+          (c) => c.fromDeviceId === ctxDevice.instanceId || c.toDeviceId === ctxDevice.instanceId
+        ).length;
+        const shelves = devices.filter(
+          (d) => resolveDeviceTemplate(d)?.visualStyle === 'shelf'
+        );
+        const canChangeSurface =
+          !isTower &&
+          ctxTemplate.visualStyle !== 'blank' &&
+          ctxTemplate.visualStyle !== 'shelf';
 
-      {/* Right-click context menu for any cabinet / unit in Datacenter Hall */}
-      {dcContextMenu && ctxDcRack && !readOnly && (
-        <div
-          className="device-context-menu"
-          style={{ left: `${Math.max(8, dcMenuLeft)}px`, top: `${Math.max(8, dcMenuTop)}px` }}
-          onMouseDown={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          <div className="ctx-menu-head">
-            <strong>{ctxDcRack.code}</strong>
-            <span>{ctxDcRack.rack.name}</span>
-          </div>
-          <button
-            type="button"
-            className="ctx-menu-item primary"
-            onClick={() => openNoteModal({ kind: 'dc-rack', rackId: ctxDcRack.id })}
-          >
-            <StickyNote size={14} />
-            {ctxDcRack.notes?.trim() ? 'Редактировать заметку' : 'Добавить заметку (стикер)'}
-          </button>
-          {(!ctxDcRack.unitKind || ctxDcRack.unitKind === 'rack') && (
-            <button
-              type="button"
-              className="ctx-menu-item"
-              onClick={() => {
-                closeDcRackContextMenu();
-                enterDcRackEdit(ctxDcRack.id);
-              }}
-            >
-              <Pencil size={14} />
-              Редактировать шкаф
-            </button>
-          )}
-          <button
-            type="button"
-            className="ctx-menu-item"
-            onClick={() => {
-              closeDcRackContextMenu();
-              moveDcRackRow(ctxDcRack.id, ctxDcRack.row === 'A' ? 'B' : 'A');
-            }}
-          >
-            <ArrowLeftRight size={14} />
-            Перенести в Ряд {ctxDcRack.row === 'A' ? 'B' : 'A'}
-          </button>
-        </div>
-      )}
+        const devItems: ContextMenuNode[] = [
+          {
+            kind: 'action',
+            prefId: 'common.copy',
+            label: 'Копировать',
+            shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+            icon: <Copy size={13} />,
+            onClick: () => {
+              setRackClipboard([ctxDevice.instanceId]);
+              setToast(`Скопировано: ${ctxDevice.label}`);
+            },
+          },
+          {
+            kind: 'action',
+            prefId: 'common.paste',
+            label:
+              rackClipboardDeviceIds.length > 1
+                ? `Вставить (${rackClipboardDeviceIds.length})`
+                : 'Вставить',
+            shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+            icon: <ClipboardPaste size={13} />,
+            disabled: readOnly || rackClipboardDeviceIds.length === 0,
+            onClick: () => {
+              let okCount = 0;
+              for (const id of rackClipboardDeviceIds) {
+                if (duplicateDeviceSmart(id)) okCount++;
+              }
+              if (okCount > 1) setToast(`Вставлено устройств: ${okCount}`);
+            },
+          },
+        ];
+        if (!readOnly) {
+          devItems.push({
+            kind: 'action',
+            prefId: 'rack.duplicate',
+            label: 'Дублировать',
+            shortcut: getHotkeyLabel('duplicate', hotkeyOverrides),
+            icon: <Copy size={13} />,
+            onClick: () => duplicateDeviceSmart(ctxDevice.instanceId),
+          });
+          if (isFreeSurface) {
+            devItems.push({
+              kind: 'action',
+              prefId: 'rack.rotateOrFlip',
+              label: 'Повернуть +90°',
+              shortcut: getHotkeyLabel('rotate90', hotkeyOverrides),
+              icon: <RotateCw size={13} />,
+              onClick: () =>
+                setDeviceSurface(ctxDevice.instanceId, curSurface, {
+                  shelfId: ctxDevice.shelfId,
+                  parentDeviceId: ctxDevice.parentDeviceId,
+                  offsetX: ctxDevice.shelfOffsetX ?? 0,
+                  offsetZ: ctxDevice.shelfOffsetZ ?? 0.03,
+                  rotationYDeg: ((Math.round(ctxDevice.rotationYDeg ?? 0) + 90) % 360 + 360) % 360,
+                }),
+            });
+          } else if (!isTower) {
+            devItems.push({
+              kind: 'action',
+              prefId: 'rack.rotateOrFlip',
+              label: `Перевернуть (${ctxDevice.mountSide === 'front' ? 'на тыл' : 'на фронт'})`,
+              icon: <FlipHorizontal2 size={13} />,
+              onClick: () => flipDeviceMountSide(ctxDevice.instanceId),
+            });
+          }
+          devItems.push(
+            {
+              kind: 'action',
+              prefId: 'rack.move',
+              label: 'Переместить',
+              icon: <Move size={13} />,
+              onClick: () => startMovingDevice(ctxDevice.instanceId),
+            },
+            {
+              kind: 'action',
+              prefId: 'rack.delete',
+              label: 'Удалить устройство',
+              shortcut: getHotkeyLabel('delete', hotkeyOverrides),
+              icon: <Trash2 size={13} />,
+              variant: 'danger',
+              onClick: () => removeDevice(ctxDevice.instanceId),
+            },
+            { kind: 'separator' }
+          );
+
+          if (canChangeSurface) {
+            const surfChildren: ContextMenuNode[] = [];
+            if (ctxTemplate.formFactor !== 'shelf') {
+              surfChildren.push({
+                kind: 'action',
+                prefId: 'rack.surf.rack',
+                label: 'В 19" направляющие',
+                checked: curSurface === 'rack',
+                onClick: () => setDeviceSurface(ctxDevice.instanceId, 'rack'),
+              });
+            }
+            surfChildren.push(
+              {
+                kind: 'action',
+                prefId: 'rack.surf.roof',
+                label: 'На крышу шкафа',
+                checked: curSurface === 'rack-roof',
+                onClick: () =>
+                  setDeviceSurface(ctxDevice.instanceId, 'rack-roof', {
+                    offsetX: 0,
+                    offsetZ: 0.04,
+                  }),
+              },
+              {
+                kind: 'action',
+                prefId: 'rack.surf.bottom',
+                label: 'На дно шкафа',
+                checked: curSurface === 'rack-bottom',
+                onClick: () =>
+                  setDeviceSurface(ctxDevice.instanceId, 'rack-bottom', {
+                    offsetX: 0,
+                    offsetZ: 0.04,
+                  }),
+              }
+            );
+            if (ctxTemplate.formFactor === 'shelf' && shelves.length > 0) {
+              surfChildren.push({
+                kind: 'action',
+                prefId: 'rack.surf.shelf',
+                label: 'На консольную полку',
+                checked: curSurface === 'shelf',
+                onClick: () =>
+                  setDeviceSurface(ctxDevice.instanceId, 'shelf', {
+                    shelfId: ctxDevice.shelfId ?? shelves[0].instanceId,
+                  }),
+              });
+            }
+            devItems.push({
+              kind: 'submenu',
+              id: 'rack-surface',
+              prefId: 'group.rack.surface',
+              label: 'Поверхность',
+              icon: <Layers size={13} />,
+              children: surfChildren,
+            });
+          }
+        }
+
+        const passportChildren: ContextMenuNode[] = [
+          {
+            kind: 'action',
+            prefId: 'rack.specs',
+            label: 'Характеристики (ТТХ)',
+            icon: <FileText size={13} />,
+            variant: 'primary',
+            onClick: () => openDeviceSpecs(ctxDevice.instanceId),
+          },
+        ];
+        if (!readOnly) {
+          passportChildren.push(
+            {
+              kind: 'action',
+              prefId: 'rack.note',
+              label: ctxDevice.notes?.trim() ? 'Редактировать заметку' : 'Добавить заметку (стикер)',
+              icon: <StickyNote size={13} />,
+              onClick: () => openNoteModal({ kind: 'device', deviceId: ctxDevice.instanceId }),
+            },
+            {
+              kind: 'action',
+              prefId: 'rack.disconnectCables',
+              label: `Отключить все кабели (${devCableCount})`,
+              icon: <Unplug size={13} />,
+              disabled: devCableCount === 0,
+              onClick: () => disconnectDeviceCables(ctxDevice.instanceId),
+            }
+          );
+        }
+        passportChildren.push({
+          kind: 'action',
+          prefId: 'rack.openInspector',
+          label: 'Показать в Инспекторе',
+          icon: <PanelRightOpen size={13} />,
+          onClick: () => {
+            selectDevice(ctxDevice.instanceId);
+            useDockLayoutStore.getState().activatePanel('rack', 'rack-inspector');
+          },
+        });
+
+        devItems.push(
+          {
+            kind: 'submenu',
+            id: 'rack-passport',
+            prefId: 'group.rack.passport',
+            label: 'Кабели и паспорт',
+            icon: <Cable size={13} />,
+            children: passportChildren,
+          },
+          buildWorkspacePanelsSubmenu('rack'),
+          { kind: 'separator' },
+          buildOpenSettingsAction('rack')
+        );
+
+        return (
+          <CascadeContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            header={{ title: ctxDevice.label, subtitle: ctxTemplate.shortName }}
+            items={devItems}
+            onClose={closeDeviceContextMenu}
+          />
+        );
+      })()}
+
+      {/* Cascade Right-Click Context Menu for any cabinet / unit in Datacenter Hall */}
+      {dcContextMenu && ctxDcRack && !readOnly && (() => {
+        const isRackUnit = !ctxDcRack.unitKind || ctxDcRack.unitKind === 'rack';
+        const dcItems: ContextMenuNode[] = [
+          {
+            kind: 'action',
+            prefId: 'common.copy',
+            label: 'Копировать шкаф',
+            shortcut: getHotkeyLabel('copy', hotkeyOverrides),
+            icon: <Copy size={13} />,
+            disabled: !isRackUnit,
+            onClick: () => {
+              setDcClipboard(ctxDcRack.id);
+              setToast(`Скопирован шкаф: ${ctxDcRack.code}`);
+            },
+          },
+          {
+            kind: 'action',
+            prefId: 'common.paste',
+            label: 'Вставить шкаф в ряд',
+            shortcut: getHotkeyLabel('paste', hotkeyOverrides),
+            icon: <ClipboardPaste size={13} />,
+            disabled: !dcClipboardRackId,
+            onClick: () => {
+              if (dcClipboardRackId) addDcRack(ctxDcRack.row, dcClipboardRackId);
+            },
+          },
+          { kind: 'separator' },
+        ];
+        if (isRackUnit) {
+          dcItems.push(
+            {
+              kind: 'action',
+              prefId: 'dc.editRack',
+              label: 'Редактировать шкаф',
+              icon: <Pencil size={13} />,
+              variant: 'primary',
+              onClick: () => enterDcRackEdit(ctxDcRack.id),
+            },
+            {
+              kind: 'action',
+              prefId: 'dc.duplicateRack',
+              label: 'Дублировать шкаф в ряд',
+              icon: <Copy size={13} />,
+              onClick: () => addDcRack(ctxDcRack.row, ctxDcRack.id),
+            }
+          );
+        }
+        dcItems.push(
+          {
+            kind: 'action',
+            prefId: 'dc.deleteRack',
+            label: 'Удалить из зала',
+            icon: <Trash2 size={13} />,
+            variant: 'danger',
+            disabled: dcRacks.length <= 1,
+            onClick: () => removeDcRack(ctxDcRack.id),
+          },
+          { kind: 'separator' },
+          {
+            kind: 'submenu',
+            id: 'dc-actions',
+            prefId: 'group.dc.actions',
+            label: 'Действия со шкафом',
+            icon: <Box size={13} />,
+            children: [
+              {
+                kind: 'action',
+                prefId: 'dc.note',
+                label: ctxDcRack.notes?.trim() ? 'Редактировать заметку' : 'Добавить заметку (стикер)',
+                icon: <StickyNote size={13} />,
+                onClick: () => openNoteModal({ kind: 'dc-rack', rackId: ctxDcRack.id }),
+              },
+              {
+                kind: 'action',
+                prefId: 'dc.moveRow',
+                label: `Перенести в Ряд ${ctxDcRack.row === 'A' ? 'B' : 'A'}`,
+                icon: <ArrowLeftRight size={13} />,
+                onClick: () => moveDcRackRow(ctxDcRack.id, ctxDcRack.row === 'A' ? 'B' : 'A'),
+              },
+            ],
+          },
+          buildWorkspacePanelsSubmenu('datacenter'),
+          { kind: 'separator' },
+          buildOpenSettingsAction('datacenter')
+        );
+
+        return (
+          <CascadeContextMenu
+            x={dcContextMenu.x}
+            y={dcContextMenu.y}
+            header={{ title: ctxDcRack.code, subtitle: ctxDcRack.rack.name }}
+            items={dcItems}
+            onClose={closeDcRackContextMenu}
+          />
+        );
+      })()}
 
       {/* Compact Sticky Note Editor Modal */}
       {noteModalTarget && !readOnly && (
